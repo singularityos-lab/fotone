@@ -1,0 +1,53 @@
+package fotone.hooks
+
+fn expectRegion(line String, start usize, end usize) void {
+    match anonymous(line) {
+        Some(range): {
+            if range.Start != start || range.End != end { fail("wrong address range") }
+        }
+        None: { fail("missing address range") }
+    }
+}
+
+fn expectIgnored(line String) void {
+    match anonymous(line) {
+        Some(_): { fail("unexpected writable private mapping") }
+        None: {}
+    }
+}
+
+test "only private anonymous memory is paged out" {
+    expectRegion("1000-3000 rw-p 00000000 00:00 0 ", 4096, 12288)
+    expectRegion("5000-6000 rw-p 00000000 00:00 0                          [heap]", 20480, 24576)
+    expectIgnored("1000-3000 r-xp 00000000 08:01 12 /usr/lib/libc.so.6")
+    expectIgnored("1000-3000 rw-s 00000000 00:05 7 /dev/dri/renderD128")
+    expectIgnored("1000-3000 rw-p 00000000 00:00 0 [stack]")
+    expectIgnored("1000-3000 rw-p 00001000 08:01 12 /usr/lib/libc.so.6")
+}
+
+test "paging out the test process does not fail" {
+    PageOut()
+}
+
+test "stall lines parse both averages" {
+    const input = "some avg10=12.50 avg60=3.00 avg300=1.00 total=1234\n" +
+        "full avg10=6.00 avg60=0.00 avg300=0.00 total=12\n"
+    const state = stall(input)
+    if state.Some != 12.5 || state.Full != 6.0 { fail("stall averages") }
+    if stall("garbage").Some != 0.0 { fail("invalid input") }
+}
+
+test "the live file reads without failing" {
+    PressureLevel(0)
+}
+
+test "stalls raise the level before memory fills" {
+    const idle = Stall {}
+    const some = Stall { Some = 15.0 }
+    const full = Stall { Some = 30.0 Full = 8.0 }
+    if level(40, idle) != 0 { fail("idle") }
+    if level(40, some) != 1 { fail("partial stall") }
+    if level(40, full) != 2 { fail("full stall") }
+    if level(91, idle) != 1 { fail("pressure") }
+    if level(96, idle) != 2 { fail("critical") }
+}

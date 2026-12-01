@@ -1,0 +1,11 @@
+format foundation.package/v1
+name fotone.hooks
+version 0.1.0
+language 1
+fcs standard
+source src
+test_source tests
+native_library c
+native_name fotone_foundation_hooks
+native_source native/memory.c
+foreign c fotone-memory 0.1.0 path native abi c/v1

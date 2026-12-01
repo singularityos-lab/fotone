@@ -1,0 +1,5 @@
+format foundation.lock/v1
+root fotone.hooks 0.1.0
+target linux
+native c fotone_foundation_hooks - sha256:4e3e54c0aaa0c161dcb397e5e976a4d51af780c1420385bcec48650e0790d565
+foreign c fotone-memory 0.1.0 path native abi c/v1 sha256:cacdb4ec93292653ef2d95b912f1d305a85cbf668120746968bc6f9dfecdb84e

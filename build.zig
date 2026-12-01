@@ -316,6 +316,23 @@ pub fn build(b: *std.Build) void {
     , "upstream", b.getInstallPath(.prefix, "upstream-patches"), b.pathFromRoot("patches/series") });
     upstream_step.dependOn(&collect.step);
 
+    const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
+    const native_hooks = b.addSystemCommand(&.{ b.pathFromRoot("hooks/build.sh"), foundation });
+    native_hooks.addDirectoryArg(b.path("hooks/foundation"));
+    for ([_][]const u8{
+        "build.sh", "foundation/foundation.package", "foundation/foundation.lock",
+        "foundation/native/memory.c", "foundation/src/memory.fn", "foundation/src/proc.fn",
+    }) |path| native_hooks.addFileInput(b.path(b.pathJoin(&.{ "hooks", path })));
+    if (cross.sysroot != null) {
+        cross.autotools(b, native_hooks);
+    } else if (!target.query.isNative()) {
+        const triple = target.query.zigTriple(b.allocator) catch @panic("out of memory");
+        native_hooks.setEnvironmentVariable("CC", b.fmt("{s} cc -target {s}", .{ b.graph.zig_exe, triple }));
+    }
+    const hooks_output = native_hooks.addOutputDirectoryArg("foundation-hooks");
+    const hooks_archive = hooks_output.path(b, "lib/libfotone_foundation_hooks.a");
+    b.step("foundation-hooks", "build the Foundation WebKit hooks").dependOn(&native_hooks.step);
+
     const hooks = b.addLibrary(.{
         .name = "fotone-hooks",
         .linkage = .static,
@@ -351,7 +368,9 @@ pub fn build(b: *std.Build) void {
     if (cross.sysroot != null) configure.addArg(b.fmt("-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,{s}", .{b.pathJoin(&.{ out, "lib" })}));
     const hooks_lib = b.pathJoin(&.{ out, "libfotone-hooks.a" });
     configure.step.dependOn(placeFile(b, hooks.getEmittedBin(), hooks_lib));
-    configure.addArg(b.fmt("-DFOTONE_HOOKS={s}", .{hooks_lib}));
+    const native_hooks_lib = b.pathJoin(&.{ out, "libfotone-foundation-hooks.a" });
+    configure.step.dependOn(placeFile(b, hooks_archive, native_hooks_lib));
+    configure.addArg(b.fmt("-DFOTONE_HOOKS={s};{s}", .{ hooks_lib, native_hooks_lib }));
     configure.addArg(b.fmt("-DFOTONE_NET_LIBS={s}", .{net_libs}));
     configure.step.dependOn(&fetch.step);
     configure.addArgs(&.{
@@ -420,7 +439,6 @@ pub fn build(b: *std.Build) void {
     if (b.args) |a| run.addArgs(a);
     b.step("run", "open a page in the viewer").dependOn(&run.step);
 
-    const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
     const perf, const perf_output = perfCommand(b, foundation, "fotone-perf", "build");
     if (cross.sysroot != null) {
         cross.autotools(b, perf);
@@ -565,6 +583,11 @@ pub fn build(b: *std.Build) void {
     const hooks_test = b.addTest(.{ .root_module = hooks_test_mod });
     hooks_test.step.dependOn(&quic_build.step);
     test_step.dependOn(&b.addRunArtifact(hooks_test).step);
+    const memory_test = b.addSystemCommand(&.{ foundation, "test" });
+    memory_test.addDirectoryArg(b.path("hooks/foundation"));
+    memory_test.addArgs(&.{ "--backend", "c" });
+    test_step.dependOn(&memory_test.step);
+    b.step("test-foundation-hooks", "run the Foundation WebKit hook tests").dependOn(&memory_test.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = webgpu_mod })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ocdm_mod, .use_llvm = true })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = bump_mod, .use_llvm = true })).step);

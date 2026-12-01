@@ -1,0 +1,170 @@
+package fotone.hooks
+
+import std.parse as parse
+import std.text as text
+
+struct Stall {
+    Some f64 = 0.0
+    Full f64 = 0.0
+}
+
+struct Span {
+    Start u64
+    End u64
+}
+
+struct Region {
+    Start usize
+    End usize
+}
+
+fn nextField(line String, start u64, length u64) Span {
+    var at = start
+    while at < length {
+        const c = text.ByteAt(line, at) else { break }
+        if c != 32 { break }
+        at += 1
+    }
+    const begin = at
+    while at < length {
+        const c = text.ByteAt(line, at) else { break }
+        if c == 32 { break }
+        at += 1
+    }
+    Span { Start = begin End = at }
+}
+
+fn sub(value String, start u64, end u64) String {
+    const field = text.Slice(value, start, end) else { return "" }
+    field
+}
+
+fn avg10(line String) f64 {
+    var at u64 = 0
+    const length = text.ByteLen(line)
+    while at < length {
+        const field = nextField(line, at, length)
+        const token = sub(line, field.Start, field.End)
+        if text.StartsWith(token, "avg10=") {
+            const value = parse.F64(sub(token, 6, text.ByteLen(token))) else { return 0.0 }
+            return value
+        }
+        at = field.End
+    }
+    0.0
+}
+
+fn stall(textValue String) Stall {
+    var state = Stall {}
+    var at u64 = 0
+    var start u64 = 0
+    const length = text.ByteLen(textValue)
+    while at < length {
+        const c = text.ByteAt(textValue, at) else { break }
+        if c == 10 {
+            stallLine(&state, sub(textValue, start, at))
+            start = at + 1
+        }
+        at += 1
+    }
+    if at > start { stallLine(&state, sub(textValue, start, at)) }
+    state
+}
+
+fn stallLine(&state Stall, line String) void {
+    if text.StartsWith(line, "some ") { state.Some = avg10(line) }
+    if text.StartsWith(line, "full ") { state.Full = avg10(line) }
+}
+
+fn level(used i32, state Stall) i32 {
+    if used >= 95 || state.Full >= 5.0 return 2
+    if used >= 90 || state.Some >= 10.0 return 1
+    0
+}
+
+fn hexDigit(c u64) u64 {
+    if c >= 48 && c <= 57 return c - 48
+    if c >= 97 && c <= 102 return c - 87
+    if c >= 65 && c <= 70 return c - 55
+    16
+}
+
+fn address(line String, start u64, end u64) Option<usize> {
+    if start == end return .None
+    var i = start
+    var value u64 = 0
+    while i < end {
+        const c = text.ByteAt(line, i) else { return .None }
+        const digit = hexDigit(c)
+        if digit > 15 || value > 1152921504606846975 return .None
+        value = value * 16 + digit
+        i += 1
+    }
+    const native = usize.From(value)
+    .Some(native)
+}
+
+fn region(line String, range Span) Option<Region> {
+    var at = range.Start
+    while at < range.End {
+        const c = text.ByteAt(line, at) else { return .None }
+        if c == 45 { break }
+        at += 1
+    }
+    if at == range.End return .None
+    match address(line, range.Start, at) {
+        Some(start): {
+            match address(line, at + 1, range.End) {
+                Some(end): {
+                    if end <= start return .None
+                    .Some(Region { Start = start End = end })
+                }
+                None: .None
+            }
+        }
+        None: .None
+    }
+}
+
+fn fieldStartsWith(line String, field Span, prefix String) bool {
+    const length = text.ByteLen(prefix)
+    if field.End - field.Start < length return false
+    var i u64 = 0
+    while i < length {
+        const a = text.ByteAt(line, field.Start + i) else { return false }
+        const b = text.ByteAt(prefix, i) else { return false }
+        if a != b return false
+        i += 1
+    }
+    true
+}
+
+fn privateWritable(line String, field Span) bool {
+    field.End - field.Start == 4 && fieldStartsWith(line, field, "rw-p")
+}
+
+fn anonymousName(line String, field Span) bool {
+    const length = field.End - field.Start
+    if length == 0 return true
+    if length == 6 && fieldStartsWith(line, field, "[heap]") return true
+    fieldStartsWith(line, field, "[anon")
+}
+
+fn anonymous(line String) Option<Region> {
+    const length = text.ByteLen(line)
+    const range = nextField(line, 0, length)
+    const perms = nextField(line, range.End, length)
+    if !privateWritable(line, perms) return .None
+
+    var i = 0
+    var at = perms.End
+    while i < 3 {
+        const field = nextField(line, at, length)
+        if field.Start == field.End return .None
+        at = field.End
+        i += 1
+    }
+    const name = nextField(line, at, length)
+    if !anonymousName(line, name) return .None
+    region(line, range)
+}

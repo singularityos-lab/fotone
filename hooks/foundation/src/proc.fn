@@ -1,0 +1,105 @@
+package fotone.hooks
+
+extern c fn openProc(maps i32) i32 as fotone_memory_proc_open
+extern c fn reserve(capacity usize) *u8 as fotone_memory_buffer
+extern c fn span(data *const u8, count usize) String as fotone_memory_span
+extern c fn readProc(fd i32, dest *void, length usize) isize as read
+extern c fn freeBuffer(data *void) void as free
+extern c fn closeProc(fd i32) i32 as close
+extern c fn moveTail(dest *void, source *const void, count usize) *void as memmove
+extern c fn advise(start usize, length usize) i32 as fotone_memory_madvise
+
+fn readPressure() Stall {
+    const fd = openProc(0)
+    if fd < 0 return Stall {}
+    // SAFETY: the buffer is kept live while read and stall borrow it.
+    unsafe {
+        const buf = reserve(256)
+        if isNull(buf) {
+            closeProc(fd)
+            return Stall {}
+        }
+        const read = readProc(fd, buf, 256)
+        closeProc(fd)
+        const count = usize.From(read) else {
+            freeBuffer(buf)
+            return Stall {}
+        }
+        const values = stall(span(buf, count))
+        freeBuffer(buf)
+        return values
+    }
+}
+
+extern c fn PressureLevel(used i32) i32 as fotone_memory_pressure_level {
+    level(used, readPressure())
+}
+
+fn pageLine(line String) usize {
+    match anonymous(line) {
+        Some(range): {
+            const size = range.End - range.Start
+            if advise(range.Start, size) != 0 return 0
+            size
+        }
+        None: 0
+    }
+}
+
+struct Chunk {
+    Kept usize
+    Bytes usize
+}
+
+fn pageChunk(data *u8, count usize) Chunk {
+    var start usize = 0
+    var at usize = 0
+    var total usize = 0
+    // SAFETY: data spans count initialized bytes, and copying the tail handles overlap.
+    unsafe {
+        while at < count {
+            if *(data + at) == 10 {
+                total += pageLine(span(data + start, at - start))
+                start = at + 1
+            }
+            at += 1
+        }
+        if start != 0 { moveTail(data, data + start, count - start) }
+    }
+    Chunk { Kept = count - start Bytes = total }
+}
+
+fn pageMaps(fd i32, data *u8, capacity usize) usize {
+    var kept usize = 0
+    var total usize = 0
+    // SAFETY: data points to a live writable capacity-byte buffer for this loop.
+    unsafe {
+        while kept < capacity {
+            const read = readProc(fd, data + kept, capacity - kept)
+            if read <= 0 { break }
+            const n = usize.From(read) else { break }
+            const chunk = pageChunk(data, kept + n)
+            if chunk.Kept == kept + n { break }
+            total += chunk.Bytes
+            kept = chunk.Kept
+        }
+    }
+    total
+}
+
+extern c fn PageOut() usize as fotone_memory_page_out {
+    const fd = openProc(1)
+    if fd < 0 return 0
+    // SAFETY: pageMaps borrows the entire buffer, then this function releases it.
+    unsafe {
+        const data = reserve(65536)
+        if isNull(data) {
+            closeProc(fd)
+            return 0
+        }
+        const total = pageMaps(fd, data, 65536)
+        freeBuffer(data)
+        closeProc(fd)
+        return total
+    }
+}

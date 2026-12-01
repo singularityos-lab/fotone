@@ -1,7 +1,6 @@
 const bytecode = @import("bytecode.zig");
 const hid = @import("hid.zig");
 const media = @import("media.zig");
-const memory = @import("memory.zig");
 const vaenc = @import("vaenc.zig");
 const vadec = @import("vadec.zig");
 const net = @import("net");
@@ -11,7 +10,6 @@ comptime {
     _ = bytecode;
     _ = hid;
     _ = media;
-    _ = memory;
     _ = vaenc;
     _ = vadec;
     _ = net;
@@ -22,7 +20,6 @@ test {
     _ = bytecode;
     _ = hid;
     _ = media;
-    _ = memory;
     _ = vaenc;
     _ = vadec;
     _ = net;
