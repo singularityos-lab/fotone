@@ -1,6 +1,5 @@
 const std = @import("std");
 const h3 = @import("h3.zig");
-pub const dns = @import("dns.zig");
 const c = h3.c;
 
 const IDLE_NS = 30 * std.time.ns_per_s;
@@ -444,12 +443,4 @@ test "a finished task stays owned by its host until the host lets it go" {
     host.failLive();
     while (c.g_main_context_iteration(null, 0) != 0) {}
     try std.testing.expectEqual(@as(u32, 1), Probe.done);
-}
-
-comptime {
-    _ = dns;
-}
-
-test {
-    _ = dns;
 }

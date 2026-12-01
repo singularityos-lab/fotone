@@ -1,0 +1,13 @@
+package fotone.hooks
+
+extern c fn dnsPolicyCheck() bool as fotone_dns_test_policy
+
+test "DNS cache defaults to enabled" {
+    expect(DnsCacheEnabled(""))
+    expect(DnsCacheEnabled("1"))
+    expect(!DnsCacheEnabled("0"))
+}
+
+test "DNS cache expires addresses and stores family entries within its limit" {
+    expect(dnsPolicyCheck())
+}

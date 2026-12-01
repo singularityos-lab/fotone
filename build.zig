@@ -361,7 +361,7 @@ pub fn build(b: *std.Build) void {
 
     const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
     const native_hooks, const hooks_output = foundationLibrary(b, foundation, target, cross, "hooks", "foundation-hooks", &.{
-        "native/memory.c", "src/memory.fn", "src/proc.fn",
+        "native/memory.c", "src/dns.fn", "src/memory.fn", "src/proc.fn",
     }, false);
     const hooks_archive = hooks_output.path(b, "lib/libfotone_foundation_hooks.a");
     b.step("foundation-hooks", "build the Foundation WebKit hooks").dependOn(&native_hooks.step);
@@ -372,6 +372,8 @@ pub fn build(b: *std.Build) void {
         .root_module = b.createModule(.{ .root_source_file = b.path("hooks/hooks.zig"), .target = target, .optimize = .ReleaseFast, .pic = true, .link_libc = true }),
     });
     hooks.root_module.addImport("webgpu", webgpu_mod);
+    hooks.root_module.addCSourceFile(.{ .file = b.path("net/dns.c"), .flags = &.{"-fvisibility=hidden"} });
+    hooks.root_module.linkSystemLibrary("gio-2.0", .{});
     const net_mod = netModule(b, target, quic, null);
     const net_test_mod = netModule(b, target, quic, quic_lib);
     hooks.root_module.addImport("net", net_mod);
@@ -646,9 +648,20 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(hooks_test).step);
     const memory_test = b.addSystemCommand(&.{ foundation, "test" });
     memory_test.addDirectoryArg(b.path("hooks/foundation"));
-    memory_test.addArgs(&.{ "--backend", "c" });
+    memory_test.addArgs(&.{ "--backend", "c", "--native" });
+    memory_test.addFileArg(b.path("hooks/foundation/tests/dns.c"));
     test_step.dependOn(&memory_test.step);
     b.step("test-foundation-hooks", "run the Foundation WebKit hook tests").dependOn(&memory_test.step);
+    const dns_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    dns_mod.addCSourceFile(.{ .file = b.path("net/dns.c"), .flags = &.{} });
+    dns_mod.addCSourceFile(.{ .file = b.path("net/dns-test.c"), .flags = &.{} });
+    dns_mod.linkSystemLibrary("gio-2.0", .{});
+    dns_mod.linkSystemLibrary("m", .{ .use_pkg_config = .no });
+    dns_mod.addObjectFile(hooks_archive);
+    const dns_test = b.addRunArtifact(b.addExecutable(.{ .name = "fotone-dns-test", .root_module = dns_mod }));
+    test_step.dependOn(&dns_test.step);
+    b.step("test-dns", "run the DNS resolver tests").dependOn(&dns_test.step);
+
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = webgpu_mod })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ocdm_mod, .use_llvm = true })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = bump_mod, .use_llvm = true })).step);
