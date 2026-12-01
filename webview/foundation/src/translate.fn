@@ -1,0 +1,197 @@
+package fotone.webview
+
+import std.format as format
+import std.json as json
+import std.text as text
+
+struct Translation {
+    Next u64
+    End u64
+    SingleUntil u64
+}
+
+extern c fn addText(job usize, value String) void as fotone_translate_add_text
+extern c fn textCount(job usize) u64 as fotone_translate_text_count
+extern c fn sourceText(job usize, index u64) String as fotone_translate_source_text
+extern c fn requestText(job usize, value String) void as fotone_translate_request
+extern c fn applyText(job usize, value String) void as fotone_translate_apply
+extern c fn dropTranslation(job usize) void as fotone_translate_drop
+
+fn appendTranslations(job usize, &items json.Array) bool {
+    while items.Len() > 0 {
+        match items.PopFront() {
+            Some(value): match value {
+                Text(value): { addText(job, value) }
+                _: { return false }
+            }
+            None: { return false }
+        }
+    }
+    true
+}
+
+extern c fn LoadTranslation(job usize, raw String) bool as fotone_webview_load_translation {
+    const value = json.Parse(raw) else { return false }
+    match value {
+        Array(items): {
+            var list = items
+            return appendTranslations(job, &list)
+        }
+        _: { return false }
+    }
+    false
+}
+
+fn batchEnd(job usize, from u64, count u64, limit u64) u64 {
+    var end = from
+    var size u64 = 0
+    while end < count {
+        var add = text.ByteLen(sourceText(job, end))
+        if end > from { add += 1 }
+        if end > from && size + add > limit { break }
+        size += add
+        end += 1
+    }
+    end
+}
+
+fn writeTranslation(&builder text.Builder, value String) bool {
+    const written = builder.Write(value) else { return false }
+    written
+}
+
+fn buildRequest(job usize, from u64, end u64) Option<String> {
+    var builder = text.NewBuilder()
+    var index = from
+    while index < end {
+        if index > from && !writeTranslation(&builder, "\n") { return .None }
+        if !writeTranslation(&builder, sourceText(job, index)) { return .None }
+        index += 1
+    }
+    const value = builder.Finish() else { return .None }
+    .Some(value)
+}
+
+extern c fn TranslateNext(job usize, &state Translation) void as fotone_webview_translate_next {
+    const count = textCount(job)
+    if state.Next >= count {
+        dropTranslation(job)
+        return
+    }
+    if state.Next < state.SingleUntil {
+        state.End = state.Next + 1
+    } else {
+        state.End = batchEnd(job, state.Next, count, 1500)
+    }
+    match buildRequest(job, state.Next, state.End) {
+        Some(value): { requestText(job, value) }
+        None: { dropTranslation(job) }
+    }
+}
+
+fn translationLines(value String) u64 {
+    const bytes = text.ByteLen(value)
+    var count u64 = 1
+    var index u64 = 0
+    while index < bytes {
+        const byte = text.ByteAt(value, index) else { break }
+        if byte == 10 { count += 1 }
+        index += 1
+    }
+    count
+}
+
+fn lineEnd(value String, start u64, bytes u64) u64 {
+    var end = start
+    while end < bytes {
+        const byte = text.ByteAt(value, end) else { break }
+        if byte == 10 { break }
+        end += 1
+    }
+    end
+}
+
+fn trimLine(value String, start u64, end u64) String {
+    var first = start
+    var last = end
+    while first < last {
+        const byte = text.ByteAt(value, first) else { break }
+        if byte != 32 { break }
+        first += 1
+    }
+    while last > first {
+        const byte = text.ByteAt(value, last - 1) else { break }
+        if byte != 32 { break }
+        last -= 1
+    }
+    const part = text.Slice(value, first, last) else { return "" }
+    part
+}
+
+fn replacement(job usize, index u64, translated String) Option<String> {
+    var pair = json.NewArray()
+    pair.Add(.Number(format.U64(index)))
+    pair.Add(.Text(text.Copy(sourceText(job, index))))
+    pair.Add(.Text(text.Copy(translated)))
+    const encoded = json.Stringify(.Array(pair)) else { return .None }
+    .Some(encoded)
+}
+
+fn writeReplacement(&builder text.Builder, job usize, index u64, translated String) bool {
+    match replacement(job, index, translated) {
+        Some(encoded): {
+            return writeTranslation(&builder, encoded)
+        }
+        None: { return false }
+    }
+    false
+}
+
+fn writeBatchReplacements(&builder text.Builder, job usize, &state Translation, value String) bool {
+    const bytes = text.ByteLen(value)
+    var start u64 = 0
+    var index = state.Next
+    while index < state.End {
+        if index > state.Next && !writeTranslation(&builder, ",") { return false }
+        const end = lineEnd(value, start, bytes)
+        const translated = trimLine(value, start, end)
+        if !writeReplacement(&builder, job, index, translated) { return false }
+        start = end + 1
+        index += 1
+    }
+    true
+}
+
+fn renderReplacements(job usize, &state Translation, value String) Option<String> {
+    var builder = text.NewBuilder()
+    if !writeTranslation(&builder, "[") { return .None }
+    if state.End - state.Next == 1 {
+        if !writeReplacement(&builder, job, state.Next, value) { return .None }
+    } else {
+        if !writeBatchReplacements(&builder, job, &state, value) { return .None }
+    }
+    if !writeTranslation(&builder, "]") { return .None }
+    const encoded = builder.Finish() else { return .None }
+    .Some(encoded)
+}
+
+extern c fn Translated(job usize, &state Translation, value String, ok bool) void
+as fotone_webview_translated {
+    const count = state.End - state.Next
+    var apply = ok
+    if count > 1 && translationLines(value) != count { apply = false }
+    if apply {
+        match renderReplacements(job, &state, value) {
+            Some(encoded): { applyText(job, encoded) }
+            None: {}
+        }
+        state.Next = state.End
+    } else {
+        if count > 1 {
+            state.SingleUntil = state.End
+        } else {
+            state.Next = state.End
+        }
+    }
+    TranslateNext(job, &state)
+}

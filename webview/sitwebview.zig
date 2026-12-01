@@ -11,7 +11,6 @@ const widevine = @import("widevine.zig");
 const sites = @import("sites.zig");
 const files = @import("files.zig");
 const authn = @import("authn.zig");
-const pagetr = @import("translate.zig");
 extern fn fotone_desktop_apply_material(*c.GtkWidget, [*c]const u8) bool;
 const material_query = "(document.querySelector('meta[name=\"sinty-material\"]') || {}).content || ''";
 const extensions = @import("extensions.zig");
@@ -1088,7 +1087,7 @@ pub export fn sit_web_view_remove_rule_set(id: [*:0]const u8) void {
 }
 
 pub export fn sit_web_view_translate(self: *WebView) void {
-    pagetr.page(self.web orelse return);
+    c.fotone_translate_page(self.web orelse return);
 }
 
 pub export fn sit_web_view_load_uri(self: *WebView, uri: [*c]const u8) void {

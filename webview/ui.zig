@@ -1,7 +1,6 @@
 const std = @import("std");
 const c = @import("c.zig").c;
 const contacts = @import("contacts.zig");
-const translate_page = @import("translate.zig");
 
 fn tr(s: [*:0]const u8) [*c]const u8 {
     return c.g_dgettext("gtk40", s);
@@ -388,12 +387,12 @@ fn translate(_: ?*c.GSimpleAction, _: ?*c.GVariant, data: c.gpointer) callconv(.
 }
 
 fn translatePage(_: ?*c.GSimpleAction, _: ?*c.GVariant, data: c.gpointer) callconv(.c) void {
-    translate_page.page(@ptrCast(@alignCast(data)));
+    c.fotone_translate_page(data);
 }
 
 fn addTranslatePage(group: *c.GSimpleActionGroup, model: *c.GMenu, web: ?*c.WebKitWebView) void {
     const v = web orelse return;
-    if (!translate_page.available()) return;
+    if (!c.fotone_translate_available()) return;
     const action = c.g_simple_action_new("translate-page", null);
     defer c.g_object_unref(action);
     _ = c.g_signal_connect_data(action, "activate", @ptrCast(&translatePage), v, null, 0);

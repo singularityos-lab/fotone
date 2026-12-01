@@ -1,0 +1,17 @@
+package fotone.webview
+
+import std.text as text
+
+extern c fn translationSequenceCheck() bool as fotone_translate_test_sequence
+
+test "page translation retries bad batches without changing source order" {
+    expect(translationSequenceCheck())
+}
+
+test "translated text counts empty lines and trims only spaces in a batch" {
+    expect(translationLines("") == 1)
+    expect(translationLines("a\n\n") == 3)
+    expect(lineEnd("a\nb", 0, 3) == 1)
+    expect(text.Equal(trimLine("  a  ", 0, 5), "a"))
+    expect(text.Equal(trimLine(" \t ", 0, 3), "\t"))
+}
