@@ -6,7 +6,7 @@ const ui = @import("ui.zig");
 const webapp = @import("webapp.zig");
 const print = @import("print.zig");
 const devtools = @import("devtools.zig");
-const privacy = @import("privacy.zig");
+extern fn fotone_webview_identify_audio() void;
 const passwords = @import("passwords.zig");
 const perms = @import("perms.zig");
 const a11y = @import("a11y.zig");
@@ -16,7 +16,8 @@ const sites = @import("sites.zig");
 const files = @import("files.zig");
 const authn = @import("authn.zig");
 const pagetr = @import("translate.zig");
-const material = @import("material.zig");
+extern fn fotone_desktop_apply_material(*c.GtkWidget, [*c]const u8) bool;
+const material_query = "(document.querySelector('meta[name=\"sinty-material\"]') || {}).content || ''";
 const extensions = @import("extensions.zig");
 const im = @import("im.zig");
 
@@ -97,7 +98,7 @@ fn display() ?*c.WPEDisplay {
     }
     c.fotone_display_set_input_method_func(d, createInputMethod, null);
     devtools.prepare();
-    privacy.identify();
+    fotone_webview_identify_audio();
     settings.warmScripts();
     var err: [*c]c.GError = null;
     if (c.wpe_display_connect(d, &err) == 0) {
@@ -326,14 +327,14 @@ fn materialRead(src: [*c]c.GObject, res: ?*c.GAsyncResult, data: c.gpointer) cal
     defer c.g_free(text);
     if (text == null) return;
     const w = of(data);
-    if (material.apply(widget(w), material.parse(std.mem.span(text)))) sit_web_view_set_transparent(w, 1);
+    if (fotone_desktop_apply_material(widget(w), text)) sit_web_view_set_transparent(w, 1);
 }
 
 fn loadChanged(web: ?*c.WebKitWebView, event: c.WebKitLoadEvent, data: c.gpointer) callconv(.c) void {
     const w = of(data);
     if (event == c.WEBKIT_LOAD_COMMITTED and w.state == null) w.holding = 0;
     if (event != c.WEBKIT_LOAD_FINISHED) return;
-    if (perms.appOf(web) != null and w.transparent == 0) c.webkit_web_view_evaluate_javascript(web, material.query, -1, null, null, null, materialRead, w);
+    if (perms.appOf(web) != null and w.transparent == 0) c.webkit_web_view_evaluate_javascript(web, material_query, -1, null, null, null, materialRead, w);
     if (w.passwords != 0) passwords.fill(web orelse return);
 }
 

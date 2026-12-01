@@ -1,0 +1,34 @@
+package fotone.webview
+
+import std.text as text
+
+extern c fn setup(available bool) void as fotone_desktop_test_setup
+extern c fn published() bool as fotone_desktop_test_published
+extern c fn longName() String as fotone_desktop_test_long_name
+
+test "pages name a window material" {
+    expect(materialMode("liquid") == 3)
+    expect(materialMode(" Glass ") == 1)
+    expect(materialMode("\tBlUr") == 2)
+    expect(materialMode("metal") == 0)
+    expect(materialMode("") == 0)
+    expect(!ApplyMaterial(11, ""))
+    expect(ApplyMaterial(11, "LIQUID"))
+}
+
+test "names are safe inside property lists" {
+    expect(text.Equal(cleanAudioName("My \"App'"), "My  App "))
+    expect(text.Equal(cleanAudioName("A\\B\nC"), "A B C"))
+    const clean = cleanAudioName(longName())
+    const last = text.ByteAt(clean, 127) else { fail("truncated name") }
+    expect(text.ByteLen(clean) == 128 && last == 195)
+}
+
+test "audio properties respect existing configuration" {
+    setup(false)
+    IdentifyAudio()
+    expect(!published())
+    setup(true)
+    IdentifyAudio()
+    expect(published())
+}

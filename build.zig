@@ -238,7 +238,8 @@ fn foundationLibrary(
     return .{ run, run.addOutputDirectoryArg(name) };
 }
 
-fn linkFoundation(mod: *std.Build.Module, archive: std.Build.LazyPath) void {
+fn linkWebviewFoundation(b: *std.Build, mod: *std.Build.Module, archive: std.Build.LazyPath) void {
+    mod.addCSourceFile(.{ .file = b.path("webview/desktop.c"), .flags = &.{"-fvisibility=hidden"} });
     mod.addObjectFile(archive);
     mod.linkSystemLibrary("m", .{ .use_pkg_config = .no });
     mod.linkSystemLibrary("dl", .{ .use_pkg_config = .no });
@@ -442,13 +443,13 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(platform);
 
     const native_webview, const webview_output = foundationLibrary(b, foundation, target, cross, "webview", "foundation-webview", &.{
-        "src/memory.fn", "src/proc.fn",
+        "src/desktop.fn", "src/memory.fn", "src/proc.fn",
     }, true);
     const webview_archive = webview_output.path(b, "lib/libfotone_webview.a");
     b.step("foundation-webview", "build the Foundation webview archive").dependOn(&native_webview.step);
 
     const webview_mod = webviewModule(b, "webview/sitwebview.zig", target, optimize, src, out, ocdm);
-    linkFoundation(webview_mod, webview_archive);
+    linkWebviewFoundation(b, webview_mod, webview_archive);
     webview_mod.linkLibrary(platform);
     const webview = b.addLibrary(.{
         .name = "sitwebview",
@@ -590,7 +591,7 @@ pub fn build(b: *std.Build) void {
 
     const t = b.addTest(.{ .root_module = platformModule(b, "platform/fotone.zig", target, optimize, src, out, ocdm), .use_llvm = true });
     const wt_mod = webviewModule(b, "webview/sitwebview.zig", target, optimize, src, out, ocdm);
-    linkFoundation(wt_mod, webview_archive);
+    linkWebviewFoundation(b, wt_mod, webview_archive);
     wt_mod.linkLibrary(platform);
     const wt = b.addTest(.{ .root_module = wt_mod, .use_llvm = true });
     const pt_mod = webviewModule(b, "proxy/proxy.zig", target, optimize, src, out, ocdm);
@@ -606,7 +607,8 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(wt).step);
     const webview_test = b.addSystemCommand(&.{ foundation, "test" });
     webview_test.addDirectoryArg(b.path("webview/foundation"));
-    webview_test.addArgs(&.{ "--backend", "c" });
+    webview_test.addArgs(&.{ "--backend", "c", "--native" });
+    webview_test.addFileArg(b.path("webview/foundation/tests/desktop.c"));
     test_step.dependOn(&webview_test.step);
     b.step("test-foundation-webview", "run the Foundation webview tests").dependOn(&webview_test.step);
     const sandbox_test = b.addSystemCommand(&.{ foundation, "test" });
