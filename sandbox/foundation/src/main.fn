@@ -1,0 +1,79 @@
+package fotone.sandbox
+
+import std.format as format
+import std.io as io
+import std.text as text
+
+extern c fn noNewPrivileges() i32 as fotone_no_new_privs
+extern c fn installFilter() i32 as fotone_seccomp
+extern c fn commandAlloc(size usize) **u8 as fotone_command_alloc
+extern c fn commandSet(argv **u8, index usize, value String) i32 as fotone_command_set
+extern c fn commandExec(argv **u8) i32 as fotone_command_exec
+extern c fn commandFree(argv **u8) void as fotone_command_free
+
+fn usage() i32 {
+    discard io.WriteStderrText(
+        "usage: fotone-sandbox web|gpu [--ro PATH] [--rw PATH] -- COMMAND [ARG]...\n"
+    )
+    2
+}
+
+fn commandIndex(args [String]) usize {
+    var i usize = 1
+    while i < len(args) {
+        if text.Equal(args[i], "--") {
+            if i + 1 < len(args) { return i + 1 }
+            return 0
+        }
+        if !text.Equal(args[i], "--ro") && !text.Equal(args[i], "--rw") return 0
+        i += 2
+    }
+    0
+}
+
+fn launch(args [String], start usize) i32 {
+    // SAFETY: the command owns a zero-initialized argv with a trailing null slot.
+    unsafe {
+        const argv = commandAlloc(len(args) - start)
+        if isNull(argv) return 1
+        var i = start
+        while i < len(args) {
+            if commandSet(argv, i - start, args[i]) != 0 {
+                commandFree(argv)
+                return 1
+            }
+            i += 1
+        }
+        const err = commandExec(argv)
+        commandFree(argv)
+        discard io.WriteStderrText(
+            "fotone-sandbox: exec " + args[start] + " failed: " + format.I32(err) + "\n"
+        )
+        return 127
+    }
+}
+
+fn main(args [String]) i32 {
+    if len(args) < 3 return usage()
+    const web = text.Equal(args[0], "web")
+    if !web && !text.Equal(args[0], "gpu") return usage()
+
+    const cache = prepareCache()
+    const command = commandIndex(args)
+    if command == 0 return usage()
+
+    if noNewPrivileges() != 0 {
+        discard io.WriteStderrText("fotone-sandbox: no_new_privs failed\n")
+        return 1
+    }
+    if !landlock(args, command, web, cache) {
+        discard io.WriteStderrText(
+            "fotone-sandbox: landlock unavailable, filesystem not restricted\n"
+        )
+    }
+    if installFilter() != 0 {
+        discard io.WriteStderrText("fotone-sandbox: seccomp failed\n")
+        return 1
+    }
+    launch(args, command)
+}

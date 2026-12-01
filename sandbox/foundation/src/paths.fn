@@ -1,0 +1,142 @@
+package fotone.sandbox
+
+import std.text as text
+
+extern c fn makeCacheDir(path String) void as fotone_cache_dir
+extern c fn readEnv(name String, &value String) bool as fotone_env_read
+extern c fn pathSlice(path String, start u64, end u64) String as fotone_path_slice
+
+fn envValue(name String) Option<String> {
+    var value = ""
+    if !readEnv(name, &value) return .None
+    .Some(value)
+}
+
+fn joinDir(base String, name String) String {
+    if text.IsEmpty(base) return text.Copy(name)
+    if text.EndsWith(base, "/") return base + name
+    base + "/" + name
+}
+
+fn cacheNames() [4]String {
+    ["mesa_shader_cache", "mesa_shader_cache_db", "nvidia", "fotone"]
+}
+
+fn initCache(base String) void {
+    makeCacheDir(base)
+    const names = cacheNames()
+    for name in names { makeCacheDir(joinDir(base, name)) }
+}
+
+fn prepareCache() Option<String> {
+    match envValue("XDG_CACHE_HOME") {
+        Some(base): {
+            initCache(base)
+            return .Some(base)
+        }
+        None: {}
+    }
+    match envValue("HOME") {
+        Some(home): {
+            const base = joinDir(home, ".cache")
+            initCache(base)
+            return .Some(base)
+        }
+        None: {}
+    }
+    .None
+}
+
+fn addLibraryPaths(fd i32, value String, handled u64) void {
+    var start u64 = 0
+    var end u64 = 0
+    const length = text.ByteLen(value)
+    while end < length {
+        const byte = text.ByteAt(value, end) else { return }
+        if byte == 58 {
+            if end > start {
+                const path = pathSlice(value, start, end)
+                addPath(fd, path, true, handled)
+            }
+            start = end + 1
+        }
+        end += 1
+    }
+    if end > start {
+        const path = pathSlice(value, start, end)
+        addPath(fd, path, true, handled)
+    }
+}
+
+fn addDefaults(fd i32, handled u64, web bool, cache Option<String>) void {
+    const systemRO [9]String = [
+        "/usr", "/etc", "/opt", "/lib", "/lib64", "/bin", "/sbin", "/sys", "/proc"
+    ]
+    const systemRW [13]String = [
+        "/dev/dri", "/dev/null", "/dev/zero", "/dev/full",
+        "/dev/random", "/dev/urandom", "/dev/shm", "/dev/udmabuf",
+        "/dev/nvidiactl", "/dev/nvidia0", "/dev/nvidia-modeset",
+        "/dev/nvidia-uvm", "/dev/sinty-compute"
+    ]
+    for path in systemRO { addPath(fd, path, true, handled) }
+    for path in systemRW { addPath(fd, path, false, handled) }
+
+    match envValue("HOME") {
+        Some(home): {
+            const homeRO [3]String = [".local/share/fonts", ".fonts", ".config/fontconfig"]
+            const homeRW [3]String = [
+                ".cache/fontconfig", ".cache/gstreamer-1.0", ".local/share/fotone/widevine"
+            ]
+            for path in homeRO { addPath(fd, joinDir(home, path), true, handled) }
+            for path in homeRW { addPath(fd, joinDir(home, path), false, handled) }
+        }
+        None: {}
+    }
+    match cache {
+        Some(base): {
+            const names = cacheNames()
+            for name in names { addPath(fd, joinDir(base, name), false, handled) }
+        }
+        None: {}
+    }
+    if web {
+        match envValue("XDG_RUNTIME_DIR") {
+            Some(run): {
+                addPath(fd, joinDir(run, "pulse"), true, handled)
+            }
+            None: {}
+        }
+    }
+    match envValue("XDG_DATA_HOME") {
+        Some(data): {
+            addPath(fd, joinDir(data, "fotone/widevine"), false, handled)
+        }
+        None: {}
+    }
+    match envValue("LD_LIBRARY_PATH") {
+        Some(paths): { addLibraryPaths(fd, paths, handled) }
+        None: {}
+    }
+}
+
+fn commandDir(command String) String {
+    var end = text.ByteLen(command)
+    while end > 0 {
+        const byte = text.ByteAt(command, end - 1) else { return "/" }
+        if byte != 47 { break }
+        end -= 1
+    }
+    while end > 0 {
+        const byte = text.ByteAt(command, end - 1) else { return "/" }
+        if byte == 47 { break }
+        end -= 1
+    }
+    while end > 0 {
+        const byte = text.ByteAt(command, end - 1) else { return "/" }
+        if byte != 47 { break }
+        end -= 1
+    }
+    if end == 0 return "/"
+    const path = pathSlice(command, 0, end)
+    path
+}

@@ -1,0 +1,135 @@
+package fotone.sandbox
+
+struct Instruction {
+    Code u16
+    Yes u8
+    No u8
+    Value u32
+}
+
+struct Filter {
+    Data *u64
+    Count usize = 0
+}
+
+struct Block {
+    X64 i32
+    Arm64 i32
+    Error u32 = 1
+}
+
+fn emit(&filter Filter, instruction Instruction) void {
+    const word = u64.From(instruction.Code) | (u64.From(instruction.Yes) << 16) |
+        (u64.From(instruction.No) << 24) | (u64.From(instruction.Value) << 32)
+    // SAFETY: the caller provided room for the entire filter, including its allow padding.
+    unsafe { *(filter.Data + filter.Count) = word }
+    filter.Count += 1
+}
+
+fn statement(code u16, value u32) Instruction {
+    Instruction { Code = code Yes = 0 No = 0 Value = value }
+}
+
+fn jump(code u16, value u32, yes u8, no u8) Instruction {
+    Instruction { Code = code Yes = yes No = no Value = value }
+}
+
+fn deny(errno u32) Instruction {
+    statement(6, 327680 | errno)
+}
+
+fn filterStart(&filter Filter, arch u32) void {
+    emit(&filter, statement(32, 4))
+    emit(&filter, jump(21, arch, 1, 0))
+    emit(&filter, statement(6, 2147483648))
+    emit(&filter, statement(32, 0))
+    emit(&filter, jump(53, 1073741824, 0, 1))
+    emit(&filter, deny(38))
+}
+
+fn filterEnd(&filter Filter, clone u32, ioctl u32) void {
+    emit(&filter, jump(21, clone, 0, 4))
+    emit(&filter, statement(32, 16))
+    emit(&filter, statement(84, 268435456))
+    emit(&filter, jump(21, 268435456, 0, 1))
+    emit(&filter, deny(1))
+    emit(&filter, statement(32, 0))
+    emit(&filter, jump(21, ioctl, 0, 5))
+    emit(&filter, statement(32, 24))
+    emit(&filter, jump(21, 21522, 2, 0))
+    emit(&filter, jump(21, 21532, 1, 0))
+    emit(&filter, statement(6, 2147418112))
+    emit(&filter, deny(1))
+    emit(&filter, statement(6, 2147418112))
+    emit(&filter, statement(6, 2147418112))
+    emit(&filter, statement(6, 2147418112))
+    emit(&filter, statement(6, 2147418112))
+}
+
+fn filterBlock(&filter Filter, entry Block, arm bool) void {
+    const number = entry.Arm64 if arm else entry.X64
+    const id = u32.From(number) else { return }
+    emit(&filter, jump(21, id, 0, 1))
+    emit(&filter, deny(entry.Error))
+}
+
+fn blocked(&filter Filter, arm bool) void {
+    const calls [34]Block = [
+        Block { X64 = 103 Arm64 = 116 Error = 1 }, // syslog
+        Block { X64 = 134 Arm64 = -1 Error = 1 }, // uselib
+        Block { X64 = 163 Arm64 = 89 Error = 1 }, // acct
+        Block { X64 = 154 Arm64 = -1 Error = 1 }, // modify_ldt
+        Block { X64 = 179 Arm64 = 60 Error = 1 }, // quotactl
+        Block { X64 = 248 Arm64 = 217 Error = 1 }, // add_key
+        Block { X64 = 250 Arm64 = 219 Error = 1 }, // keyctl
+        Block { X64 = 249 Arm64 = 218 Error = 1 }, // request_key
+        Block { X64 = 279 Arm64 = 239 Error = 1 }, // move_pages
+        Block { X64 = 237 Arm64 = 235 Error = 1 }, // mbind
+        Block { X64 = 239 Arm64 = 236 Error = 1 }, // get_mempolicy
+        Block { X64 = 238 Arm64 = 237 Error = 1 }, // set_mempolicy
+        Block { X64 = 256 Arm64 = 238 Error = 1 }, // migrate_pages
+        Block { X64 = 272 Arm64 = 97 Error = 1 }, // unshare
+        Block { X64 = 308 Arm64 = 268 Error = 1 }, // setns
+        Block { X64 = 165 Arm64 = 40 Error = 1 }, // mount
+        Block { X64 = 166 Arm64 = 39 Error = 1 }, // umount2
+        Block { X64 = 155 Arm64 = 41 Error = 1 }, // pivot_root
+        Block { X64 = 161 Arm64 = 51 Error = 1 }, // chroot
+        Block { X64 = 435 Arm64 = 435 Error = 38 }, // clone3
+        Block { X64 = 428 Arm64 = 428 Error = 38 }, // open_tree
+        Block { X64 = 429 Arm64 = 429 Error = 38 }, // move_mount
+        Block { X64 = 430 Arm64 = 430 Error = 38 }, // fsopen
+        Block { X64 = 431 Arm64 = 431 Error = 38 }, // fsconfig
+        Block { X64 = 432 Arm64 = 432 Error = 38 }, // fsmount
+        Block { X64 = 433 Arm64 = 433 Error = 38 }, // fspick
+        Block { X64 = 442 Arm64 = 442 Error = 38 }, // mount_setattr
+        Block { X64 = 298 Arm64 = 241 Error = 1 }, // perf_event_open
+        Block { X64 = 135 Arm64 = 92 Error = 1 }, // personality
+        Block { X64 = 101 Arm64 = 117 Error = 1 }, // ptrace
+        Block { X64 = 246 Arm64 = 104 Error = 1 }, // kexec_load
+        Block { X64 = 320 Arm64 = 294 Error = 1 }, // kexec_file_load
+        Block { X64 = 321 Arm64 = 280 Error = 1 }, // bpf
+        Block { X64 = 323 Arm64 = 282 Error = 1 } // userfaultfd
+    ]
+    var index usize = 0
+    while index < len(calls) {
+        filterBlock(&filter, calls[index], arm)
+        index += 1
+    }
+}
+
+extern c fn BuildFilter(
+    arch u32,
+    data *u64,
+    capacity usize
+) usize as fotone_sandbox_filter {
+    if capacity < 90 || isNull(data) return 0
+    const arm = arch == 3221225655
+    if !arm && arch != 3221225534 return 0
+    var filter = Filter { Data = data }
+    filterStart(&filter, arch)
+    blocked(&filter, arm)
+    const clone u32 = 220 if arm else 56
+    const ioctl u32 = 29 if arm else 16
+    filterEnd(&filter, clone, ioctl)
+    filter.Count
+}

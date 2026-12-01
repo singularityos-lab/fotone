@@ -1,0 +1,37 @@
+package fotone.sandbox
+
+extern c fn allocateWords(count usize, size usize) *u64 as fotone_test_alloc
+extern c fn freeWords(words *u64) void as fotone_test_free
+
+fn checkFilter(arch u32, length usize, first u64, last u64) void {
+
+    // SAFETY: the allocation holds 90 words and remains live through the checks.
+    unsafe {
+        const words = allocateWords(90, 8)
+        if isNull(words) { fail("filter allocation failed") }
+        const count = BuildFilter(arch, words, 90)
+        if count != length { fail("unexpected filter length") }
+        if *(words + 6) != first || *(words + (count - 5)) != last {
+            fail("unexpected syscall bounds")
+        }
+        if *(words + (count - 1)) != 9223090561878065158 { fail("filter lacks final allow") }
+        freeWords(words)
+    }
+}
+
+test "filter bounds and terminal action" {
+    checkFilter(3221225534, 90, 442398408725, 1407379178520582)
+    checkFilter(3221225655, 86, 498232983573, 1407379178520582)
+}
+
+test "handled access grows with the landlock abi" {
+    if ruleset(1).FileSystem != 8191 { fail("unexpected ABI 1 path rights") }
+    if ruleset(2).FileSystem != 16383 { fail("missing refer right") }
+    if ruleset(3).FileSystem != 32767 { fail("missing truncate right") }
+    if ruleset(4).Network != 3 || ruleset(4).Size != 16 { fail("missing network rights") }
+    if ruleset(5).FileSystem != 65535 { fail("missing ioctl right") }
+    if ruleset(6).Size != 24 { fail("missing scope field") }
+    if pathAccess(65535, true, false) != 5 { fail("read only file rights") }
+    if pathAccess(65535, false, false) != 49159 { fail("writable file rights") }
+    if pathAccess(65535, true, true) != 13 { fail("read only directory rights") }
+}

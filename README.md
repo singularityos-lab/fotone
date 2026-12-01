@@ -51,11 +51,13 @@ and builds WebKit with the Sinty options.
 
 ## Build
 
-Zig 0.16, CMake, Ninja, NASM, the ALSA headers and the WPE WebKit build dependencies.
+Zig 0.16, Foundation SDK 1.0.1, CMake, Ninja, NASM, the ALSA headers and the WPE WebKit build dependencies.
 
     zig build engine
     zig build
     zig build test
+
+Set `-Dfoundation=/path/to/foundationc-selfhost` if the Foundation compiler is outside `PATH`.
 
 ## License
 

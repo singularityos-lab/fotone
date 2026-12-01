@@ -489,9 +489,26 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(b.addExecutable(.{ .name = v.name, .root_module = compat_mod, .use_llvm = true }));
     }
 
-    const sandbox_mod = b.createModule(.{ .root_source_file = b.path("sandbox/main.zig"), .target = target, .optimize = optimize });
-    const sandbox = b.addExecutable(.{ .name = "fotone-sandbox", .root_module = sandbox_mod });
-    b.getInstallStep().dependOn(&b.addInstallArtifact(sandbox, .{ .dest_dir = .{ .override = .{ .custom = "libexec/wpe-webkit-2.0" } } }).step);
+    const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
+    const sandbox_script = b.path("sandbox/build.sh");
+    const sandbox = b.addSystemCommand(&.{ b.pathFromRoot("sandbox/build.sh"), foundation });
+    sandbox.addFileInput(sandbox_script);
+    sandbox.addDirectoryArg(b.path("sandbox/foundation"));
+    for ([_][]const u8{
+        "foundation.package",
+        "foundation.lock",
+        "native/linux.c",
+        "src/filter.fn",
+        "src/landlock.fn",
+        "src/main.fn",
+        "src/paths.fn",
+    }) |path| sandbox.addFileInput(b.path(b.pathJoin(&.{ "sandbox/foundation", path })));
+    const sandbox_target = b.fmt("{s}-linux-musl", .{arch});
+    sandbox.setEnvironmentVariable("CC", b.fmt("{s} cc -target {s}", .{ b.graph.zig_exe, sandbox_target }));
+    const sandbox_exe = sandbox.addOutputFileArg("fotone-sandbox");
+    const install_sandbox = b.addInstallFileWithDir(sandbox_exe, .prefix, "libexec/wpe-webkit-2.0/fotone-sandbox");
+    b.getInstallStep().dependOn(&install_sandbox.step);
+    b.step("sandbox", "install the Linux sandbox launcher").dependOn(&install_sandbox.step);
 
     const bump_mod = b.createModule(.{ .root_source_file = b.path("bump/main.zig"), .target = target, .optimize = optimize, .link_libc = true });
     bump_mod.addIncludePath(b.path("bump"));
@@ -515,7 +532,12 @@ pub fn build(b: *std.Build) void {
     if (gtk3) test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = proxy3Module(b, target, optimize, out, engine_mod, platform), .use_llvm = true })).step);
     test_step.dependOn(&b.addRunArtifact(t).step);
     test_step.dependOn(&b.addRunArtifact(wt).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sandbox_mod })).step);
+    const sandbox_test = b.addSystemCommand(&.{ foundation, "test" });
+    sandbox_test.addDirectoryArg(b.path("sandbox/foundation"));
+    sandbox_test.addArgs(&.{ "--backend", "c", "--native" });
+    sandbox_test.addFileArg(b.path("sandbox/foundation/tests/memory.c"));
+    test_step.dependOn(&sandbox_test.step);
+    b.step("test-sandbox", "run the Linux sandbox tests").dependOn(&sandbox_test.step);
     const hooks_test_mod = b.createModule(.{ .root_source_file = b.path("hooks/hooks.zig"), .target = target, .optimize = .ReleaseFast, .pic = true, .link_libc = true });
     hooks_test_mod.addImport("webgpu", webgpu_mod);
     hooks_test_mod.addImport("net", net_test_mod);
