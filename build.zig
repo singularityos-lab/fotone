@@ -361,7 +361,7 @@ pub fn build(b: *std.Build) void {
 
     const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
     const native_hooks, const hooks_output = foundationLibrary(b, foundation, target, cross, "hooks", "foundation-hooks", &.{
-        "native/memory.c", "src/memory.fn", "src/passwords.fn", "src/proc.fn",
+        "native/memory.c", "src/memory.fn", "src/proc.fn",
     }, false);
     const hooks_archive = hooks_output.path(b, "lib/libfotone_foundation_hooks.a");
     b.step("foundation-hooks", "build the Foundation WebKit hooks").dependOn(&native_hooks.step);
@@ -450,8 +450,8 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(platform);
 
     const native_webview, const webview_output = foundationLibrary(b, foundation, target, cross, "webview", "foundation-webview", &.{
-        "src/a11y.fn", "src/accent.fn", "src/desktop.fn", "src/memory.fn", "src/permissions.fn",
-        "src/proc.fn",
+        "src/a11y.fn", "src/accent.fn", "src/desktop.fn", "src/memory.fn", "src/passwords.fn",
+        "src/permissions.fn", "src/proc.fn",
         "src/services.fn", "src/settings.fn", "src/translate.fn",
     }, true);
     const webview_archive = webview_output.path(b, "lib/libfotone_webview.a");
