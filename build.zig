@@ -239,6 +239,7 @@ fn foundationLibrary(
 }
 
 fn linkWebviewFoundation(b: *std.Build, mod: *std.Build.Module, archive: std.Build.LazyPath) void {
+    mod.addCSourceFile(.{ .file = b.path("webview/a11y.c"), .flags = &.{"-fvisibility=hidden"} });
     mod.addCSourceFile(.{ .file = b.path("webview/accent.c"), .flags = &.{"-fvisibility=hidden"} });
     mod.addCSourceFile(.{ .file = b.path("webview/desktop.c"), .flags = &.{"-fvisibility=hidden"} });
     mod.addCSourceFile(.{ .file = b.path("webview/permissions.c"), .flags = &.{"-fvisibility=hidden"} });
@@ -446,7 +447,8 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(platform);
 
     const native_webview, const webview_output = foundationLibrary(b, foundation, target, cross, "webview", "foundation-webview", &.{
-        "src/accent.fn", "src/desktop.fn", "src/memory.fn", "src/permissions.fn", "src/proc.fn",
+        "src/a11y.fn", "src/accent.fn", "src/desktop.fn", "src/memory.fn", "src/permissions.fn",
+        "src/proc.fn",
         "src/settings.fn",
     }, true);
     const webview_archive = webview_output.path(b, "lib/libfotone_webview.a");

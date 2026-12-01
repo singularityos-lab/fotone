@@ -6,7 +6,6 @@ const print = @import("print.zig");
 const devtools = @import("devtools.zig");
 extern fn fotone_webview_identify_audio() void;
 const passwords = @import("passwords.zig");
-const a11y = @import("a11y.zig");
 const dnr = @import("dnr.zig");
 const widevine = @import("widevine.zig");
 const sites = @import("sites.zig");
@@ -74,7 +73,7 @@ fn widget(w: *WebView) *c.GtkWidget {
 pub fn getType() c.GType {
     if (c.g_once_init_enter_pointer(@ptrCast(&type_id)) != 0) {
         const t = c.g_type_register_static_simple(c.gtk_widget_get_type(), c.g_intern_static_string("SitWebView"), @sizeOf(Class), classInit, @sizeOf(WebView), instanceInit, 0);
-        a11y.implement(t);
+        c.fotone_gtk_accessible_implement(t);
         c.g_once_init_leave_pointer(@ptrCast(&type_id), @ptrFromInt(t));
     }
     return type_id;
@@ -791,7 +790,7 @@ fn attach(w: *WebView) void {
         c.g_object_set_data(@ptrCast(v), "sit-widget", widget(w));
         im.bind(im.lookup(v), widget(w));
         c.fotone_view_set_frame_func(v, frame, w, null);
-        c.fotone_view_set_accessible_func(v, a11y.plugged, w, null);
+        c.fotone_view_set_accessible_func(v, c.fotone_gtk_accessible_plugged, w, null);
         c.fotone_view_set_cursor_func(v, cursorChanged, w);
     }
     _ = c.g_signal_connect_data(w.web, "load-changed", @ptrCast(&loadChanged), w, null, 0);
@@ -935,7 +934,7 @@ fn dispose(o: [*c]c.GObject) callconv(.c) void {
     const w = of(o);
     cancelNudge(w);
     if (views) |list| _ = c.g_ptr_array_remove(list, w);
-    a11y.clear(widget(w));
+    c.fotone_gtk_accessible_clear(widget(w));
     if (w.state) |st| c.webkit_web_view_session_state_unref(st);
     w.state = null;
     if (w.view) |v| {

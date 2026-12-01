@@ -1,0 +1,21 @@
+package fotone.webview
+
+extern c fn AccessiblePath(plug *const u8, length usize) usize as fotone_webview_accessible_path {
+    const position = plugSeparator(plug, length)
+    if position == 1 return 0
+    position
+}
+
+fn plugSeparator(plug *const u8, length usize) usize {
+    // SAFETY: length bounds both reads at each nonfinal position.
+    unsafe {
+        var index usize = 0
+        while index + 1 < length {
+            if *(plug + index) == 58 && *(plug + index + 1) == 47 {
+                return index + 1
+            }
+            index += 1
+        }
+    }
+    0
+}
