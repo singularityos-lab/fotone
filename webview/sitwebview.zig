@@ -1,7 +1,6 @@
 const std = @import("std");
 const c = @import("c.zig").c;
 const settings = @import("settings.zig");
-const accent = @import("accent.zig");
 const ui = @import("ui.zig");
 const webapp = @import("webapp.zig");
 const print = @import("print.zig");
@@ -105,9 +104,14 @@ fn display() ?*c.WPEDisplay {
         c.g_clear_error(&err);
     }
     settings.follow(d);
-    accent.follow(d);
+    c.fotone_portal_accent_follow(d, setAccent);
     shared = d;
     return d;
+}
+
+fn setAccent(data: ?*anyopaque, color: [*c]const u8) callconv(.c) void {
+    const d: *c.WPEDisplay = @ptrCast(@alignCast(data orelse return));
+    _ = c.wpe_settings_set_string(c.wpe_display_get_settings(d), c.WPE_SETTING_ACCENT_COLOR, color, c.WPE_SETTINGS_SOURCE_PLATFORM, null);
 }
 
 fn createInputMethod(_: ?*c.WPEDisplay, view: ?*c.WPEView, _: c.gpointer) callconv(.c) ?*c.WPEInputMethodContext {

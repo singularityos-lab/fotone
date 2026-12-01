@@ -1,0 +1,16 @@
+package fotone.webview
+
+extern c fn accentOutputCheck() bool as fotone_accent_test_output
+
+test "portal channels round to the nearest byte" {
+    expect(accentChannel(0.0) == 0)
+    expect(accentChannel(1.0) == 255)
+    expect(accentChannel(0.5) == 128)
+    expect(accentChannel(0.2078) == 53)
+    expect(accentChannel(0.5176) == 132)
+    expect(accentChannel(0.8941) == 228)
+}
+
+test "portal accent uses lowercase hex and checks the RGB range" {
+    expect(accentOutputCheck())
+}

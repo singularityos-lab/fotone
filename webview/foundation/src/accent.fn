@@ -1,0 +1,47 @@
+package fotone.webview
+
+fn accentChannel(value f64) u8 {
+    const scaled = value * 255.0
+    var first u8 = 0
+    var last u8 = 255
+    while first < last {
+        const middle = first + (last - first) / 2
+        if scaled >= f64.From(middle) + 0.5 {
+            first = middle + 1
+        } else {
+            last = middle
+        }
+    }
+    first
+}
+
+fn accentDigit(value u8) u8 {
+    if value < 10 return value + 48
+    value + 87
+}
+
+fn accentPair(out *u8, value f64) void {
+    const channel = accentChannel(value)
+    // SAFETY: the caller reserves two writable bytes for the channel.
+    unsafe {
+        *out = accentDigit(channel >> 4)
+        *(out + 1) = accentDigit(channel & 15)
+    }
+}
+
+fn accentRange(value f64) bool {
+    value >= 0.0 && value <= 1.0
+}
+
+extern c fn AccentHex(r f64, g f64, b f64, out *u8) bool as fotone_webview_accent_hex {
+    if !accentRange(r) || !accentRange(g) || !accentRange(b) return false
+    // SAFETY: the portal bridge supplies eight bytes for the terminated color.
+    unsafe {
+        *out = 35
+        accentPair(out + 1, r)
+        accentPair(out + 3, g)
+        accentPair(out + 5, b)
+        *(out + 7) = 0
+    }
+    true
+}
