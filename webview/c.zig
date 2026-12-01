@@ -3,4 +3,5 @@ pub const c = @cImport({
     @cInclude("webview.h");
     @cInclude("accent.h");
     @cInclude("permissions.h");
+    @cInclude("settings.h");
 });

@@ -1,0 +1,92 @@
+package fotone.webview
+
+import std.text as text
+
+struct GtkPreferences {
+    PreferDark i32
+    DarkScheme i32
+    Animations i32
+    Antialias i32
+    Dpi i32
+    Blink i32
+    BlinkTime i32
+    ClickTime i32
+    ClickDistance i32
+    DragThreshold i32
+    Overlay i32
+}
+
+struct WebPreferences {
+    Dpi f64
+    Dark i32
+    ReducedMotion i32
+    Antialias i32
+    Overlay i32
+    BlinkTime u32
+    ClickTime u32
+    ClickDistance u32
+    DragThreshold u32
+    Hint u8
+    Subpixel u8
+}
+
+fn fontHint(value String) u8 {
+    if text.Equal(value, "hintnone") return 0
+    if text.Equal(value, "hintmedium") return 2
+    if text.Equal(value, "hintfull") return 3
+    1
+}
+
+fn subpixelLayout(value String) u8 {
+    if text.Equal(value, "rgb") return 1
+    if text.Equal(value, "bgr") return 2
+    if text.Equal(value, "vrgb") return 3
+    if text.Equal(value, "vbgr") return 4
+    0
+}
+
+fn nonnegativeSetting(value i32) u32 {
+    const valid = u32.From(value) else { return 0 }
+    valid
+}
+
+extern c fn NormalizeSettings(
+    &input GtkPreferences,
+    &out WebPreferences,
+    hint String,
+    rgba String
+) void as fotone_webview_normalize_settings {
+    out.Dpi = 0.0
+    if input.Dpi > 0 { out.Dpi = f64.From(input.Dpi) / 1024.0 }
+    const dark = input.PreferDark != 0 || input.DarkScheme != 0
+    out.Dark = 1 if dark else 0
+    const reduced = input.Animations == 0
+    out.ReducedMotion = 1 if reduced else 0
+    const antialias = input.Antialias != 0
+    out.Antialias = 1 if antialias else 0
+    const overlay = input.Overlay != 0
+    out.Overlay = 1 if overlay else 0
+    out.BlinkTime = 0
+    if input.Blink != 0 { out.BlinkTime = nonnegativeSetting(input.BlinkTime) }
+    out.ClickTime = nonnegativeSetting(input.ClickTime)
+    out.ClickDistance = nonnegativeSetting(input.ClickDistance)
+    out.DragThreshold = nonnegativeSetting(input.DragThreshold)
+    out.Hint = fontHint(hint)
+    out.Subpixel = subpixelLayout(rgba)
+}
+
+extern c fn EnableWebFeature(name String) bool as fotone_webview_enable_feature {
+    text.Equal(name, "WebGPU")
+}
+
+extern c fn defaultEnvironment(key *const u8, value *const u8) void
+as fotone_settings_default_environment
+
+extern c fn WarmScripts() void as fotone_webview_warm_scripts {
+    // SAFETY: the environment adapter borrows terminated string literals.
+    unsafe {
+        defaultEnvironment(cString("JSC_thresholdForJITAfterWarmUp"), cString("250"))
+        defaultEnvironment(cString("JSC_thresholdForOptimizeAfterWarmUp"), cString("500"))
+        defaultEnvironment(cString("JSC_thresholdForFTLOptimizeAfterWarmUp"), cString("50000"))
+    }
+}

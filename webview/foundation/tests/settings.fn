@@ -1,0 +1,33 @@
+package fotone.webview
+
+extern c fn scriptDefaultsMatch() bool as fotone_settings_test_defaults
+
+test "font options map onto WPE values" {
+    expect(fontHint("hintnone") == 0)
+    expect(fontHint("") == 1)
+    expect(fontHint("hintmedium") == 2)
+    expect(fontHint("hintfull") == 3)
+    expect(subpixelLayout("none") == 0)
+    expect(subpixelLayout("rgb") == 1)
+    expect(subpixelLayout("bgr") == 2)
+    expect(subpixelLayout("vrgb") == 3)
+    expect(subpixelLayout("vbgr") == 4)
+}
+
+test "negative timing and distance values are clamped" {
+    expect(nonnegativeSetting(-1) == 0)
+    expect(nonnegativeSetting(0) == 0)
+    expect(nonnegativeSetting(2147483647) == 2147483647)
+}
+
+test "WebGPU is the only explicit web feature" {
+    expect(EnableWebFeature("WebGPU"))
+    expect(!EnableWebFeature("WebGL"))
+    expect(!EnableWebFeature("webgpu"))
+    expect(!EnableWebFeature(""))
+}
+
+test "script thresholds retain the platform defaults" {
+    WarmScripts()
+    expect(scriptDefaultsMatch())
+}

@@ -1,6 +1,5 @@
 const std = @import("std");
 const c = @import("c.zig").c;
-const settings = @import("settings.zig");
 const ui = @import("ui.zig");
 const webapp = @import("webapp.zig");
 const print = @import("print.zig");
@@ -97,16 +96,55 @@ fn display() ?*c.WPEDisplay {
     c.fotone_display_set_input_method_func(d, createInputMethod, null);
     devtools.prepare();
     fotone_webview_identify_audio();
-    settings.warmScripts();
+    c.fotone_webview_warm_scripts();
     var err: [*c]c.GError = null;
     if (c.wpe_display_connect(d, &err) == 0) {
         std.log.warn("fotone display: {s}", .{if (err) |e| std.mem.span(e.*.message) else "unknown error"});
         c.g_clear_error(&err);
     }
-    settings.follow(d);
+    followSettings(d);
     c.fotone_portal_accent_follow(d, setAccent);
     shared = d;
     return d;
+}
+
+fn syncSettings(gs: ?*anyopaque, _: ?*anyopaque, data: ?*anyopaque) callconv(.c) void {
+    const d: *c.WPEDisplay = @ptrCast(@alignCast(data orelse return));
+    const s = c.wpe_display_get_settings(d) orelse return;
+    const src = c.WPE_SETTINGS_SOURCE_PLATFORM;
+    var prefs: c.FotonePreferences = undefined;
+    const font = c.fotone_gtk_read_settings(gs, &prefs);
+    defer c.g_free(font);
+    if (font != null) _ = c.wpe_settings_set_string(s, c.WPE_SETTING_FONT_NAME, font, src, null);
+    _ = c.wpe_settings_set_boolean(s, c.WPE_SETTING_DARK_MODE, prefs.dark, src, null);
+    _ = c.wpe_settings_set_boolean(s, c.WPE_SETTING_REDUCED_MOTION, prefs.reduced_motion, src, null);
+    _ = c.wpe_settings_set_boolean(s, c.WPE_SETTING_FONT_ANTIALIAS, prefs.antialias, src, null);
+    _ = c.wpe_settings_set_byte(s, c.WPE_SETTING_FONT_HINTING_STYLE, prefs.hint, src, null);
+    _ = c.wpe_settings_set_byte(s, c.WPE_SETTING_FONT_SUBPIXEL_LAYOUT, prefs.subpixel, src, null);
+    if (prefs.dpi > 0) _ = c.wpe_settings_set_double(s, c.WPE_SETTING_FONT_DPI, prefs.dpi, src, null);
+    _ = c.wpe_settings_set_uint32(s, c.WPE_SETTING_CURSOR_BLINK_TIME, prefs.blink_time, src, null);
+    _ = c.wpe_settings_set_uint32(s, c.WPE_SETTING_DOUBLE_CLICK_TIME, prefs.click_time, src, null);
+    _ = c.wpe_settings_set_uint32(s, c.WPE_SETTING_DOUBLE_CLICK_DISTANCE, prefs.click_distance, src, null);
+    _ = c.wpe_settings_set_uint32(s, c.WPE_SETTING_DRAG_THRESHOLD, prefs.drag_threshold, src, null);
+    _ = c.wpe_settings_set_boolean(s, c.WPE_SETTING_OVERLAY_SCROLLBARS, prefs.overlay, src, null);
+}
+
+fn followSettings(d: *c.WPEDisplay) void {
+    const gs = c.gtk_settings_get_default() orelse return;
+    _ = c.wpe_settings_set_boolean(c.wpe_display_get_settings(d), c.WPE_SETTING_CREATE_VIEWS_WITH_A_TOPLEVEL, 0, c.WPE_SETTINGS_SOURCE_PLATFORM, null);
+    syncSettings(gs, null, d);
+    c.fotone_gtk_follow_settings(gs, d, syncSettings);
+}
+
+fn enableFeatures(st: *c.WebKitSettings) void {
+    const list = c.webkit_settings_get_all_features() orelse return;
+    defer c.webkit_feature_list_unref(list);
+    var i: usize = 0;
+    while (i < c.webkit_feature_list_get_length(list)) : (i += 1) {
+        const f = c.webkit_feature_list_get(list, i);
+        const id = c.webkit_feature_get_identifier(f) orelse continue;
+        if (c.fotone_gtk_enable_feature(id)) c.webkit_settings_set_feature_enabled(st, f, 1);
+    }
 }
 
 fn setAccent(data: ?*anyopaque, color: [*c]const u8) callconv(.c) void {
@@ -745,7 +783,7 @@ fn attach(w: *WebView) void {
     sites.hook(w.web.?);
     if (c.webkit_web_view_get_settings(w.web)) |st| {
         c.webkit_settings_set_enable_encrypted_media(st, 1);
-        settings.enable(st);
+        enableFeatures(st);
     }
     w.toplevel = c.wpe_display_create_toplevel(d, 1);
     w.view = c.webkit_web_view_get_wpe_view(w.web);
