@@ -17,8 +17,6 @@ const im = @import("im.zig");
 
 comptime {
     _ = authn;
-    _ = pagetr;
-    _ = material;
 }
 
 pub const WebView = extern struct {
@@ -1098,20 +1096,12 @@ test {
     _ = webapp;
     _ = print;
     _ = devtools;
-    _ = privacy;
-    _ = passwords;
-    _ = settings;
-    _ = accent;
-    _ = memory;
     _ = @import("contacts.zig");
-    _ = perms;
-    _ = a11y;
     _ = dnr;
     _ = extensions;
     _ = widevine;
     _ = sites;
     _ = authn;
-    _ = pagetr;
 }
 
 test "gestures clamp zoom and need a long swipe" {
