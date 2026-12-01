@@ -1,0 +1,71 @@
+package fotone.webview
+
+import std.text as text
+
+struct PortalEntry {
+    Table *const u8
+    ID *const u8
+}
+
+extern c fn portalLookup(table *const u8, id *const u8, app *const u8) i32
+as fotone_portal_permission_lookup
+extern c fn portalStore(
+    table *const u8,
+    id *const u8,
+    app *const u8,
+    value *const u8,
+    timestamp bool
+) void as fotone_portal_permission_store
+
+fn permissionEntry(kind u8) PortalEntry {
+    // SAFETY: all table and ID names are terminated string literals.
+    unsafe {
+        if kind == 1 { return PortalEntry { Table = cString("devices") ID = cString("camera") } }
+        if kind == 2 {
+            return PortalEntry { Table = cString("devices") ID = cString("microphone") }
+        }
+        if kind == 3 { return PortalEntry { Table = cString("location") ID = cString("location") } }
+        return PortalEntry { Table = cString("notifications") ID = cString("notification") }
+    }
+}
+
+extern c fn PermissionValue(first String) i32 as fotone_webview_permission_value {
+    if text.IsEmpty(first) || text.Equal(first, "ask") return -1
+    if text.Equal(first, "no") || text.Equal(first, "NONE") return 0
+    1
+}
+
+fn permissionLookup(app *const u8, kind u8) i32 {
+    if kind < 1 || kind > 4 return -1
+    const entry = permissionEntry(kind)
+    // SAFETY: the app identifier is borrowed through the synchronous portal lookup.
+    unsafe { return portalLookup(entry.Table, entry.ID, app) }
+}
+
+extern c fn PermissionDecision(app *const u8, first u8, second u8) i32
+as fotone_webview_permission_decision {
+    if first == 0 return -1
+    const initial = permissionLookup(app, first)
+    if initial == 0 || second == 0 return initial
+    const next = permissionLookup(app, second)
+    if next == 0 return 0
+    if initial != 1 || next != 1 return -1
+    1
+}
+
+extern c fn StorePermission(app *const u8, kind u8, allow bool) void
+as fotone_webview_store_permission {
+    if kind < 1 || kind > 4 return
+    const entry = permissionEntry(kind)
+    // SAFETY: the names are terminated and the adapter copies app into its request.
+    unsafe {
+        const location = kind == 3
+        var value = cString("no")
+        if allow { value = cString("yes") }
+        if location {
+            value = cString("NONE")
+            if allow { value = cString("EXACT") }
+        }
+        portalStore(entry.Table, entry.ID, app, value, location)
+    }
+}

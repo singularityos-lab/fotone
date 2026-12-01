@@ -1,0 +1,17 @@
+package fotone.webview
+
+extern c fn portalPolicyCheck() bool as fotone_permission_test_policy
+
+test "portal permission values preserve ask and denial" {
+    expect(PermissionValue("yes") == 1)
+    expect(PermissionValue("EXACT") == 1)
+    expect(PermissionValue("no") == 0)
+    expect(PermissionValue("NONE") == 0)
+    expect(PermissionValue("ask") == -1)
+    expect(PermissionValue("") == -1)
+    expect(PermissionValue("YES") == 1)
+}
+
+test "portal decisions and stored entry values" {
+    expect(portalPolicyCheck())
+}

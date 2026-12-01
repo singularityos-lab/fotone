@@ -8,7 +8,6 @@ const print = @import("print.zig");
 const devtools = @import("devtools.zig");
 extern fn fotone_webview_identify_audio() void;
 const passwords = @import("passwords.zig");
-const perms = @import("perms.zig");
 const a11y = @import("a11y.zig");
 const dnr = @import("dnr.zig");
 const widevine = @import("widevine.zig");
@@ -334,7 +333,7 @@ fn loadChanged(web: ?*c.WebKitWebView, event: c.WebKitLoadEvent, data: c.gpointe
     const w = of(data);
     if (event == c.WEBKIT_LOAD_COMMITTED and w.state == null) w.holding = 0;
     if (event != c.WEBKIT_LOAD_FINISHED) return;
-    if (perms.appOf(web) != null and w.transparent == 0) c.webkit_web_view_evaluate_javascript(web, material_query, -1, null, null, null, materialRead, w);
+    if (c.fotone_permission_app(web) != null and w.transparent == 0) c.webkit_web_view_evaluate_javascript(web, material_query, -1, null, null, null, materialRead, w);
     if (w.passwords != 0) passwords.fill(web orelse return);
 }
 
@@ -346,7 +345,7 @@ fn submitForm(web: ?*c.WebKitWebView, req: ?*c.WebKitFormSubmissionRequest, data
 
 fn busy(w: *WebView) bool {
     const web = w.web orelse return true;
-    if (perms.appOf(web) != null) return true;
+    if (c.fotone_permission_app(web) != null) return true;
     if (c.webkit_web_view_is_playing_audio(web) != 0) return true;
     if (c.webkit_web_view_get_camera_capture_state(web) != c.WEBKIT_MEDIA_CAPTURE_STATE_NONE) return true;
     if (c.webkit_web_view_get_microphone_capture_state(web) != c.WEBKIT_MEDIA_CAPTURE_STATE_NONE) return true;
@@ -991,7 +990,7 @@ pub export fn sit_web_view_new_for_web_app(id: [*:0]const u8) [*c]c.GtkWidget {
     defer if (session) |s| c.g_object_unref(s);
     const web = c.g_object_new(c.webkit_web_view_get_type(), "display", display(), "network-session", session, @as([*c]const u8, null));
     defer c.g_object_unref(web);
-    c.g_object_set_data_full(@ptrCast(@alignCast(web)), perms.APP_KEY, c.g_strdup(id), c.g_free);
+    c.g_object_set_data_full(@ptrCast(@alignCast(web)), c.FOTONE_PERMISSION_APP_KEY, c.g_strdup(id), c.g_free);
     return sit_web_view_new_with_web_view(@ptrCast(@alignCast(web)));
 }
 

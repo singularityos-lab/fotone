@@ -3,7 +3,6 @@ const c = @import("c.zig").c;
 const nearby = @import("nearby.zig");
 const capabilities = @import("capabilities.zig");
 const contacts = @import("contacts.zig");
-const perms = @import("perms.zig");
 const translate_page = @import("translate.zig");
 
 fn tr(s: [*:0]const u8) [*c]const u8 {
@@ -552,55 +551,42 @@ fn permissionKey(web: ?*c.WebKitWebView, r: *c.WebKitPermissionRequest) [*c]u8 {
     return c.g_strdup_printf("%s %s", if (host != null) host else @as([*c]const u8, ""), c.g_type_name(c.G_TYPE_FROM_INSTANCE(r)));
 }
 
-fn storedEntries(r: *c.WebKitPermissionRequest, out: *[2]perms.Entry) []const perms.Entry {
+fn storedEntries(r: *c.WebKitPermissionRequest, out: *[2]u8) []const u8 {
     if (isA(r, c.webkit_user_media_permission_request_get_type())) {
         const m: *c.WebKitUserMediaPermissionRequest = @ptrCast(@alignCast(r));
         if (c.webkit_user_media_permission_is_for_display_device(m) != 0) return out[0..0];
         var n: usize = 0;
         if (c.webkit_user_media_permission_is_for_video_device(m) != 0) {
-            out[n] = perms.CAMERA;
+            out[n] = c.FOTONE_PERMISSION_CAMERA;
             n += 1;
         }
         if (c.webkit_user_media_permission_is_for_audio_device(m) != 0) {
-            out[n] = perms.MICROPHONE;
+            out[n] = c.FOTONE_PERMISSION_MICROPHONE;
             n += 1;
         }
         return out[0..n];
     }
     if (isA(r, c.webkit_geolocation_permission_request_get_type())) {
-        out[0] = perms.LOCATION;
+        out[0] = c.FOTONE_PERMISSION_LOCATION;
         return out[0..1];
     }
     if (isA(r, c.webkit_notification_permission_request_get_type())) {
-        out[0] = perms.NOTIFICATIONS;
+        out[0] = c.FOTONE_PERMISSION_NOTIFICATIONS;
         return out[0..1];
     }
     return out[0..0];
-}
-
-fn storedDecision(app: [*:0]const u8, entries: []const perms.Entry) ?bool {
-    if (entries.len == 0) return null;
-    var all = true;
-    for (entries) |e| {
-        const v = perms.lookup(e, app) orelse {
-            all = false;
-            continue;
-        };
-        if (!v) return false;
-    }
-    return if (all) true else null;
 }
 
 const Ask = struct {
     request: *c.WebKitPermissionRequest,
     key: [*c]u8,
     app: [*c]u8 = null,
-    entries: [2]perms.Entry = undefined,
+    entries: [2]u8 = undefined,
     n: usize = 0,
 
     fn remember(a: *Ask, allowed: bool) void {
         const app = a.app orelse return;
-        for (a.entries[0..a.n]) |e| perms.store(e, app, allowed);
+        for (a.entries[0..a.n]) |e| c.fotone_webview_store_permission(app, e, allowed);
         c.g_free(app);
     }
 };
@@ -628,13 +614,18 @@ pub fn permissionRequest(web: ?*c.WebKitWebView, r: ?*c.WebKitPermissionRequest,
         return 1;
     }
     const text = permissionText(req) orelse return 0;
-    var stored: [2]perms.Entry = undefined;
+    var stored: [2]u8 = undefined;
     const entries = storedEntries(req, &stored);
-    const app = perms.appOf(web);
-    if (app) |id| if (storedDecision(id, entries)) |allowed| {
-        if (allowed) c.webkit_permission_request_allow(req) else c.webkit_permission_request_deny(req);
-        return 1;
-    };
+    const app = c.fotone_permission_app(web);
+    if (app) |id| {
+        const first = if (entries.len > 0) entries[0] else 0;
+        const second = if (entries.len > 1) entries[1] else 0;
+        const decision = c.fotone_webview_permission_decision(id, first, second);
+        if (decision >= 0) {
+            if (decision == 1) c.webkit_permission_request_allow(req) else c.webkit_permission_request_deny(req);
+            return 1;
+        }
+    }
     const key = permissionKey(web, req);
     if (granted != null and c.g_hash_table_contains(granted, key) != 0) {
         c.g_free(key);

@@ -240,6 +240,7 @@ fn foundationLibrary(
 
 fn linkWebviewFoundation(b: *std.Build, mod: *std.Build.Module, archive: std.Build.LazyPath) void {
     mod.addCSourceFile(.{ .file = b.path("webview/desktop.c"), .flags = &.{"-fvisibility=hidden"} });
+    mod.addCSourceFile(.{ .file = b.path("webview/permissions.c"), .flags = &.{"-fvisibility=hidden"} });
     mod.addObjectFile(archive);
     mod.linkSystemLibrary("m", .{ .use_pkg_config = .no });
     mod.linkSystemLibrary("dl", .{ .use_pkg_config = .no });
@@ -443,7 +444,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(platform);
 
     const native_webview, const webview_output = foundationLibrary(b, foundation, target, cross, "webview", "foundation-webview", &.{
-        "src/desktop.fn", "src/memory.fn", "src/proc.fn",
+        "src/desktop.fn", "src/memory.fn", "src/permissions.fn", "src/proc.fn",
     }, true);
     const webview_archive = webview_output.path(b, "lib/libfotone_webview.a");
     b.step("foundation-webview", "build the Foundation webview archive").dependOn(&native_webview.step);
@@ -609,6 +610,8 @@ pub fn build(b: *std.Build) void {
     webview_test.addDirectoryArg(b.path("webview/foundation"));
     webview_test.addArgs(&.{ "--backend", "c", "--native" });
     webview_test.addFileArg(b.path("webview/foundation/tests/desktop.c"));
+    webview_test.addArg("--native");
+    webview_test.addFileArg(b.path("webview/foundation/tests/permissions.c"));
     test_step.dependOn(&webview_test.step);
     b.step("test-foundation-webview", "run the Foundation webview tests").dependOn(&webview_test.step);
     const sandbox_test = b.addSystemCommand(&.{ foundation, "test" });
