@@ -1,0 +1,22 @@
+package fotone.webview
+
+extern c fn servicesScanCheck() bool as fotone_services_test_scan
+
+test "capability files and interfaces are matched exactly" {
+    expect(capabilityFile("translate.ini"))
+    expect(!capabilityFile("translate.INI"))
+    expect(!capabilityFile("translate.ini.bak"))
+    expect(MatchProvider("dev.sinty.Translate1", "dev.sinty.Translate1"))
+    expect(!MatchProvider("dev.sinty.Translate1", "dev.sinty.TranslateService"))
+}
+
+test "Nearby shares only with paired and reachable devices" {
+    expect(CanShareNearby(true, true))
+    expect(!CanShareNearby(true, false))
+    expect(!CanShareNearby(false, true))
+    expect(!CanShareNearby(false, false))
+}
+
+test "user providers and nearby devices keep their discovery order" {
+    expect(servicesScanCheck())
+}

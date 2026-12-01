@@ -4,5 +4,6 @@ pub const c = @cImport({
     @cInclude("a11y.h");
     @cInclude("accent.h");
     @cInclude("permissions.h");
+    @cInclude("services.h");
     @cInclude("settings.h");
 });

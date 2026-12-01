@@ -1,0 +1,92 @@
+package fotone.webview
+
+import std.text as text
+
+struct Provider {
+    Bus *u8
+    Path *u8
+}
+
+extern c fn userData() *const u8 as fotone_services_user_data
+extern c fn systemData(index usize) *const u8 as fotone_services_system_data
+extern c fn openDirectory(base *const u8, app *const u8, group *const u8) usize
+as fotone_services_open_directory
+extern c fn closeDirectory(directory usize) void as fotone_services_close_directory
+extern c fn nextEntry(directory usize, &name String) bool as fotone_services_next_entry
+extern c fn readProvider(
+    directory usize,
+    name String,
+    interfaceName String,
+    &out Provider
+) bool as fotone_services_read_provider
+
+fn capabilityFile(name String) bool {
+    text.EndsWith(name, ".ini")
+}
+
+fn scanProviders(directory usize, interfaceName String, &out Provider) bool {
+    var name = ""
+    while nextEntry(directory, &name) {
+        if capabilityFile(name) && readProvider(directory, name, interfaceName, &out) {
+            return true
+        }
+    }
+    false
+}
+
+fn findInDataDirectory(base *const u8, interfaceName String, &out Provider) bool {
+    // SAFETY: base and the two literal components are terminated native paths.
+    unsafe {
+        const directory = openDirectory(base, cString("singularity"), cString("capabilities"))
+        if directory == 0 return false
+        const found = scanProviders(directory, interfaceName, &out)
+        closeDirectory(directory)
+        return found
+    }
+}
+
+extern c fn FindProvider(interfaceName String, &out Provider) bool
+as fotone_webview_find_provider {
+    if findInDataDirectory(userData(), interfaceName, &out) return true
+    var index usize = 0
+    // SAFETY: the native adapter indexes a terminated system directory array.
+    unsafe {
+        var base = systemData(index)
+        while !isNull(base) {
+            if findInDataDirectory(base, interfaceName, &out) return true
+            index += 1
+            base = systemData(index)
+        }
+    }
+    false
+}
+
+extern c fn MatchProvider(actual String, expected String) bool as fotone_webview_match_provider {
+    text.Equal(actual, expected)
+}
+
+extern c fn addDevice(list usize, index usize, out usize, slot usize) bool
+as fotone_services_add_device
+
+extern c fn SelectNearby(list usize, count usize, out usize, capacity usize) usize
+as fotone_webview_select_nearby {
+    var slot usize = 0
+    var index usize = 0
+    while index < count && slot < capacity {
+        if addDevice(list, index, out, slot) { slot += 1 }
+        index += 1
+    }
+    slot
+}
+
+extern c fn CanShareNearby(paired bool, reachable bool) bool as fotone_webview_can_share_nearby {
+    paired && reachable
+}
+
+extern c fn NearbyName(id *const u8, name *const u8) *const u8 as fotone_webview_nearby_name {
+    // SAFETY: the input names are borrowed from the native device description.
+    unsafe {
+        if isNull(name) return id
+        return name
+    }
+}

@@ -1,7 +1,5 @@
 const std = @import("std");
 const c = @import("c.zig").c;
-const nearby = @import("nearby.zig");
-const capabilities = @import("capabilities.zig");
 const contacts = @import("contacts.zig");
 const translate_page = @import("translate.zig");
 
@@ -346,15 +344,15 @@ fn contextClosed(p: ?*c.GtkPopover, _: c.gpointer) callconv(.c) void {
 }
 
 fn sendToDevice(_: ?*c.GSimpleAction, param: ?*c.GVariant, data: c.gpointer) callconv(.c) void {
-    nearby.shareUrl(c.g_variant_get_string(param, null), @ptrCast(data));
+    c.fotone_services_share_url(c.g_variant_get_string(param, null), @ptrCast(data));
 }
 
 fn addNearby(group: *c.GSimpleActionGroup, model: *c.GMenu, uri: [*c]const u8) void {
     if (uri == null) return;
-    var buf: [16]nearby.Device = undefined;
-    const n = nearby.devices(&buf);
+    var buf: [16]c.FotoneDevice = undefined;
+    const n = c.fotone_services_nearby_devices(&buf, buf.len);
     if (n == 0) return;
-    defer nearby.free(buf[0..n]);
+    defer c.fotone_services_free_devices(&buf, n);
     const action = c.g_simple_action_new("nearby-share", c.g_variant_type_checked_("s"));
     defer c.g_object_unref(action);
     const url = c.g_strdup(uri);
@@ -381,7 +379,7 @@ fn selectionRead(src: [*c]c.GObject, res: ?*c.GAsyncResult, _: c.gpointer) callc
     const text = c.jsc_value_to_string(v);
     defer c.g_free(text);
     if (text == null or text[0] == 0) return;
-    capabilities.call(capabilities.TRANSLATE, "Translate", c.g_variant_new("(s)", text));
+    c.fotone_services_call(c.FOTONE_TRANSLATE_INTERFACE, "Translate", c.g_variant_new("(s)", text));
 }
 
 fn translate(_: ?*c.GSimpleAction, _: ?*c.GVariant, data: c.gpointer) callconv(.c) void {
@@ -408,8 +406,7 @@ fn addTranslatePage(group: *c.GSimpleActionGroup, model: *c.GMenu, web: ?*c.WebK
 
 fn addTranslate(group: *c.GSimpleActionGroup, model: *c.GMenu, web: ?*c.WebKitWebView) void {
     const v = web orelse return;
-    const p = capabilities.find(capabilities.TRANSLATE) orelse return;
-    p.free();
+    if (!c.fotone_services_available(c.FOTONE_TRANSLATE_INTERFACE)) return;
     const action = c.g_simple_action_new("translate", null);
     defer c.g_object_unref(action);
     _ = c.g_signal_connect_data(action, "activate", @ptrCast(&translate), v, null, 0);

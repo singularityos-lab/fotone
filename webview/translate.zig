@@ -1,6 +1,5 @@
 const std = @import("std");
 const c = @import("c.zig").c;
-const capabilities = @import("capabilities.zig");
 
 pub const SERVICE = "dev.sinty.TranslateService";
 const WORLD = "fotone-translate";
@@ -21,9 +20,7 @@ const nodes =
 const collect = "(() => {" ++ nodes ++ "return JSON.stringify(nodes.map(text)); })()";
 
 pub fn available() bool {
-    const p = capabilities.find(SERVICE) orelse return false;
-    p.free();
-    return true;
+    return c.fotone_services_available(SERVICE);
 }
 
 pub fn pack(texts: []const []const u8, from: usize, limit: usize) usize {
@@ -51,7 +48,7 @@ pub fn split(out: [][]const u8, text: []const u8) ?usize {
 const Job = struct {
     web: *c.WebKitWebView,
     parsed: std.json.Parsed([][]const u8),
-    provider: capabilities.Provider,
+    provider: c.FotoneProvider,
     conn: *c.GDBusConnection,
     next: usize = 0,
     end: usize = 0,
@@ -64,7 +61,7 @@ const Job = struct {
     fn free(j: *Job) void {
         c.g_object_unref(j.web);
         c.g_object_unref(j.conn);
-        j.provider.free();
+        c.fotone_services_free_provider(&j.provider);
         j.parsed.deinit();
         std.heap.c_allocator.destroy(j);
     }
@@ -128,14 +125,15 @@ fn collected(src: [*c]c.GObject, res: ?*c.GAsyncResult, _: c.gpointer) callconv(
     defer c.g_free(raw);
     const a = std.heap.c_allocator;
     const parsed = std.json.parseFromSlice([][]const u8, a, std.mem.span(raw), .{ .allocate = .alloc_always }) catch return;
-    const provider = capabilities.find(SERVICE) orelse return parsed.deinit();
+    var provider: c.FotoneProvider = undefined;
+    if (!c.fotone_services_find(SERVICE, &provider)) return parsed.deinit();
     const conn = c.g_bus_get_sync(c.G_BUS_TYPE_SESSION, null, null) orelse {
-        provider.free();
+        c.fotone_services_free_provider(&provider);
         return parsed.deinit();
     };
     const j = a.create(Job) catch {
         c.g_object_unref(conn);
-        provider.free();
+        c.fotone_services_free_provider(&provider);
         return parsed.deinit();
     };
     j.* = .{ .web = @ptrCast(@alignCast(c.g_object_ref(web))), .parsed = parsed, .provider = provider, .conn = conn };
