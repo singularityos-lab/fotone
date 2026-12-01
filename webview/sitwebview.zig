@@ -2,7 +2,6 @@ const std = @import("std");
 const c = @import("c.zig").c;
 const settings = @import("settings.zig");
 const accent = @import("accent.zig");
-const memory = @import("memory.zig");
 const ui = @import("ui.zig");
 const webapp = @import("webapp.zig");
 const print = @import("print.zig");
@@ -380,29 +379,37 @@ fn thaw(w: *WebView) void {
     webkit_fotone_web_view_set_suspended(w.web, 0);
 }
 
+extern fn fotone_webview_pressure() f64;
+extern fn fotone_webview_budget() usize;
+extern fn fotone_webview_memory_budget() u64;
+extern fn fotone_webview_memory_used() u64;
+extern fn fotone_webview_should_sleep(i64, f64) bool;
+extern fn fotone_webview_site_limit(f64) usize;
+extern fn fotone_webview_should_freeze(i64, bool) bool;
+
 fn check(_: c.gpointer) callconv(.c) c.gboolean {
     const list = views orelse return 1;
     const now = c.g_get_monotonic_time();
-    const p = memory.pressure();
+    const p = fotone_webview_pressure();
     var awake: usize = 0;
     var i: c.guint = 0;
     while (i < list.*.len) : (i += 1) {
         const w = of(list.*.pdata[i]);
-        if (w.hidden_at > 0 and memory.shouldSleep(now - w.hidden_at, p)) {
+        if (w.hidden_at > 0 and fotone_webview_should_sleep(now - w.hidden_at, p)) {
             thaw(w);
             sleep(w);
-        } else if (w.hidden_at > 0 and memory.shouldFreeze(now - w.hidden_at, busy(w))) freeze(w);
+        } else if (w.hidden_at > 0 and fotone_webview_should_freeze(now - w.hidden_at, busy(w))) freeze(w);
         if (w.state == null) awake += 1;
     }
-    const limit = memory.budget();
+    const limit = fotone_webview_budget();
     while (awake > limit) : (awake -= 1) {
         const oldest = oldestHidden(list) orelse break;
         thaw(oldest);
         sleep(oldest);
         if (oldest.state == null) break;
     }
-    limitSites(list, memory.siteLimit(p));
-    if (memory.webMemory() > memory.memoryBudget()) {
+    limitSites(list, fotone_webview_site_limit(p));
+    if (fotone_webview_memory_used() > fotone_webview_memory_budget()) {
         if (heaviestSiteOldest(list)) |w| {
             thaw(w);
             sleep(w);

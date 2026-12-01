@@ -1,0 +1,72 @@
+package fotone.webview
+
+test "hidden views freeze after a short grace unless busy" {
+    if ShouldFreeze(29999999, false) { fail("freeze before grace") }
+    if !ShouldFreeze(30000000, false) { fail("freeze after grace") }
+    if ShouldFreeze(1800000000, true) { fail("busy view frozen") }
+}
+
+test "a site keeps fewer hidden views awake under pressure" {
+    if SiteLimit(0.0) != 2 || SiteLimit(10.0) != 1 { fail("site limit") }
+}
+
+test "pressure reads the some avg10 field" {
+    const sample = "some avg10=12.50 avg60=3.00 avg300=1.00 total=1234\n" +
+        "full avg10=1.00 avg60=0.00 avg300=0.00 total=12\n"
+    match parsePressure(sample) {
+        Some(value): { if value != 12.5 { fail("some avg10") } }
+        None: { fail("missing avg10") }
+    }
+    match parsePressure("garbage") {
+        Some(_): { fail("invalid PSI report") }
+        None: {}
+    }
+}
+
+test "the awake budget follows the installed memory" {
+    match parseTotal("MemTotal:       16303436 kB\nMemFree: 1 kB\n") {
+        Some(value): { if value != 16303436 { fail("total memory") } }
+        None: { fail("missing total memory") }
+    }
+    if budgetFor(2097152) != 4 { fail("low memory") }
+    if budgetFor(16777216) != 21 { fail("normal memory") }
+    if budgetFor(134217728) != 48 { fail("high memory") }
+}
+
+test "hidden views sleep under pressure or after a long time" {
+    if ShouldSleep(299999999, 50.0) { fail("early sleep") }
+    if !ShouldSleep(300000000, 10.0) { fail("pressure sleep") }
+    if ShouldSleep(300000000, 0.0) { fail("sleep without pressure") }
+    if !ShouldSleep(1800000000, 0.0) { fail("forced sleep") }
+}
+
+test "web processes share a quarter of the memory within bounds" {
+    if memoryBudgetFor(16777216) != 4194304 { fail("quarter memory") }
+    if memoryBudgetFor(1048576) != 524288 { fail("low bound") }
+    if memoryBudgetFor(134217728) != 8388608 { fail("high bound") }
+}
+
+test "only web processes of this app count" {
+    if !parseChild("4242 (WPEWebProcess) S 100 4242 4242 0 -1", 100) { fail("own child") }
+    if parseChild("4242 (WPEWebProcess) S 101 4242 4242 0 -1", 100) { fail("foreign child") }
+    if parseChild("4242 (WPENetworkProce) S 100 4242 4242 0 -1", 100) { fail("network process") }
+    if parseChild("4242 (a) b) S 100", 100) { fail("other process") }
+}
+
+test "pss is read from smaps_rollup" {
+    match parsePss("55d0-7ffd ---p 00000000 00:00 0 [rollup]\nRss: 201000 kB\nPss: 183412 kB\n") {
+        Some(value): { if value != 183412 { fail("PSS value") } }
+        None: { fail("missing PSS value") }
+    }
+    match parsePss("Rss: 1 kB\n") {
+        Some(_): { fail("RSS accepted as PSS") }
+        None: {}
+    }
+}
+
+test "budget overrides preserve the unsigned decimal syntax" {
+    if overrideNumber("+1_024") != 1024 { fail("positive separated number") }
+    if overrideNumber("18446744073709551615") != 18446744073709551615 { fail("maximum value") }
+    if overrideNumber("18446744073709551616") != 0 { fail("overflow accepted") }
+    if overrideNumber("_12") != 0 || overrideNumber("12_") != 0 { fail("edge underscore") }
+}

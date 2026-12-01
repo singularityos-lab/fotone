@@ -1,0 +1,129 @@
+package fotone.webview
+
+import std.parse as parse
+import std.text as text
+
+struct Fields {
+    Offset u64 = 0
+
+    fn next(&self, source String, sep u64) Option<String> {
+        const size = text.ByteLen(source)
+        while self.Offset < size {
+            const c = text.ByteAt(source, self.Offset) else { return .None }
+            if c != sep { break }
+            self.Offset += 1
+        }
+        const start = self.Offset
+        if start == size return .None
+        while self.Offset < size {
+            const c = text.ByteAt(source, self.Offset) else { return .None }
+            if c == sep { break }
+            self.Offset += 1
+        }
+        const token = text.Slice(source, start, self.Offset) else { return .None }
+        .Some(token)
+    }
+}
+
+fn firstLine(source String, prefix String) Option<String> {
+    var lines = Fields {}
+    while true {
+        match lines.next(source, 10) {
+            Some(line): {
+                if text.StartsWith(line, prefix) { return .Some(line) }
+            }
+            None: { return .None }
+        }
+    }
+    .None
+}
+
+fn nextPressure(line String) Option<String> {
+    var fields = Fields {}
+    while true {
+        match fields.next(line, 32) {
+            Some(field): {
+                if text.StartsWith(field, "avg10=") {
+                    const value = text.Slice(field, 6, text.ByteLen(field)) else { return .None }
+                    return .Some(value)
+                }
+            }
+            None: { return .None }
+        }
+    }
+    .None
+}
+
+fn parsePressure(input String) Option<f64> {
+    var lines = Fields {}
+    while true {
+        match lines.next(input, 10) {
+            Some(line): {
+                if !text.StartsWith(line, "some ") { continue }
+                match nextPressure(line) {
+                    Some(raw): {
+                        const value = parse.F64(raw) else { return .None }
+                        return .Some(value)
+                    }
+                    None: {}
+                }
+            }
+            None: { return .None }
+        }
+    }
+    .None
+}
+
+fn numericField(input String, key String) Option<u64> {
+    match firstLine(input, key) {
+        Some(line): {
+            var fields = Fields { Offset = text.ByteLen(key) }
+            match fields.next(line, 32) {
+                Some(token): {
+                    const value = parse.U64(token) else { return .None }
+                    .Some(value)
+                }
+                None: .None
+            }
+        }
+        None: .None
+    }
+}
+
+fn parseTotal(input String) Option<u64> { numericField(input, "MemTotal:") }
+
+fn parsePss(input String) Option<u64> { numericField(input, "Pss:") }
+
+fn lastParen(input String) u64 {
+    var end = text.ByteLen(input)
+    while end > 0 {
+        const c = text.ByteAt(input, end - 1) else { return 0 }
+        if c == 41 { return end }
+        end -= 1
+    }
+    0
+}
+
+fn parseChild(input String, parent i32) bool {
+    const end = lastParen(input)
+    match text.Find(input, "(") {
+        Some(open): {
+            if end <= open + 1 return false
+            const name = text.Slice(input, open + 1, end - 1) else { return false }
+            if !text.Equal(name, "WPEWebProcess") return false
+        }
+        None: { return false }
+    }
+    var stat = Fields { Offset = end }
+    match stat.next(input, 32) {
+        Some(_): {}
+        None: { return false }
+    }
+    match stat.next(input, 32) {
+        Some(token): {
+            const value = parse.I64(token) else { return false }
+            value == i64.From(parent)
+        }
+        None: false
+    }
+}

@@ -209,6 +209,41 @@ fn perfCommand(b: *std.Build, foundation: []const u8, output: []const u8, mode: 
     return .{ run, binary };
 }
 
+fn foundationLibrary(
+    b: *std.Build,
+    compiler: []const u8,
+    target: std.Build.ResolvedTarget,
+    cross: Cross,
+    path: []const u8,
+    name: []const u8,
+    sources: []const []const u8,
+    hidden: bool,
+) struct { *std.Build.Step.Run, std.Build.LazyPath } {
+    const script = "tools/foundation-library.sh";
+    const run = b.addSystemCommand(&.{ b.pathFromRoot(script), compiler });
+    run.addFileInput(b.path(script));
+    const project = b.pathJoin(&.{ path, "foundation" });
+    run.addDirectoryArg(b.path(project));
+    for ([_][]const u8{ "foundation.package", "foundation.lock" }) |file|
+        run.addFileInput(b.path(b.pathJoin(&.{ project, file })));
+    for (sources) |file|
+        run.addFileInput(b.path(b.pathJoin(&.{ project, file })));
+    if (cross.sysroot != null) {
+        cross.autotools(b, run);
+    } else if (!target.query.isNative()) {
+        const triple = target.query.zigTriple(b.allocator) catch @panic("out of memory");
+        run.setEnvironmentVariable("CC", b.fmt("{s} cc -target {s}", .{ b.graph.zig_exe, triple }));
+    }
+    if (hidden) run.setEnvironmentVariable("FOTONE_NATIVE_CFLAGS", "-fvisibility=hidden");
+    return .{ run, run.addOutputDirectoryArg(name) };
+}
+
+fn linkFoundation(mod: *std.Build.Module, archive: std.Build.LazyPath) void {
+    mod.addObjectFile(archive);
+    mod.linkSystemLibrary("m", .{ .use_pkg_config = .no });
+    mod.linkSystemLibrary("dl", .{ .use_pkg_config = .no });
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -317,19 +352,9 @@ pub fn build(b: *std.Build) void {
     upstream_step.dependOn(&collect.step);
 
     const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
-    const native_hooks = b.addSystemCommand(&.{ b.pathFromRoot("hooks/build.sh"), foundation });
-    native_hooks.addDirectoryArg(b.path("hooks/foundation"));
-    for ([_][]const u8{
-        "build.sh", "foundation/foundation.package", "foundation/foundation.lock",
-        "foundation/native/memory.c", "foundation/src/memory.fn", "foundation/src/proc.fn",
-    }) |path| native_hooks.addFileInput(b.path(b.pathJoin(&.{ "hooks", path })));
-    if (cross.sysroot != null) {
-        cross.autotools(b, native_hooks);
-    } else if (!target.query.isNative()) {
-        const triple = target.query.zigTriple(b.allocator) catch @panic("out of memory");
-        native_hooks.setEnvironmentVariable("CC", b.fmt("{s} cc -target {s}", .{ b.graph.zig_exe, triple }));
-    }
-    const hooks_output = native_hooks.addOutputDirectoryArg("foundation-hooks");
+    const native_hooks, const hooks_output = foundationLibrary(b, foundation, target, cross, "hooks", "foundation-hooks", &.{
+        "native/memory.c", "src/memory.fn", "src/proc.fn",
+    }, false);
     const hooks_archive = hooks_output.path(b, "lib/libfotone_foundation_hooks.a");
     b.step("foundation-hooks", "build the Foundation WebKit hooks").dependOn(&native_hooks.step);
 
@@ -416,7 +441,14 @@ pub fn build(b: *std.Build) void {
     platform.installHeader(b.path("platform/fotone.h"), "fotone/fotone.h");
     b.installArtifact(platform);
 
+    const native_webview, const webview_output = foundationLibrary(b, foundation, target, cross, "webview", "foundation-webview", &.{
+        "src/memory.fn", "src/proc.fn",
+    }, true);
+    const webview_archive = webview_output.path(b, "lib/libfotone_webview.a");
+    b.step("foundation-webview", "build the Foundation webview archive").dependOn(&native_webview.step);
+
     const webview_mod = webviewModule(b, "webview/sitwebview.zig", target, optimize, src, out, ocdm);
+    linkFoundation(webview_mod, webview_archive);
     webview_mod.linkLibrary(platform);
     const webview = b.addLibrary(.{
         .name = "sitwebview",
@@ -558,6 +590,7 @@ pub fn build(b: *std.Build) void {
 
     const t = b.addTest(.{ .root_module = platformModule(b, "platform/fotone.zig", target, optimize, src, out, ocdm), .use_llvm = true });
     const wt_mod = webviewModule(b, "webview/sitwebview.zig", target, optimize, src, out, ocdm);
+    linkFoundation(wt_mod, webview_archive);
     wt_mod.linkLibrary(platform);
     const wt = b.addTest(.{ .root_module = wt_mod, .use_llvm = true });
     const pt_mod = webviewModule(b, "proxy/proxy.zig", target, optimize, src, out, ocdm);
@@ -571,6 +604,11 @@ pub fn build(b: *std.Build) void {
     if (gtk3) test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = proxy3Module(b, target, optimize, out, engine_mod, platform), .use_llvm = true })).step);
     test_step.dependOn(&b.addRunArtifact(t).step);
     test_step.dependOn(&b.addRunArtifact(wt).step);
+    const webview_test = b.addSystemCommand(&.{ foundation, "test" });
+    webview_test.addDirectoryArg(b.path("webview/foundation"));
+    webview_test.addArgs(&.{ "--backend", "c" });
+    test_step.dependOn(&webview_test.step);
+    b.step("test-foundation-webview", "run the Foundation webview tests").dependOn(&webview_test.step);
     const sandbox_test = b.addSystemCommand(&.{ foundation, "test" });
     sandbox_test.addDirectoryArg(b.path("sandbox/foundation"));
     sandbox_test.addArgs(&.{ "--backend", "c", "--native" });

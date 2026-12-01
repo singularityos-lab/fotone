@@ -1,0 +1,125 @@
+package fotone.webview
+
+import std.env as env
+import std.fs as fs
+import std.text as text
+
+extern c fn pid() i32 as getpid
+
+extern c fn Pressure() f64 as fotone_webview_pressure {
+    const input = fs.ReadTextSync("/proc/pressure/memory", 65536) else { return 0.0 }
+    match parsePressure(input) {
+        Some(value): value
+        None: 0.0
+    }
+}
+
+fn budgetFor(total u64) usize {
+    const views = total / 786432
+    if views < 4 return 4
+    if views > 48 return 48
+    usize.From(views)
+}
+
+fn memoryBudgetFor(total u64) u64 {
+    const budget = total / 4
+    if budget < 524288 return 524288
+    if budget > 8388608 return 8388608
+    budget
+}
+
+fn totalMemory() Option<u64> {
+    const input = fs.ReadTextSync("/proc/meminfo", 65536) else { return .None }
+    parseTotal(input)
+}
+
+fn override(name String) u64 {
+    const entry = env.Get(name) else { return 0 }
+    match entry {
+        Some(value): overrideNumber(value)
+        None: 0
+    }
+}
+
+fn overrideNumber(value String) u64 {
+    const length = text.ByteLen(value)
+    var at u64 = 0
+    const leading = text.ByteAt(value, 0) else { return 0 }
+    if leading == 43 { at += 1 }
+    if at == length return 0
+    var number u64 = 0
+    var hasDigit = false
+    while at < length {
+        const c = text.ByteAt(value, at) else { return 0 }
+        if c == 95 && hasDigit && at + 1 < length {
+            at += 1
+            continue
+        }
+        if c < 48 || c > 57 return 0
+        if number > 1844674407370955161 return 0
+        if number == 1844674407370955161 && c > 53 return 0
+        number = number * 10 + (c - 48)
+        hasDigit = true
+        at += 1
+    }
+    number
+}
+
+extern c fn Budget() usize as fotone_webview_budget {
+    const value = override("FOTONE_WEB_VIEW_BUDGET")
+    if value > 0 return usize.From(value)
+    match totalMemory() {
+        Some(total): budgetFor(total)
+        None: 8
+    }
+}
+
+extern c fn MemoryBudget() u64 as fotone_webview_memory_budget {
+    const value = override("FOTONE_WEB_MEMORY_MIB")
+    if value > 0 return value * 1024
+    match totalMemory() {
+        Some(total): memoryBudgetFor(total)
+        None: memoryBudgetFor(0)
+    }
+}
+
+fn measureProcess(name String, parent i32) u64 {
+    const first = text.ByteAt(name, 0) else { return 0 }
+    if first < 49 || first > 57 return 0
+    const path = "/proc/" + name
+    const stat = fs.ReadTextSync(path + "/stat", 65536) else { return 0 }
+    if !parseChild(stat, parent) return 0
+    const input = fs.ReadTextSync(path + "/smaps_rollup", 65536) else { return 0 }
+    match parsePss(input) {
+        Some(value): value
+        None: 0
+    }
+}
+
+extern c fn WebMemory() u64 as fotone_webview_memory_used {
+    const directory = fs.OpenDir("/proc") else { return 0 }
+    var entries = directory
+    const parent = pid()
+    var total u64 = 0
+    while true {
+        const entry = entries.Next() else { break }
+        match entry {
+            Some(name): { total += measureProcess(name, parent) }
+            None: { break }
+        }
+    }
+    total
+}
+
+extern c fn ShouldSleep(hidden i64, pressure f64) bool as fotone_webview_should_sleep {
+    if hidden >= 1800000000 return true
+    hidden >= 300000000 && pressure >= 10.0
+}
+
+extern c fn SiteLimit(pressure f64) usize as fotone_webview_site_limit {
+    1 if pressure >= 10.0 else 2
+}
+
+extern c fn ShouldFreeze(hidden i64, busy bool) bool as fotone_webview_should_freeze {
+    !busy && hidden >= 30000000
+}

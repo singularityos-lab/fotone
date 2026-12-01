@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.webview 0.1.0
+target linux
+native c fotone_webview - sha256:127b155dacecc9cded0166cb3a4057b450088a8a18ecf08a481bd3b347b6007a
