@@ -193,6 +193,22 @@ const Cross = struct {
     }
 };
 
+fn perfCommand(b: *std.Build, foundation: []const u8, output: []const u8, mode: []const u8) struct { *std.Build.Step.Run, std.Build.LazyPath } {
+    const run = b.addSystemCommand(&.{ b.pathFromRoot("perf/build.sh"), foundation });
+    run.addDirectoryArg(b.path("perf/foundation"));
+    for ([_][]const u8{
+        "build.sh", "js.html", "scroll.html", "dom.html",
+        "foundation/foundation.package", "foundation/foundation.lock",
+        "foundation/native/glib.c",
+        "foundation/src/baseline.fn", "foundation/src/bundle.fn",
+        "foundation/src/decimal.fn", "foundation/src/io.fn",
+        "foundation/src/main.fn", "foundation/src/measure.fn", "foundation/src/metrics.fn",
+    }) |path| run.addFileInput(b.path(b.pathJoin(&.{ "perf", path })));
+    const binary = run.addOutputFileArg(output);
+    run.addArg(mode);
+    return .{ run, binary };
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -404,11 +420,17 @@ pub fn build(b: *std.Build) void {
     if (b.args) |a| run.addArgs(a);
     b.step("run", "open a page in the viewer").dependOn(&run.step);
 
-    const perf_mod = b.createModule(.{ .root_source_file = b.path("perf/main.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    perf_mod.addIncludePath(b.path("perf"));
-    perf_mod.linkSystemLibrary("glib-2.0", .{});
-    const perf = b.addExecutable(.{ .name = "fotone-perf", .root_module = perf_mod });
-    b.installArtifact(perf);
+    const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
+    const perf, const perf_output = perfCommand(b, foundation, "fotone-perf", "build");
+    if (cross.sysroot != null) {
+        cross.autotools(b, perf);
+    } else if (!target.query.isNative()) {
+        const triple = target.query.zigTriple(b.allocator) catch @panic("out of memory");
+        perf.setEnvironmentVariable("CC", b.fmt("{s} cc -target {s}", .{ b.graph.zig_exe, triple }));
+    }
+    const install_perf = b.addInstallBinFile(perf_output, "fotone-perf");
+    b.getInstallStep().dependOn(&install_perf.step);
+    b.step("perf", "install the performance benchmark").dependOn(&install_perf.step);
 
     const h3_mod = b.createModule(.{ .root_source_file = b.path("net/main.zig"), .target = target, .optimize = optimize, .link_libc = true });
     h3_mod.addIncludePath(b.path("net"));
@@ -489,7 +511,6 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(b.addExecutable(.{ .name = v.name, .root_module = compat_mod, .use_llvm = true }));
     }
 
-    const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
     const sandbox_script = b.path("sandbox/build.sh");
     const sandbox = b.addSystemCommand(&.{ b.pathFromRoot("sandbox/build.sh"), foundation });
     sandbox.addFileInput(sandbox_script);
@@ -547,7 +568,10 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = webgpu_mod })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ocdm_mod, .use_llvm = true })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = bump_mod, .use_llvm = true })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = perf_mod })).step);
+    const perf_test, _ = perfCommand(b, foundation, "fotone-perf-tests", "test");
+    perf_test.addFileInput(b.path("perf/foundation/tests/perf.fn"));
+    test_step.dependOn(&perf_test.step);
+    b.step("test-perf", "run the performance benchmark tests").dependOn(&perf_test.step);
     for ([_]*std.Build.Module{ h3_mod, net_test_mod }) |m| {
         const unit = b.addTest(.{ .root_module = m });
         unit.step.dependOn(&quic_build.step);

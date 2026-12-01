@@ -1,0 +1,87 @@
+package fotone.perf
+
+import std.format as format
+import std.parse as parse
+import std.text as text
+
+extern c fn shortest(value f64) String as fotone_perf_shortest
+
+struct Digits {
+    Mantissa u64 = 0
+    Shift i32 = 0
+}
+
+fn exponent(value String, start u64, length u64) i32 {
+    var from = start
+    const sign = text.ByteAt(value, from) else { return 0 }
+    if sign == 43 { from += 1 }
+    const field = text.Slice(value, from, length) else { return 0 }
+    const parsed = parse.I64(field) else { return 0 }
+    const narrowed = i32.From(parsed) else { return 0 }
+    narrowed
+}
+
+fn readDigits(value String) Digits {
+    var at u64 = 0
+    if text.StartsWith(value, "-") { at = 1 }
+    const length = text.ByteLen(value)
+    var digits = Digits {}
+    var fractional = false
+    while at < length {
+        const c = text.ByteAt(value, at) else { break }
+        if c == 101 {
+            digits.Shift += exponent(value, at + 1, length)
+            break
+        }
+        if c == 46 {
+            fractional = true
+        } else {
+            digits.Mantissa = digits.Mantissa * 10 + c - 48
+            if fractional { digits.Shift -= 1 }
+        }
+        at += 1
+    }
+    digits
+}
+
+fn zeroes(count i32) String {
+    var out = text.NewBuilder()
+    var i i32 = 0
+    while i < count {
+        discard out.Write("0")
+        i += 1
+    }
+    const result = out.Finish() else { return "" }
+    result
+}
+
+fn fixed(digits String, places i32) String {
+    const length = text.ByteLen(digits)
+    const width = u64.From(places) else { return "" }
+    if length <= width {
+        const padding = i32.From(width - length) else { return "" }
+        return "0." + zeroes(padding) + digits
+    }
+    const split = length - width
+    const whole = text.Slice(digits, 0, split) else { return "" }
+    const fraction = text.Slice(digits, split, length) else { return "" }
+    whole + "." + fraction
+}
+
+fn decimal(value f64, places i32) String {
+    const source = shortest(value)
+    if text.EndsWith(source, "inf") || text.EndsWith(source, "nan") return text.Copy(source)
+    const negative = text.StartsWith(source, "-")
+    var digits = readDigits(source)
+    var scale = digits.Shift + places
+    var remainder u64 = 0
+    while scale < 0 {
+        remainder = digits.Mantissa % 10
+        digits.Mantissa = digits.Mantissa / 10
+        scale += 1
+    }
+    if remainder >= 5 { digits.Mantissa += 1 }
+    const result = fixed(format.U64(digits.Mantissa) + zeroes(scale), places)
+    if negative return "-" + result
+    result
+}

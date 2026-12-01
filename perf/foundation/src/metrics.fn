@@ -1,0 +1,106 @@
+package fotone.perf
+
+import std.collections as collections
+import std.json as json
+import std.parse as parse
+import std.text as text
+
+struct Metric {
+    Name String
+    Samples own collections.List<f64>
+}
+
+fn compareSample(a f64, b f64) i32 {
+    if a < b return -1
+    if a > b return 1
+    0
+}
+
+fn median($samples own collections.List<f64>) f64 {
+    var ordered = collections.Sort($samples, compareSample)
+    var i = ordered.Len() / 2
+    while i > 0 {
+        discard ordered.PopFront()
+        i -= 1
+    }
+    match ordered.PopFront() {
+        Some(sample): sample
+        None: 0.0
+    }
+}
+
+fn best(value f64, previous Option<f64>) f64 {
+    match previous {
+        Some(base): base if base < value else value
+        None: value
+    }
+}
+
+fn regressed(value f64, base f64) bool {
+    value > base * 1.15 + 2.0
+}
+
+fn addSample(&metrics collections.Queue<Metric>, name String, value f64) void {
+    const count = metrics.Len()
+    var found = false
+    var i = 0
+    while i < count {
+        match metrics.Dequeue() {
+            Some(next): {
+                var metric = next
+                if text.Equal(metric.Name, name) {
+                    metric.Samples.PushFront(value)
+                    found = true
+                }
+                metrics.Enqueue($metric)
+            }
+            None: { return }
+        }
+        i += 1
+    }
+    if !found {
+        var samples = collections.NewList<f64>()
+        samples.PushFront(value)
+        metrics.Enqueue(Metric { Name = text.Copy(name) Samples = samples })
+    }
+}
+
+fn metricName(key String, warm bool) String {
+    if !text.Equal(key, "js_ms") return text.Copy(key)
+    "js_warm_ms" if warm else "js_cold_ms"
+}
+
+fn parseNumber($value json.Value) Option<f64> {
+    match value {
+        Number(raw): {
+            const number = parse.F64(raw) else { return .None }
+            .Some(number)
+        }
+        _: .None
+    }
+}
+
+fn ingestField(&metrics collections.Queue<Metric>, key String, $value json.Value, warm bool) void {
+    if text.Equal(key, "checksum") {
+        discard value
+        return
+    }
+    match parseNumber($value) {
+        Some(number): { addSample(&metrics, metricName(key, warm), number) }
+        None: {}
+    }
+}
+
+fn ingest(&metrics collections.Queue<Metric>, &report json.Object, warm bool) void {
+    while report.Len() > 0 {
+        match report.FirstKey() {
+            Some(key): {
+                match report.Take(key) {
+                    Some(value): { ingestField(&metrics, key, $value, warm) }
+                    None: { return }
+                }
+            }
+            None: { return }
+        }
+    }
+}

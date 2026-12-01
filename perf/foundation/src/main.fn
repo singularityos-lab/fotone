@@ -1,0 +1,91 @@
+package fotone.perf
+
+import std.collections as collections
+import std.json as json
+import std.text as text
+
+struct Options {
+    Viewer String = "fotone-viewer"
+    Baseline Option<String> = .None
+    Work Option<String> = .None
+    Update bool = false
+}
+
+fn setOption(&result Options, flag String, value String) bool {
+    if text.Equal(flag, "--viewer") {
+        result.Viewer = text.Copy(value)
+        return true
+    }
+    if text.Equal(flag, "--baseline") {
+        result.Baseline = .Some(text.Copy(value))
+        return true
+    }
+    if !text.Equal(flag, "--work") return false
+    result.Work = .Some(text.Copy(value))
+    true
+}
+
+fn options(args [String]) Option<Options> {
+    var result = Options {}
+    var i usize = 0
+    while i < len(args) {
+        if text.Equal(args[i], "--update") {
+            result.Update = true
+            i += 1
+            continue
+        }
+        if i + 1 >= len(args) return .None
+        if !setOption(&result, args[i], args[i + 1]) return .None
+        i += 2
+    }
+    .Some(result)
+}
+
+fn main(args [String]) i32 {
+    match options(args) {
+        None: {
+            stderr(
+                "usage: fotone-perf --work DIR [--viewer PATH] [--baseline FILE] [--update]\n"
+            )
+            2
+        }
+        Some(config): {
+            const Options { Viewer Baseline Work Update } = config
+            match Work {
+                None: {
+                    discard Baseline
+                    stderr("fotone-perf: --work is required\n")
+                    2
+                }
+                Some(dir): run(Viewer, dir, $Baseline, Update)
+            }
+        }
+    }
+}
+
+fn run(viewer String, dir String, $baseline Option<String>, update bool) i32 {
+    mkdir(dir)
+    const pages = pageNames()
+    var i usize = 0
+    while i < 3 {
+        if !writeInput(dir + "/" + pages[i], getPage(i)) {
+            discard baseline
+            return 1
+        }
+        i += 1
+    }
+    if !writeInput(dir + "/bundle.js", bundle()) {
+        discard baseline
+        return 1
+    }
+
+    var metrics = collections.NewQueue<Metric>()
+    if !measure(&metrics, viewer, dir) {
+        discard baseline
+        return 1
+    }
+    match baseline {
+        None: compareAndWrite(&metrics, .None, update)
+        Some(path): compareAndWrite(&metrics, .Some(path), update)
+    }
+}

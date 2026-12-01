@@ -1,0 +1,104 @@
+package fotone.perf
+
+import std.collections as collections
+import std.json as json
+import std.text as text
+
+fn baseObject(path String) own json.Object {
+    var data = ""
+    if !readFile(path, &data) return json.NewObject()
+    const parsed = json.Parse(data) else { return json.NewObject() }
+    match parsed {
+        Object(obj): obj
+        _: json.NewObject()
+    }
+}
+
+fn padLeft(value String, width u64) String {
+    var n = text.ByteLen(value)
+    var spaces = ""
+    while n < width {
+        spaces = spaces + " "
+        n += 1
+    }
+    spaces + value
+}
+
+fn printMetric(name String, value f64, prev Option<f64>) bool {
+    var padded = text.Copy(name)
+    var n = text.ByteLen(name)
+    while n < 20 {
+        padded = padded + " "
+        n += 1
+    }
+    const column = padded + " " + padLeft(decimal(value, 1), 9) + " "
+    match prev {
+        None: {
+            stderr(column + padLeft("-", 9) + " new\n")
+            false
+        }
+        Some(base): {
+            const bad = regressed(value, base)
+            const verdict = " WORSE\n" if bad else " ok\n"
+            stderr(column + padLeft(decimal(base, 1), 9) + verdict)
+            bad
+        }
+    }
+}
+
+fn appendMetric(
+    &out text.Builder,
+    name String,
+    value f64,
+    previous Option<f64>,
+    update bool,
+    comma bool
+) void {
+    var kept = value
+    if !update { kept = best(value, previous) }
+    const end = ",\n" if comma else "\n"
+    discard out.Write("  \"" + name + "\": " + decimal(kept, 2) + end)
+}
+
+fn compareAndWrite(&metrics collections.Queue<Metric>, $path Option<String>, update bool) i32 {
+    var base = json.NewObject()
+    var baseline = ""
+    var hasBaseline = false
+    match path {
+        Some(file): {
+            baseline = file
+            base = baseObject(baseline)
+            hasBaseline = true
+        }
+        None: {}
+    }
+    var out = text.NewBuilder()
+    discard out.Write("{\n")
+    var failed = false
+    while !metrics.IsEmpty() {
+        match metrics.Dequeue() {
+            Some(metric): {
+                const Metric { Name Samples } = metric
+                const value = median($Samples)
+                const raw = base.Take(Name)
+                const previous = match raw {
+                    Some(entry): parseNumber($entry)
+                    None: .None
+                }
+                const bad = printMetric(Name, value, previous)
+                failed = failed || bad
+                if hasBaseline {
+                    appendMetric(&out, Name, value, previous, update, !metrics.IsEmpty())
+                }
+            }
+            None: { break }
+        }
+    }
+    if hasBaseline && (update || !failed) {
+        discard out.Write("}\n")
+        const data = out.Finish() else { return 1 }
+        var error = ""
+        writeFile(baseline, data, &error)
+    }
+    1 if failed else 0
+}

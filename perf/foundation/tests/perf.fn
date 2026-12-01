@@ -1,0 +1,38 @@
+package fotone.perf
+
+import std.collections as collections
+import std.text as text
+
+test "a small slowdown passes and a large one fails" {
+    if regressed(110.0, 100.0) { fail("small slowdown") }
+    if !regressed(120.0, 100.0) { fail("large slowdown") }
+    if regressed(3.0, 1.0) { fail("slack") }
+}
+
+test "a passing run never loosens the baseline" {
+    if best(130.0, .Some(113.0)) != 113.0 { fail("slower value replaced the baseline") }
+    if best(100.0, .Some(113.0)) != 100.0 { fail("faster value did not replace the baseline") }
+    if best(42.0, .None) != 42.0 { fail("initial baseline") }
+}
+
+test "median picks the middle sample" {
+    var samples = collections.NewList<f64>()
+    samples.PushFront(9.0)
+    samples.PushFront(1.0)
+    samples.PushFront(5.0)
+    if median($samples) != 5.0 { fail("median") }
+}
+
+test "the bundle defines and calls every function" {
+    const source = bundle()
+    if !text.StartsWith(source, "function f0(a, b)") { fail("first function") }
+    if !text.Contains(source, "function f5999(a, b)") { fail("last function") }
+    if !text.EndsWith(source, "window.perfChecksum += f5999(4, 3).value;\n") { fail("last call") }
+}
+
+test "decimal output rounds halfway values away from zero" {
+    if !text.Equal(decimal(22.25, 1), "22.3") { fail("one decimal place") }
+    if !text.Equal(decimal(-2.675, 2), "-2.68") { fail("two decimal places") }
+    if !text.Equal(decimal(9.995, 2), "10.00") { fail("carry") }
+    if !text.Equal(decimal(-0.00499, 2), "-0.00") { fail("signed zero") }
+}

@@ -1,0 +1,79 @@
+package fotone.perf
+
+import std.collections as collections
+import std.format as format
+import std.json as json
+
+fn pageNames() [3]String { ["js.html", "scroll.html", "dom.html"] }
+
+enum Report {
+    Done
+    NoReport
+    Failed
+}
+
+fn measurePage(
+    &metrics collections.Queue<Metric>,
+    viewer String,
+    dir String,
+    page String,
+    cache String,
+    warm bool
+) Report {
+    var output = ""
+    var error = ""
+    var status i32 = 0
+    const uri = "file://" + dir + "/" + page
+    if !spawnViewer(viewer, uri, cache, &output, &error, &status) {
+        err(error)
+        return .Failed
+    }
+    const last = lastLine(output)
+    const parsed = json.Parse(last) else {
+        err(page + " exited with " + format.I32(status) + ": " + last)
+        return .NoReport
+    }
+    match parsed {
+        Object(obj): {
+            var report = obj
+            ingest(&metrics, &report, warm)
+            .Done
+        }
+        _: .Failed
+    }
+}
+
+fn measure(&metrics collections.Queue<Metric>, viewer String, dir String) bool {
+    var round u64 = 0
+    const pages = pageNames()
+    while round < 3 {
+        const cache = dir + "/cache-" + format.U64(round)
+        mkdir(cache)
+        var page usize = 0
+        while page < 3 {
+            const count usize = 2 if page == 0 else 1
+            var run usize = 0
+            while run < count {
+                const state = measurePage(&metrics, viewer, dir, pages[page], cache, run != 0)
+                match state {
+                    Done: {}
+                    NoReport: {
+                        if page != 1 {
+                            err(pages[page] + " reported nothing")
+                            return false
+                        }
+                        if round == 0 { stderr("scroll: skipped, the display gives no frames\n") }
+                    }
+                    Failed: {
+                        err(pages[page] + " reported nothing")
+                        return false
+                    }
+                }
+                run += 1
+            }
+            page += 1
+        }
+        round += 1
+    }
+    true
+}

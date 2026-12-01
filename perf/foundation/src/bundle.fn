@@ -1,0 +1,30 @@
+package fotone.perf
+
+import std.format as format
+import std.text as text
+
+fn functionCount() u64 { 6000 }
+
+fn bundle() String {
+    var out = text.NewBuilder()
+    var i u64 = 0
+    while i < functionCount() {
+        const name = "f" + format.U64(i)
+        const list = "[a, b, " + format.U64(i) + "]"
+        const body = "s += v * " + format.U64(i % 97) + " % 7; if (s > 1000) s -= 999;"
+        const result = "{ value: s, name: \"" + name + "\", tag: `t${a}-${b}` }"
+        const line = "function " + name + "(a, b) { const list = " + list +
+            "; let s = 0; for (const v of list) { " + body + " } return " + result + "; }\n"
+        discard out.Write(line)
+        i += 1
+    }
+    discard out.Write("window.perfChecksum = 0;\n")
+    i = 0
+    while i < functionCount() {
+        const call = "f" + format.U64(i) + "(" + format.U64(i % 11) + ", 3).value;\n"
+        discard out.Write("window.perfChecksum += " + call)
+        i += 1
+    }
+    const source = out.Finish() else { return "" }
+    source
+}

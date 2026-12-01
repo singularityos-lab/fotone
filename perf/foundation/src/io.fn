@@ -1,0 +1,56 @@
+package fotone.perf
+
+import std.io as io
+import std.text as text
+
+extern c fn getPage(index usize) String as fotone_perf_page
+extern c fn mkdir(path String) void as fotone_perf_mkdir
+extern c fn readFile(path String, &data String) bool as fotone_perf_read
+extern c fn writeFile(path String, data String, &error String) bool as fotone_perf_write
+extern c fn spawnViewer(
+    viewer String,
+    uri String,
+    cache String,
+    &output String,
+    &error String,
+    &status i32
+) bool as fotone_perf_spawn
+
+fn stderr(value String) void {
+    discard io.WriteStderrText(value)
+}
+
+fn err(message String) void {
+    stderr("error: fotone-perf: " + message + "\n")
+}
+
+fn writeInput(path String, data String) bool {
+    var error = ""
+    if writeFile(path, data, &error) return true
+    err(error)
+    false
+}
+
+fn lastLine(output String) String {
+    var end = text.ByteLen(output)
+    while end > 0 {
+        const c = text.ByteAt(output, end - 1) else { break }
+        if c != 10 && c != 32 { break }
+        end -= 1
+    }
+    var start = end
+    while start > 0 {
+        const c = text.ByteAt(output, start - 1) else { break }
+        if c == 10 { break }
+        start -= 1
+    }
+    if start == 0 {
+        while start < end {
+            const c = text.ByteAt(output, start) else { break }
+            if c != 32 { break }
+            start += 1
+        }
+    }
+    const last = text.Slice(output, start, end) else { return "" }
+    last
+}
