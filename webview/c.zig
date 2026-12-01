@@ -3,6 +3,7 @@ pub const c = @cImport({
     @cInclude("webview.h");
     @cInclude("a11y.h");
     @cInclude("accent.h");
+    @cInclude("passwords.h");
     @cInclude("permissions.h");
     @cInclude("services.h");
     @cInclude("settings.h");

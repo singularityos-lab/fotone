@@ -242,6 +242,7 @@ fn linkWebviewFoundation(b: *std.Build, mod: *std.Build.Module, archive: std.Bui
     mod.addCSourceFile(.{ .file = b.path("webview/a11y.c"), .flags = &.{"-fvisibility=hidden"} });
     mod.addCSourceFile(.{ .file = b.path("webview/accent.c"), .flags = &.{"-fvisibility=hidden"} });
     mod.addCSourceFile(.{ .file = b.path("webview/desktop.c"), .flags = &.{"-fvisibility=hidden"} });
+    mod.addCSourceFile(.{ .file = b.path("webview/passwords.c"), .flags = &.{"-fvisibility=hidden"} });
     mod.addCSourceFile(.{ .file = b.path("webview/permissions.c"), .flags = &.{"-fvisibility=hidden"} });
     mod.addCSourceFile(.{ .file = b.path("webview/services.c"), .flags = &.{"-fvisibility=hidden"} });
     mod.addCSourceFile(.{ .file = b.path("webview/settings.c"), .flags = &.{"-fvisibility=hidden"} });
@@ -360,7 +361,7 @@ pub fn build(b: *std.Build) void {
 
     const foundation = b.option([]const u8, "foundation", "Foundation self-hosted compiler") orelse "foundationc-selfhost";
     const native_hooks, const hooks_output = foundationLibrary(b, foundation, target, cross, "hooks", "foundation-hooks", &.{
-        "native/memory.c", "src/memory.fn", "src/proc.fn",
+        "native/memory.c", "src/memory.fn", "src/passwords.fn", "src/proc.fn",
     }, false);
     const hooks_archive = hooks_output.path(b, "lib/libfotone_foundation_hooks.a");
     b.step("foundation-hooks", "build the Foundation WebKit hooks").dependOn(&native_hooks.step);
@@ -627,6 +628,8 @@ pub fn build(b: *std.Build) void {
     webview_test.addFileArg(b.path("webview/foundation/tests/services.c"));
     webview_test.addArg("--native");
     webview_test.addFileArg(b.path("webview/foundation/tests/translate.c"));
+    webview_test.addArg("--native");
+    webview_test.addFileArg(b.path("webview/foundation/tests/passwords.c"));
     test_step.dependOn(&webview_test.step);
     b.step("test-foundation-webview", "run the Foundation webview tests").dependOn(&webview_test.step);
     const sandbox_test = b.addSystemCommand(&.{ foundation, "test" });

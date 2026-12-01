@@ -5,7 +5,6 @@ const webapp = @import("webapp.zig");
 const print = @import("print.zig");
 const devtools = @import("devtools.zig");
 extern fn fotone_webview_identify_audio() void;
-const passwords = @import("passwords.zig");
 const dnr = @import("dnr.zig");
 const widevine = @import("widevine.zig");
 const sites = @import("sites.zig");
@@ -374,13 +373,13 @@ fn loadChanged(web: ?*c.WebKitWebView, event: c.WebKitLoadEvent, data: c.gpointe
     if (event == c.WEBKIT_LOAD_COMMITTED and w.state == null) w.holding = 0;
     if (event != c.WEBKIT_LOAD_FINISHED) return;
     if (c.fotone_permission_app(web) != null and w.transparent == 0) c.webkit_web_view_evaluate_javascript(web, material_query, -1, null, null, null, materialRead, w);
-    if (w.passwords != 0) passwords.fill(web orelse return);
+    if (w.passwords != 0) c.fotone_password_fill(web orelse return);
 }
 
 fn submitForm(web: ?*c.WebKitWebView, req: ?*c.WebKitFormSubmissionRequest, data: c.gpointer) callconv(.c) void {
     const w = of(data);
     if (w.passwords == 0) return;
-    passwords.submitted(web orelse return, req orelse return, ui.windowOf(widget(w)));
+    c.fotone_password_submit(web orelse return, req orelse return, ui.windowOf(widget(w)));
 }
 
 fn busy(w: *WebView) bool {
