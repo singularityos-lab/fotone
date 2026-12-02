@@ -1,9 +1,13 @@
 package fotone.sandbox
 
 import std.text as text
+/// Ruleset attributes supported by the running Landlock ABI.
 struct Ruleset {
+    /// Filesystem access bits handled by the ruleset.
     FileSystem u64
+    /// Network access bits handled by the ruleset.
     Network u64
+    /// Size of the attributes passed to the kernel.
     Size usize
 }
 
@@ -32,7 +36,8 @@ fn pathAccess(handled u64, readOnly bool, directory bool) u64 {
 }
 
 extern c fn landlockVersion() i32 as fotone_landlock_version
-extern c fn createRuleset(files u64, net u64, size usize) i32 as fotone_landlock_create
+extern c fn createRuleset(files u64, net u64, size usize) i32
+    as fotone_landlock_create
 extern c fn restrictSelf(fd i32) i32 as fotone_landlock_restrict
 extern c fn openPath(path String) i32 as fotone_open_path
 extern c fn pathKind(fd i32) i32 as fotone_path_kind

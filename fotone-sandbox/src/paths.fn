@@ -4,7 +4,8 @@ import std.text as text
 
 extern c fn makeCacheDir(path String) void as fotone_cache_dir
 extern c fn readEnv(name String, &value String) bool as fotone_env_read
-extern c fn pathSlice(path String, start u64, end u64) String as fotone_path_slice
+extern c fn pathSlice(path String, start u64, end u64) String
+    as fotone_path_slice
 
 fn envValue(name String) Option<String> {
     var value = ""
@@ -70,7 +71,8 @@ fn addLibraryPaths(fd i32, value String, handled u64) void {
 
 fn addDefaults(fd i32, handled u64, web bool, cache Option<String>) void {
     const systemRO [9]String = [
-        "/usr", "/etc", "/opt", "/lib", "/lib64", "/bin", "/sbin", "/sys", "/proc"
+        "/usr", "/etc", "/opt", "/lib", "/lib64",
+        "/bin", "/sbin", "/sys", "/proc"
     ]
     const systemRW [13]String = [
         "/dev/dri", "/dev/null", "/dev/zero", "/dev/full",
@@ -83,19 +85,28 @@ fn addDefaults(fd i32, handled u64, web bool, cache Option<String>) void {
 
     match envValue("HOME") {
         Some(home): {
-            const homeRO [3]String = [".local/share/fonts", ".fonts", ".config/fontconfig"]
-            const homeRW [3]String = [
-                ".cache/fontconfig", ".cache/gstreamer-1.0", ".local/share/fotone/widevine"
+            const homeRO [3]String = [
+                ".local/share/fonts", ".fonts", ".config/fontconfig"
             ]
-            for path in homeRO { addPath(fd, joinDir(home, path), true, handled) }
-            for path in homeRW { addPath(fd, joinDir(home, path), false, handled) }
+            const homeRW [3]String = [
+                ".cache/fontconfig", ".cache/gstreamer-1.0",
+                ".local/share/fotone/widevine"
+            ]
+            for path in homeRO {
+                addPath(fd, joinDir(home, path), true, handled)
+            }
+            for path in homeRW {
+                addPath(fd, joinDir(home, path), false, handled)
+            }
         }
         None: {}
     }
     match cache {
         Some(base): {
             const names = cacheNames()
-            for name in names { addPath(fd, joinDir(base, name), false, handled) }
+            for name in names {
+                addPath(fd, joinDir(base, name), false, handled)
+            }
         }
         None: {}
     }

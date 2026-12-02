@@ -3,7 +3,9 @@ package fotone.hooks
 fn expectRegion(line String, start usize, end usize) void {
     match anonymous(line) {
         Some(range): {
-            if range.Start != start || range.End != end { fail("wrong address range") }
+            if range.Start != start || range.End != end {
+                fail("wrong address range")
+            }
         }
         None: { fail("missing address range") }
     }
@@ -18,7 +20,9 @@ fn expectIgnored(line String) void {
 
 test "only private anonymous memory is paged out" {
     expectRegion("1000-3000 rw-p 00000000 00:00 0 ", 4096, 12288)
-    expectRegion("5000-6000 rw-p 00000000 00:00 0                          [heap]", 20480, 24576)
+    const heap = "5000-6000 rw-p 00000000 00:00 0" +
+        "                          [heap]"
+    expectRegion(heap, 20480, 24576)
     expectIgnored("1000-3000 r-xp 00000000 08:01 12 /usr/lib/libc.so.6")
     expectIgnored("1000-3000 rw-s 00000000 00:05 7 /dev/dri/renderD128")
     expectIgnored("1000-3000 rw-p 00000000 00:00 0 [stack]")

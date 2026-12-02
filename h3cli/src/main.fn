@@ -2,10 +2,15 @@ package fotone.h3cli
 
 import std.text as text
 
+/// URL fields returned by the native route parser.
 struct UrlParts {
+    /// Inclusive host offset.
     HostStart u64
+    /// Exclusive host offset.
     HostEnd u64
+    /// Request path offset, or the end of the input if absent.
     PathStart u64
+    /// Explicit or default HTTPS port.
     Port u16
 }
 
@@ -19,7 +24,8 @@ extern c fn openBatch(
     port u16,
     &batch usize
 ) u32 as fotone_h3_batch_open
-extern c fn allocateBatch(batch usize, count usize) u32 as fotone_h3_batch_allocate
+extern c fn allocateBatch(batch usize, count usize) u32
+    as fotone_h3_batch_allocate
 extern c fn bindRequest(
     batch usize,
     index usize,
@@ -29,9 +35,11 @@ extern c fn bindRequest(
     headers String
 ) void as fotone_h3_batch_bind
 extern c fn runBatch(batch usize, wait u64) u32 as fotone_h3_batch_fetch
-extern c fn responseStatus(batch usize, index usize) u16 as fotone_h3_batch_status
+extern c fn responseStatus(batch usize, index usize) u16
+    as fotone_h3_batch_status
 extern c fn responseOk(batch usize, index usize) bool as fotone_h3_batch_ok
-extern c fn responseBytes(batch usize, index usize) usize as fotone_h3_batch_bytes
+extern c fn responseBytes(batch usize, index usize) usize
+    as fotone_h3_batch_bytes
 extern c fn successful(ok bool, status u16) bool as fotone_net_response_success
 extern c fn handshakeTime(batch usize) u64 as fotone_h3_batch_handshake
 extern c fn clock() u64 as fotone_h3_batch_clock
@@ -50,8 +58,11 @@ fn readByte(value String, index u64) u64 {
     byte
 }
 
+/// Parsed request count or a CLI error code.
 struct Count {
+    /// Number of requests on success.
     Value u64
+    /// Zero on success, otherwise a native error code.
     Error u32
 }
 
@@ -87,7 +98,9 @@ fn parseCount(value String) Count {
     readDigits(value, start, sign == 45)
 }
 
+/// Native batch and CLI argument failures.
 enum Failure {
+    /// Status translated for stderr.
     Code(u32)
 }
 
@@ -130,15 +143,19 @@ fn fetchAndSummarize(batch usize, count usize, start u64) i32 {
     var bytes usize = 0
     while i < count {
         bytes += responseBytes(batch, i)
-        if successful(responseOk(batch, i), responseStatus(batch, i)) { ok += 1 }
+        if successful(responseOk(batch, i), responseStatus(batch, i)) {
+            ok += 1
+        }
         i += 1
     }
     const elapsed = clock() - start
-    printSummary(responseStatus(batch, 0), ok, count, bytes, handshakeTime(batch), elapsed)
+    const status = responseStatus(batch, 0)
+    printSummary(status, ok, count, bytes, handshakeTime(batch), elapsed)
     if ok == count { return 0 }
     1
 }
 
+/// Run the HTTP/3 command and return its process exit status.
 extern c fn RunCli(hasUrl bool, raw String, hasCount bool, countText String) i32
 as fotone_foundation_h3_cli {
     if !hasUrl {

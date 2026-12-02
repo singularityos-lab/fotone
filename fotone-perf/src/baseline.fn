@@ -57,10 +57,15 @@ fn appendMetric(
     var kept = value
     if !update { kept = best(value, previous) }
     const end = ",\n" if comma else "\n"
+    // This builder remains open until Finish.
     discard out.Write("  \"" + name + "\": " + decimal(kept, 2) + end)
 }
 
-fn compareAndWrite(&metrics collections.Queue<Metric>, $path Option<String>, update bool) i32 {
+fn compareAndWrite(
+    &metrics collections.Queue<Metric>,
+    $path Option<String>,
+    update bool
+) i32 {
     var base = json.NewObject()
     var baseline = ""
     var hasBaseline = false
@@ -73,6 +78,7 @@ fn compareAndWrite(&metrics collections.Queue<Metric>, $path Option<String>, upd
         None: {}
     }
     var out = text.NewBuilder()
+    // This builder remains open until Finish.
     discard out.Write("{\n")
     var failed = false
     while !metrics.IsEmpty() {
@@ -88,13 +94,15 @@ fn compareAndWrite(&metrics collections.Queue<Metric>, $path Option<String>, upd
                 const bad = printMetric(Name, value, previous)
                 failed = failed || bad
                 if hasBaseline {
-                    appendMetric(&out, Name, value, previous, update, !metrics.IsEmpty())
+                    const more = !metrics.IsEmpty()
+                    appendMetric(&out, Name, value, previous, update, more)
                 }
             }
             None: { break }
         }
     }
     if hasBaseline && (update || !failed) {
+        // This builder remains open until Finish.
         discard out.Write("}\n")
         const data = out.Finish() else { return 1 }
         var error = ""

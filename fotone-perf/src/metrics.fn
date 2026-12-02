@@ -5,8 +5,11 @@ import std.json as json
 import std.parse as parse
 import std.text as text
 
+/// Samples collected under one benchmark metric name.
 struct Metric {
+    /// Metric printed in the report and stored in the baseline.
     Name String
+    /// Collected observations.
     Samples own collections.List<f64>
 }
 
@@ -80,7 +83,12 @@ fn parseNumber($value json.Value) Option<f64> {
     }
 }
 
-fn ingestField(&metrics collections.Queue<Metric>, key String, $value json.Value, warm bool) void {
+fn ingestField(
+    &metrics collections.Queue<Metric>,
+    key String,
+    $value json.Value,
+    warm bool
+) void {
     if text.Equal(key, "checksum") {
         discard value
         return
@@ -91,7 +99,11 @@ fn ingestField(&metrics collections.Queue<Metric>, key String, $value json.Value
     }
 }
 
-fn ingest(&metrics collections.Queue<Metric>, &report json.Object, warm bool) void {
+fn ingest(
+    &metrics collections.Queue<Metric>,
+    &report json.Object,
+    warm bool
+) void {
     while report.Len() > 0 {
         match report.FirstKey() {
             Some(key): {

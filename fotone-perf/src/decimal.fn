@@ -6,8 +6,11 @@ import std.text as text
 
 extern c fn shortest(value f64) String as fotone_perf_shortest
 
+/// Parsed decimal digits and their power-of-ten adjustment.
 struct Digits {
+    /// Decimal digits without a separator.
     Mantissa u64 = 0
+    /// Power of ten used to place the separator.
     Shift i32 = 0
 }
 
@@ -48,6 +51,7 @@ fn zeroes(count i32) String {
     var out = text.NewBuilder()
     var i i32 = 0
     while i < count {
+        // This builder remains open until Finish.
         discard out.Write("0")
         i += 1
     }
@@ -70,7 +74,9 @@ fn fixed(digits String, places i32) String {
 
 fn decimal(value f64, places i32) String {
     const source = shortest(value)
-    if text.EndsWith(source, "inf") || text.EndsWith(source, "nan") return text.Copy(source)
+    if text.EndsWith(source, "inf") || text.EndsWith(source, "nan") {
+        return text.Copy(source)
+    }
     const negative = text.StartsWith(source, "-")
     var digits = readDigits(source)
     var scale = digits.Shift + places

@@ -6,9 +6,13 @@ import std.json as json
 
 fn pageNames() [3]String { ["js.html", "scroll.html", "dom.html"] }
 
+/// Outcome of running the viewer on a benchmark page.
 enum Report {
+    /// Metrics were collected.
     Done
+    /// The viewer exited without a metrics report.
     NoReport
+    /// The viewer run failed.
     Failed
 }
 
@@ -54,7 +58,8 @@ fn measure(&metrics collections.Queue<Metric>, viewer String, dir String) bool {
             const count usize = 2 if page == 0 else 1
             var run usize = 0
             while run < count {
-                const state = measurePage(&metrics, viewer, dir, pages[page], cache, run != 0)
+                const state = measurePage(
+                    &metrics, viewer, dir, pages[page], cache, run != 0)
                 match state {
                     Done: {}
                     NoReport: {
@@ -62,7 +67,11 @@ fn measure(&metrics collections.Queue<Metric>, viewer String, dir String) bool {
                             err(pages[page] + " reported nothing")
                             return false
                         }
-                        if round == 0 { stderr("scroll: skipped, the display gives no frames\n") }
+                        if round == 0 {
+                            const message = "scroll: skipped, " +
+                                "the display gives no frames\n"
+                            stderr(message)
+                        }
                     }
                     Failed: {
                         err(pages[page] + " reported nothing")

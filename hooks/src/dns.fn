@@ -7,31 +7,40 @@ extern c fn unlockDns() void as fotone_dns_unlock
 extern c fn clearDns() void as fotone_dns_clear_locked
 extern c fn dnsCount() usize as fotone_dns_cache_count
 extern c fn dnsClock() u64 as fotone_dns_clock
-extern c fn dnsFind(host *const u8, flags u32, &expires u64) usize as fotone_dns_cache_find
+extern c fn dnsFind(host *const u8, flags u32, &expires u64) usize
+    as fotone_dns_cache_find
 extern c fn dnsStore(host *const u8, flags u32, list usize, expires u64) void
 as fotone_dns_cache_store
 extern c fn copyAddresses(list usize) usize as fotone_dns_copy_addresses
 extern c fn addressesOfFamily(list usize, flags u32) usize as fotone_dns_family
 extern c fn freeAddressNodes(list usize) void as fotone_dns_free_nodes
 
-extern c fn DnsCacheEnabled(value String) bool as fotone_foundation_dns_enabled {
+/// Interpret the environment setting for the DNS cache.
+extern c fn DnsCacheEnabled(value String) bool
+    as fotone_foundation_dns_enabled {
     !text.Equal(value, "0")
 }
 
+/// Clear cached records under the DNS mutex.
 extern c fn ClearDnsCache() void as fotone_foundation_dns_clear {
     lockDns()
     clearDns()
     unlockDns()
 }
 
-extern c fn DnsLookup(host *const u8, flags u32) usize as fotone_foundation_dns_lookup {
+/// Return an owned copy of the live cached addresses.
+/// SAFETY: host points to a readable NUL-terminated resolver name.
+extern c fn DnsLookup(host *const u8, flags u32) usize
+    as fotone_foundation_dns_lookup {
     lockDns()
     var expires u64 = 0
     var result usize = 0
     // SAFETY: host is the resolver's live C string for this synchronous lookup.
     unsafe {
         const addresses = dnsFind(host, flags, &expires)
-        if addresses != 0 && dnsClock() < expires { result = copyAddresses(addresses) }
+        if addresses != 0 && dnsClock() < expires {
+            result = copyAddresses(addresses)
+        }
     }
     unlockDns()
     result
@@ -40,11 +49,13 @@ extern c fn DnsLookup(host *const u8, flags u32) usize as fotone_foundation_dns_
 fn cacheAddressFamily(host *const u8, flags u32, list usize, expires u64) void {
     const addresses = addressesOfFamily(list, flags)
     if addresses == 0 return
-    // SAFETY: caller holds the cache lock and host/list live through the native copy.
+    // SAFETY: the DNS lock is held, and the inputs live through the copy.
     unsafe { dnsStore(host, flags, addresses, expires) }
     freeAddressNodes(addresses)
 }
 
+/// Cache resolved addresses for the request and its address families.
+/// SAFETY: host and the address list are live until the call returns.
 extern c fn DnsRemember(host *const u8, flags u32, addresses usize) void
 as fotone_foundation_dns_remember {
     if addresses == 0 return

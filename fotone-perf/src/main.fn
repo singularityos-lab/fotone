@@ -4,10 +4,15 @@ import std.collections as collections
 import std.json as json
 import std.text as text
 
+/// Parsed benchmark options.
 struct Options {
+    /// Viewer executable.
     Viewer String = "fotone-viewer"
+    /// Optional baseline file.
     Baseline Option<String> = .None
+    /// Working directory for test pages and cache.
     Work Option<String> = .None
+    /// Replace the baseline instead of checking for regressions.
     Update bool = false
 }
 
@@ -45,7 +50,8 @@ fn main(args [String]) i32 {
     match options(args) {
         None: {
             stderr(
-                "usage: fotone-perf --work DIR [--viewer PATH] [--baseline FILE] [--update]\n"
+                "usage: fotone-perf --work DIR [--viewer PATH]" +
+                " [--baseline FILE] [--update]\n"
             )
             2
         }

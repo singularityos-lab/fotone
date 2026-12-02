@@ -3,18 +3,27 @@ package fotone.hooks
 import std.parse as parse
 import std.text as text
 
+/// Ten-second Linux memory pressure averages.
 struct Stall {
+    /// Time with at least one task stalled.
     Some f64 = 0.0
+    /// Time with every non-idle task stalled.
     Full f64 = 0.0
 }
 
+/// Half-open byte range in a procfs record.
 struct Span {
+    /// Inclusive field start.
     Start u64
+    /// Exclusive field end.
     End u64
 }
 
+/// Page-aligned address range from a procfs mapping.
 struct Region {
+    /// First virtual address in the mapping.
     Start usize
+    /// First virtual address after the mapping.
     End usize
 }
 
@@ -46,7 +55,9 @@ fn avg10(line String) f64 {
         const field = nextField(line, at, length)
         const token = sub(line, field.Start, field.End)
         if text.StartsWith(token, "avg10=") {
-            const value = parse.F64(sub(token, 6, text.ByteLen(token))) else { return 0.0 }
+            const value = parse.F64(sub(token, 6, text.ByteLen(token))) else {
+                return 0.0
+            }
             return value
         }
         at = field.End

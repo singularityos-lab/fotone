@@ -11,17 +11,23 @@ fn bundle() String {
     while i < functionCount() {
         const name = "f" + format.U64(i)
         const list = "[a, b, " + format.U64(i) + "]"
-        const body = "s += v * " + format.U64(i % 97) + " % 7; if (s > 1000) s -= 999;"
+        const body = "s += v * " + format.U64(i % 97) +
+            " % 7; if (s > 1000) s -= 999;"
         const result = "{ value: s, name: \"" + name + "\", tag: `t${a}-${b}` }"
         const line = "function " + name + "(a, b) { const list = " + list +
-            "; let s = 0; for (const v of list) { " + body + " } return " + result + "; }\n"
+            "; let s = 0; for (const v of list) { " + body +
+            " } return " + result + "; }\n"
+        // This builder remains open until Finish.
         discard out.Write(line)
         i += 1
     }
+    // This builder remains open until Finish.
     discard out.Write("window.perfChecksum = 0;\n")
     i = 0
     while i < functionCount() {
-        const call = "f" + format.U64(i) + "(" + format.U64(i % 11) + ", 3).value;\n"
+        const call = "f" + format.U64(i) + "(" + format.U64(i % 11) +
+            ", 3).value;\n"
+        // This builder remains open until Finish.
         discard out.Write("window.perfChecksum += " + call)
         i += 1
     }

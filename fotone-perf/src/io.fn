@@ -6,7 +6,8 @@ import std.text as text
 extern c fn getPage(index usize) String as fotone_perf_page
 extern c fn mkdir(path String) void as fotone_perf_mkdir
 extern c fn readFile(path String, &data String) bool as fotone_perf_read
-extern c fn writeFile(path String, data String, &error String) bool as fotone_perf_write
+extern c fn writeFile(path String, data String, &error String) bool
+    as fotone_perf_write
 extern c fn spawnViewer(
     viewer String,
     uri String,
@@ -17,6 +18,7 @@ extern c fn spawnViewer(
 ) bool as fotone_perf_spawn
 
 fn stderr(value String) void {
+    // A diagnostic cannot change the exit status.
     discard io.WriteStderrText(value)
 }
 

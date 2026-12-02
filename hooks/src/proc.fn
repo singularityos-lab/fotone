@@ -6,7 +6,8 @@ extern c fn span(data *const u8, count usize) String as fotone_memory_span
 extern c fn readProc(fd i32, dest *void, length usize) isize as read
 extern c fn freeBuffer(data *void) void as free
 extern c fn closeProc(fd i32) i32 as close
-extern c fn moveTail(dest *void, source *const void, count usize) *void as memmove
+extern c fn moveTail(dest *void, source *const void, count usize) *void
+    as memmove
 extern c fn advise(start usize, length usize) i32 as fotone_memory_madvise
 
 fn readPressure() Stall {
@@ -31,6 +32,7 @@ fn readPressure() Stall {
     }
 }
 
+/// Combine memory occupancy and live kernel stall levels.
 extern c fn PressureLevel(used i32) i32 as fotone_memory_pressure_level {
     level(used, readPressure())
 }
@@ -46,8 +48,11 @@ fn pageLine(line String) usize {
     }
 }
 
+/// Result of consuming one chunk of the mapping file.
 struct Chunk {
+    /// Unfinished bytes carried to the next read.
     Kept usize
+    /// Mapping bytes accepted for page-out.
     Bytes usize
 }
 
@@ -55,7 +60,7 @@ fn pageChunk(data *u8, count usize) Chunk {
     var start usize = 0
     var at usize = 0
     var total usize = 0
-    // SAFETY: data spans count initialized bytes, and copying the tail handles overlap.
+    // SAFETY: the buffer contains count bytes, and memmove permits overlap.
     unsafe {
         while at < count {
             if *(data + at) == 10 {
@@ -72,7 +77,7 @@ fn pageChunk(data *u8, count usize) Chunk {
 fn pageMaps(fd i32, data *u8, capacity usize) usize {
     var kept usize = 0
     var total usize = 0
-    // SAFETY: data points to a live writable capacity-byte buffer for this loop.
+    // SAFETY: data spans capacity writable bytes for the loop.
     unsafe {
         while kept < capacity {
             const read = readProc(fd, data + kept, capacity - kept)
@@ -87,10 +92,11 @@ fn pageMaps(fd i32, data *u8, capacity usize) usize {
     total
 }
 
+/// Ask the kernel to page out private anonymous mappings.
 extern c fn PageOut() usize as fotone_memory_page_out {
     const fd = openProc(1)
     if fd < 0 return 0
-    // SAFETY: pageMaps borrows the entire buffer, then this function releases it.
+    // SAFETY: pageMaps borrows the buffer until this function releases it.
     unsafe {
         const data = reserve(65536)
         if isNull(data) {

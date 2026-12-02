@@ -1,27 +1,40 @@
 package fotone.sandbox
 
+/// One classic BPF instruction.
 struct Instruction {
+    /// Instruction opcode.
     Code u16
+    /// Jump displacement on a true comparison.
     Yes u8
+    /// Jump displacement on a false comparison.
     No u8
+    /// Immediate operand.
     Value u32
 }
 
+/// Output buffer for packed filter instructions.
 struct Filter {
+    /// Buffer supplied by the kernel adapter.
     Data *u64
+    /// Instructions written so far.
     Count usize = 0
 }
 
+/// Denied syscall and errno by target ABI.
 struct Block {
+    /// x86_64 syscall number.
     X64 i32
+    /// AArch64 syscall number.
     Arm64 i32
+    /// Errno returned for this syscall.
     Error u32 = 1
 }
 
 fn emit(&filter Filter, instruction Instruction) void {
-    const word = u64.From(instruction.Code) | (u64.From(instruction.Yes) << 16) |
+    const word = u64.From(instruction.Code) |
+        (u64.From(instruction.Yes) << 16) |
         (u64.From(instruction.No) << 24) | (u64.From(instruction.Value) << 32)
-    // SAFETY: the caller provided room for the entire filter, including its allow padding.
+    // SAFETY: the output buffer has room for the complete filter.
     unsafe { *(filter.Data + filter.Count) = word }
     filter.Count += 1
 }
@@ -117,6 +130,8 @@ fn blocked(&filter Filter, arm bool) void {
     }
 }
 
+/// Write the filter for the requested Linux audit architecture.
+/// SAFETY: data is null or writable for capacity aligned u64 words.
 extern c fn BuildFilter(
     arch u32,
     data *u64,

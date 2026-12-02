@@ -7,13 +7,16 @@ import std.text as text
 extern c fn noNewPrivileges() i32 as fotone_no_new_privs
 extern c fn installFilter() i32 as fotone_seccomp
 extern c fn commandAlloc(size usize) **u8 as fotone_command_alloc
-extern c fn commandSet(argv **u8, index usize, value String) i32 as fotone_command_set
+extern c fn commandSet(argv **u8, index usize, value String) i32
+    as fotone_command_set
 extern c fn commandExec(argv **u8) i32 as fotone_command_exec
 extern c fn commandFree(argv **u8) void as fotone_command_free
 
 fn usage() i32 {
+    // A diagnostic cannot change the exit status.
     discard io.WriteStderrText(
-        "usage: fotone-sandbox web|gpu [--ro PATH] [--rw PATH] -- COMMAND [ARG]...\n"
+        "usage: fotone-sandbox web|gpu [--ro PATH] [--rw PATH]" +
+        " -- COMMAND [ARG]...\n"
     )
     2
 }
@@ -32,7 +35,7 @@ fn commandIndex(args [String]) usize {
 }
 
 fn launch(args [String], start usize) i32 {
-    // SAFETY: the command owns a zero-initialized argv with a trailing null slot.
+    // SAFETY: commandAlloc provides a zeroed, NUL-terminated pointer vector.
     unsafe {
         const argv = commandAlloc(len(args) - start)
         if isNull(argv) return 1
@@ -46,8 +49,10 @@ fn launch(args [String], start usize) i32 {
         }
         const err = commandExec(argv)
         commandFree(argv)
+        // A diagnostic cannot change the exit status.
         discard io.WriteStderrText(
-            "fotone-sandbox: exec " + args[start] + " failed: " + format.I32(err) + "\n"
+            "fotone-sandbox: exec " + args[start] + " failed: " +
+            format.I32(err) + "\n"
         )
         return 127
     }
@@ -63,15 +68,18 @@ fn main(args [String]) i32 {
     if command == 0 return usage()
 
     if noNewPrivileges() != 0 {
+        // A diagnostic cannot change the exit status.
         discard io.WriteStderrText("fotone-sandbox: no_new_privs failed\n")
         return 1
     }
     if !landlock(args, command, web, cache) {
+        // A diagnostic cannot change the exit status.
         discard io.WriteStderrText(
             "fotone-sandbox: landlock unavailable, filesystem not restricted\n"
         )
     }
     if installFilter() != 0 {
+        // A diagnostic cannot change the exit status.
         discard io.WriteStderrText("fotone-sandbox: seccomp failed\n")
         return 1
     }
