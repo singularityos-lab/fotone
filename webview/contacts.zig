@@ -4,6 +4,8 @@ const c = @import("c.zig").c;
 pub const MAX = 24;
 
 const FILL =
+    \\const card = { name, 'given-name': given, 'family-name': family, email, tel,
+    \\  organization, 'street-address': street, 'address-level2': city, 'postal-code': postal, 'country-name': country };
     \\const rules = [["given-name", /first|given|fname|nome/], ["family-name", /last|family|surname|lname|cognome/],
     \\  ["email", /mail/], ["tel", /phone|tel|mobile|cell/], ["organization", /company|organi[sz]ation|org\b/],
     \\  ["street-address", /street|address|addr|indirizzo/], ["address-level2", /city|town|citta/],
@@ -35,6 +37,8 @@ const FILL =
 pub const Field = enum { name, given, family, email, tel, org, street, city, postal, country };
 
 const KEYS = [_][*:0]const u8{ "name", "given-name", "family-name", "email", "tel", "organization", "street-address", "address-level2", "postal-code", "country-name" };
+
+const ARGUMENTS = [_][*:0]const u8{ "name", "given", "family", "email", "tel", "organization", "street", "city", "postal", "country" };
 
 extern fn fotone_webview_parse_vcard(*[KEYS.len][2]u16, *[2048]u8, usize, [*]const u8, usize, *[1024]u8) usize;
 
@@ -118,7 +122,11 @@ pub fn load(out: []Card) usize {
 pub fn fill(web: *c.WebKitWebView, card: *c.GVariant) void {
     const args = c.g_variant_builder_new(c.g_variant_type_checked_("a{sv}"));
     defer c.g_variant_builder_unref(args);
-    c.g_variant_builder_add(args, "{sv}", "card", card);
+    for (KEYS, ARGUMENTS) |key, argument| {
+        var value: [*:0]const u8 = "";
+        _ = c.g_variant_lookup(card, key, "&s", &value);
+        c.g_variant_builder_add(args, "{sv}", argument, c.g_variant_new_string(value));
+    }
     c.webkit_web_view_call_async_javascript_function(web, FILL, -1, c.g_variant_builder_end(args), "fotone-contacts", null, null, null, null);
 }
 
