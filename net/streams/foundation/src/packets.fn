@@ -1,0 +1,95 @@
+package fotone.streams
+
+extern c fn preparePacket(writer usize) bool as fotone_packet_prepare
+extern c fn writePacket(writer usize) i64 as fotone_packet_write
+extern c fn blockStream(writer usize) void as fotone_packet_block
+extern c fn shutStream(writer usize) void as fotone_packet_shut
+extern c fn hasOffset(writer usize) bool as fotone_packet_has_offset
+extern c fn advanceOffset(writer usize) bool as fotone_packet_advance_offset
+extern c fn sendPacket(writer usize, size i64) void as fotone_packet_send
+extern c fn receivePacket(reader usize) i64 as fotone_packet_receive
+extern c fn ingestPacket(reader usize, size i64) i32 as fotone_packet_ingest
+extern c fn flushConnection(conn usize) u32 as fotone_packet_flush_connection
+extern c fn receiveConnection(conn usize) u32 as fotone_packet_receive_connection
+extern c fn connectionExpiry(conn usize) u64 as fotone_packet_connection_expiry
+extern c fn clock() u64 as fotone_packet_clock
+extern c fn deadlineReached(expiry u64, now u64) bool as fotone_net_deadline_reached
+extern c fn waitExceeded(start u64, now u64, limit u64) bool as fotone_net_wait_exceeded
+extern c fn handleExpiry(conn usize, now u64) bool as fotone_packet_handle_expiry
+extern c fn hasRequests(conn usize) bool as fotone_packet_has_requests
+extern c fn pollConnection(conn usize) bool as fotone_packet_poll_connection
+
+fn retryWrite(writer usize, result i64, blocked i64, shut i64, more i64) u32 {
+    if result == blocked {
+        blockStream(writer)
+        return 0
+    }
+    if result == shut {
+        shutStream(writer)
+        return 0
+    }
+    if result == more {
+        if advanceOffset(writer) { return 0 }
+        return 2
+    }
+    1
+}
+
+extern c fn FlushPackets(writer usize, blocked i64, shut i64, more i64) u32
+as fotone_foundation_flush_packets {
+    while true {
+        if !preparePacket(writer) { return 2 }
+        const size = writePacket(writer)
+        if size < 0 {
+            const result = retryWrite(writer, size, blocked, shut, more)
+            if result != 0 { return result }
+            continue
+        }
+        if hasOffset(writer) && !advanceOffset(writer) { return 2 }
+        if size == 0 { return 0 }
+        sendPacket(writer, size)
+    }
+    0
+}
+
+extern c fn ReceivePackets(reader usize, draining i32, closing i32) u32
+as fotone_foundation_receive_packets {
+    while true {
+        const size = receivePacket(reader)
+        if size <= 0 { return 0 }
+        const result = ingestPacket(reader, size)
+        if result == draining || result == closing { return 3 }
+        if result != 0 { return 1 }
+    }
+    0
+}
+
+fn expireConnection(conn usize) bool {
+    const expiry = connectionExpiry(conn)
+    if !deadlineReached(expiry, clock()) { return true }
+    handleExpiry(conn, clock())
+}
+
+extern c fn TickPackets(conn usize, readable bool) u32 as fotone_foundation_tick_packets {
+    if readable {
+        const received = receiveConnection(conn)
+        if received != 0 { return received }
+    }
+    else {
+        if !expireConnection(conn) { return 1 }
+    }
+    flushConnection(conn)
+}
+
+extern c fn FetchPackets(conn usize, limit u64) u32 as fotone_foundation_fetch_packets {
+    const flushed = flushConnection(conn)
+    if flushed != 0 { return flushed }
+    const start = clock()
+    while hasRequests(conn) {
+        if waitExceeded(start, clock(), limit) { return 4 }
+        const readable = pollConnection(conn)
+        const tick = TickPackets(conn, readable)
+        if tick != 0 { return tick }
+    }
+    0
+}

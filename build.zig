@@ -379,7 +379,7 @@ pub fn build(b: *std.Build) void {
     b.step("foundation-pool", "build the Foundation HTTP/3 worker").dependOn(&native_pool.step);
 
     const native_streams, const streams_output = foundationLibrary(b, foundation, target, cross, "net/streams", "foundation-streams", &.{
-        "src/lifecycle.fn",
+        "src/lifecycle.fn", "src/packets.fn",
     }, true);
     const streams_archive = streams_output.path(b, "lib/libfotone_streams.a");
     b.step("foundation-streams", "build the Foundation HTTP/3 streams").dependOn(&native_streams.step);

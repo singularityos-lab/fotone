@@ -364,61 +364,24 @@ pub const Conn = struct {
     }
 
     pub fn flush(self: *Conn) Error!void {
-        var buf: [1452]u8 = undefined;
-        var ps: c.ngtcp2_path_storage = undefined;
-        c.ngtcp2_path_storage_zero(&ps);
-        var pi: c.ngtcp2_pkt_info = undefined;
-        const ts = now();
-        while (true) {
-            var stream: i64 = -1;
-            var fin: c_int = 0;
-            var vec: [16]c.nghttp3_vec = undefined;
-            var count: isize = 0;
-            if (self.h3) |h3| {
-                if (c.ngtcp2_conn_get_max_data_left(self.conn) > 0) {
-                    count = c.nghttp3_conn_writev_stream(h3, &stream, &fin, &vec, vec.len);
-                    if (count < 0) return error.Http3;
-                }
-            }
-            var flags: u32 = c.NGTCP2_WRITE_STREAM_FLAG_MORE;
-            if (fin != 0) flags |= c.NGTCP2_WRITE_STREAM_FLAG_FIN;
-            var written: isize = -1;
-            const n = c.ngtcp2_conn_writev_stream_versioned(self.conn, &ps.path, c.NGTCP2_PKT_INFO_VERSION, &pi, &buf, buf.len, &written, flags, stream, @ptrCast(&vec), @intCast(count), ts);
-            if (n < 0) {
-                switch (n) {
-                    c.NGTCP2_ERR_STREAM_DATA_BLOCKED => {
-                        c.nghttp3_conn_block_stream(self.h3, stream);
-                        continue;
-                    },
-                    c.NGTCP2_ERR_STREAM_SHUT_WR => {
-                        c.nghttp3_conn_shutdown_stream_write(self.h3, stream);
-                        continue;
-                    },
-                    c.NGTCP2_ERR_WRITE_MORE => {
-                        if (c.nghttp3_conn_add_write_offset(self.h3, stream, @intCast(written)) != 0) return error.Http3;
-                        continue;
-                    },
-                    else => return error.Quic,
-                }
-            }
-            if (written >= 0 and self.h3 != null) {
-                if (c.nghttp3_conn_add_write_offset(self.h3, stream, @intCast(written)) != 0) return error.Http3;
-            }
-            if (n == 0) return;
-            _ = c.send(self.fd, &buf, @intCast(n), 0);
-        }
+        var writer: PacketWriter = .{ .conn = self };
+        c.ngtcp2_path_storage_zero(&writer.path);
+        writer.timestamp = now();
+        return fotone_foundation_flush_packets(
+            @intFromPtr(&writer),
+            c.NGTCP2_ERR_STREAM_DATA_BLOCKED,
+            c.NGTCP2_ERR_STREAM_SHUT_WR,
+            c.NGTCP2_ERR_WRITE_MORE,
+        ).check();
     }
 
     pub fn receive(self: *Conn) Error!void {
-        var buf: [65536]u8 = undefined;
-        while (true) {
-            const n = c.recv(self.fd, &buf, buf.len, 0);
-            if (n <= 0) return;
-            var pi = std.mem.zeroes(c.ngtcp2_pkt_info);
-            const rv = c.ngtcp2_conn_read_pkt_versioned(self.conn, &self.path, c.NGTCP2_PKT_INFO_VERSION, &pi, &buf, @intCast(n), now());
-            if (rv == c.NGTCP2_ERR_DRAINING or rv == c.NGTCP2_ERR_CLOSING) return error.Closed;
-            if (rv != 0) return error.Quic;
-        }
+        var reader: PacketReader = .{ .conn = self };
+        return fotone_foundation_receive_packets(
+            @intFromPtr(&reader),
+            c.NGTCP2_ERR_DRAINING,
+            c.NGTCP2_ERR_CLOSING,
+        ).check();
     }
 
     pub fn timeoutMs(self: *Conn, cap: u64) c_int {
@@ -428,12 +391,7 @@ pub const Conn = struct {
     }
 
     pub fn tick(self: *Conn, readable: bool) Error!void {
-        if (readable) {
-            try self.receive();
-        } else if (routes.deadlineReached(c.ngtcp2_conn_get_expiry(self.conn), now())) {
-            if (c.ngtcp2_conn_handle_expiry(self.conn, now()) != 0) return error.Quic;
-        }
-        try self.flush();
+        return fotone_foundation_tick_packets(@intFromPtr(self), readable).check();
     }
 
     pub fn failAll(self: *Conn) void {
@@ -544,6 +502,174 @@ fn markBroken(handle: usize) callconv(.c) void {
     connection(handle).broken = true;
 }
 
+const PacketWriter = struct {
+    conn: *Conn,
+    buffer: [1452]u8 = undefined,
+    path: c.ngtcp2_path_storage = undefined,
+    info: c.ngtcp2_pkt_info = undefined,
+    timestamp: u64 = 0,
+    stream: i64 = -1,
+    fin: c_int = 0,
+    vec: [16]c.nghttp3_vec = undefined,
+    count: isize = 0,
+    written: isize = -1,
+};
+
+const PacketReader = struct {
+    conn: *Conn,
+    buffer: [65536]u8 = undefined,
+};
+
+const PacketResult = enum(u32) {
+    success,
+    quic,
+    http3,
+    closed,
+    timeout,
+
+    fn check(self: PacketResult) Error!void {
+        return switch (self) {
+            .success => {},
+            .quic => error.Quic,
+            .http3 => error.Http3,
+            .closed => error.Closed,
+            .timeout => error.Timeout,
+        };
+    }
+
+    fn from(err: Error) PacketResult {
+        return switch (err) {
+            error.Quic => .quic,
+            error.Http3 => .http3,
+            error.Closed => .closed,
+            error.Timeout => .timeout,
+            else => unreachable,
+        };
+    }
+};
+
+extern fn fotone_foundation_flush_packets(usize, i64, i64, i64) PacketResult;
+extern fn fotone_foundation_receive_packets(usize, i32, i32) PacketResult;
+extern fn fotone_foundation_tick_packets(usize, bool) PacketResult;
+extern fn fotone_foundation_fetch_packets(usize, u64) PacketResult;
+
+comptime {
+    @export(&preparePacket, .{ .name = "fotone_packet_prepare", .visibility = .hidden });
+    @export(&writePacket, .{ .name = "fotone_packet_write", .visibility = .hidden });
+    @export(&blockStream, .{ .name = "fotone_packet_block", .visibility = .hidden });
+    @export(&shutStream, .{ .name = "fotone_packet_shut", .visibility = .hidden });
+    @export(&hasOffset, .{ .name = "fotone_packet_has_offset", .visibility = .hidden });
+    @export(&advanceOffset, .{ .name = "fotone_packet_advance_offset", .visibility = .hidden });
+    @export(&sendPacket, .{ .name = "fotone_packet_send", .visibility = .hidden });
+    @export(&receivePacket, .{ .name = "fotone_packet_receive", .visibility = .hidden });
+    @export(&ingestPacket, .{ .name = "fotone_packet_ingest", .visibility = .hidden });
+    @export(&flushConnection, .{ .name = "fotone_packet_flush_connection", .visibility = .hidden });
+    @export(&receiveConnection, .{ .name = "fotone_packet_receive_connection", .visibility = .hidden });
+    @export(&connectionExpiry, .{ .name = "fotone_packet_connection_expiry", .visibility = .hidden });
+    @export(&packetClock, .{ .name = "fotone_packet_clock", .visibility = .hidden });
+    @export(&handleExpiry, .{ .name = "fotone_packet_handle_expiry", .visibility = .hidden });
+    @export(&hasRequests, .{ .name = "fotone_packet_has_requests", .visibility = .hidden });
+    @export(&pollConnection, .{ .name = "fotone_packet_poll_connection", .visibility = .hidden });
+}
+
+fn writerFrom(handle: usize) *PacketWriter {
+    return @ptrFromInt(handle);
+}
+
+fn readerFrom(handle: usize) *PacketReader {
+    return @ptrFromInt(handle);
+}
+
+fn preparePacket(handle: usize) callconv(.c) bool {
+    const writer = writerFrom(handle);
+    writer.stream = -1;
+    writer.fin = 0;
+    writer.count = 0;
+    if (writer.conn.h3) |http3| {
+        if (c.ngtcp2_conn_get_max_data_left(writer.conn.conn) > 0) {
+            writer.count = c.nghttp3_conn_writev_stream(http3, &writer.stream, &writer.fin, &writer.vec, writer.vec.len);
+        }
+    }
+    return writer.count >= 0;
+}
+
+fn writePacket(handle: usize) callconv(.c) i64 {
+    const writer = writerFrom(handle);
+    var flags: u32 = c.NGTCP2_WRITE_STREAM_FLAG_MORE;
+    if (writer.fin != 0) flags |= c.NGTCP2_WRITE_STREAM_FLAG_FIN;
+    writer.written = -1;
+    return c.ngtcp2_conn_writev_stream_versioned(writer.conn.conn, &writer.path.path, c.NGTCP2_PKT_INFO_VERSION, &writer.info, &writer.buffer, writer.buffer.len, &writer.written, flags, writer.stream, @ptrCast(&writer.vec), @intCast(writer.count), writer.timestamp);
+}
+
+fn blockStream(handle: usize) callconv(.c) void {
+    const writer = writerFrom(handle);
+    c.nghttp3_conn_block_stream(writer.conn.h3, writer.stream);
+}
+
+fn shutStream(handle: usize) callconv(.c) void {
+    const writer = writerFrom(handle);
+    c.nghttp3_conn_shutdown_stream_write(writer.conn.h3, writer.stream);
+}
+
+fn hasOffset(handle: usize) callconv(.c) bool {
+    const writer = writerFrom(handle);
+    return writer.written >= 0 and writer.conn.h3 != null;
+}
+
+fn advanceOffset(handle: usize) callconv(.c) bool {
+    const writer = writerFrom(handle);
+    return c.nghttp3_conn_add_write_offset(writer.conn.h3, writer.stream, @intCast(writer.written)) == 0;
+}
+
+fn sendPacket(handle: usize, size: i64) callconv(.c) void {
+    const writer = writerFrom(handle);
+    _ = c.send(writer.conn.fd, &writer.buffer, @intCast(size), 0);
+}
+
+fn receivePacket(handle: usize) callconv(.c) i64 {
+    const reader = readerFrom(handle);
+    return c.recv(reader.conn.fd, &reader.buffer, reader.buffer.len, 0);
+}
+
+fn ingestPacket(handle: usize, size: i64) callconv(.c) i32 {
+    const reader = readerFrom(handle);
+    const conn = reader.conn;
+    var info = std.mem.zeroes(c.ngtcp2_pkt_info);
+    return c.ngtcp2_conn_read_pkt_versioned(conn.conn, &conn.path, c.NGTCP2_PKT_INFO_VERSION, &info, &reader.buffer, @intCast(size), now());
+}
+
+fn flushConnection(handle: usize) callconv(.c) PacketResult {
+    connection(handle).flush() catch |err| return .from(err);
+    return .success;
+}
+
+fn receiveConnection(handle: usize) callconv(.c) PacketResult {
+    connection(handle).receive() catch |err| return .from(err);
+    return .success;
+}
+
+fn connectionExpiry(handle: usize) callconv(.c) u64 {
+    return c.ngtcp2_conn_get_expiry(connection(handle).conn);
+}
+
+fn packetClock() callconv(.c) u64 {
+    return now();
+}
+
+fn handleExpiry(handle: usize, timestamp: u64) callconv(.c) bool {
+    return c.ngtcp2_conn_handle_expiry(connection(handle).conn, timestamp) == 0;
+}
+
+fn hasRequests(handle: usize) callconv(.c) bool {
+    return connection(handle).active > 0;
+}
+
+fn pollConnection(handle: usize) callconv(.c) bool {
+    const conn = connection(handle);
+    var pfd = c.struct_pollfd{ .fd = conn.fd, .events = c.POLLIN, .revents = 0 };
+    return c.poll(&pfd, 1, conn.timeoutMs(200)) > 0;
+}
+
 pub const Response = struct {
     status: u16 = 0,
     body: std.ArrayList(u8) = .empty,
@@ -577,14 +703,7 @@ pub const Response = struct {
 
 pub fn fetch(conn: *Conn, requests: []Request, timeout_ns: u64) Error!void {
     for (requests) |*r| conn.submit(r);
-    try conn.flush();
-    const start = now();
-    while (conn.active > 0) {
-        if (routes.waitExceeded(start, now(), timeout_ns)) return error.Timeout;
-        var pfd = c.struct_pollfd{ .fd = conn.fd, .events = c.POLLIN, .revents = 0 };
-        const ready = c.poll(&pfd, 1, conn.timeoutMs(200));
-        try conn.tick(ready > 0);
-    }
+    return fotone_foundation_fetch_packets(@intFromPtr(conn), timeout_ns).check();
 }
 
 test "urls split into host, port and path" {
