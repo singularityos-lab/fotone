@@ -180,49 +180,11 @@ const Host = struct {
     }
 
     fn take(self: *Host, conn: ?*h3.Conn) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        for (self.incoming.items) |t| {
-            self.live.append(gpa, t) catch {
-                t.req.finished = true;
-                Task.onDone(t, false);
-                t.unref();
-                continue;
-            };
-            if (conn) |q| q.submit(&t.req);
-        }
-        self.incoming.clearRetainingCapacity();
-        for (self.cancels.items) |t| {
-            if (conn) |q| q.cancel(&t.req) else t.req.finished = true;
-            if (std.mem.indexOfScalar(*Task, self.live.items, t)) |i| {
-                _ = self.live.swapRemove(i);
-                t.unref();
-            }
-            t.unref();
-        }
-        self.cancels.clearRetainingCapacity();
-        var i: usize = 0;
-        while (i < self.live.items.len) {
-            const t = self.live.items[i];
-            if (t.req.finished) {
-                _ = self.live.swapRemove(i);
-                t.unref();
-            } else i += 1;
-        }
+        fotone_foundation_pool_take_tasks(@intFromPtr(self), @intFromPtr(conn));
     }
 
     fn failLive(self: *Host) void {
-        self.mutex.lock();
-        const live = self.live.toOwnedSlice(gpa) catch &.{};
-        self.mutex.unlock();
-        for (live) |t| {
-            if (!t.req.finished) {
-                t.req.finished = true;
-                Task.onDone(t, false);
-            }
-            t.unref();
-        }
-        gpa.free(live);
+        fotone_foundation_pool_fail_tasks(@intFromPtr(self));
     }
 
     fn retire(self: *Host) bool {
@@ -251,12 +213,12 @@ const Host = struct {
 };
 
 extern fn fotone_foundation_pool_run_host(usize) void;
+extern fn fotone_foundation_pool_take_tasks(usize, usize) void;
+extern fn fotone_foundation_pool_fail_tasks(usize) void;
 
 comptime {
     @export(&openHost, .{ .name = "fotone_pool_open_host", .visibility = .hidden });
     @export(&markHostBroken, .{ .name = "fotone_pool_mark_host_broken", .visibility = .hidden });
-    @export(&takeHostTasks, .{ .name = "fotone_pool_take_host_tasks", .visibility = .hidden });
-    @export(&failHostTasks, .{ .name = "fotone_pool_fail_host_tasks", .visibility = .hidden });
     @export(&retireHost, .{ .name = "fotone_pool_retire_host", .visibility = .hidden });
     @export(&destroyHost, .{ .name = "fotone_pool_destroy_host", .visibility = .hidden });
     @export(&readEvents, .{ .name = "fotone_pool_read_events", .visibility = .hidden });
@@ -284,14 +246,6 @@ fn openHost(handle: usize) callconv(.c) usize {
 fn markHostBroken(handle: usize) callconv(.c) void {
     const host = hostFrom(handle);
     markBroken(host.name, host.port);
-}
-
-fn takeHostTasks(host: usize, conn: usize) callconv(.c) void {
-    hostFrom(host).take(if (conn == 0) null else connectionFrom(conn));
-}
-
-fn failHostTasks(handle: usize) callconv(.c) void {
-    hostFrom(handle).failLive();
 }
 
 fn retireHost(handle: usize) callconv(.c) bool {
@@ -342,6 +296,114 @@ fn closeConnection(handle: usize) callconv(.c) void {
 
 fn clock() callconv(.c) u64 {
     return h3.now();
+}
+
+comptime {
+    @export(&lockTasks, .{ .name = "fotone_pool_lock_tasks", .visibility = .hidden });
+    @export(&unlockTasks, .{ .name = "fotone_pool_unlock_tasks", .visibility = .hidden });
+    @export(&taskAt, .{ .name = "fotone_pool_task_at", .visibility = .hidden });
+    @export(&clearQueue, .{ .name = "fotone_pool_clear_queue", .visibility = .hidden });
+    @export(&addLiveTask, .{ .name = "fotone_pool_add_live_task", .visibility = .hidden });
+    @export(&removeLiveTask, .{ .name = "fotone_pool_remove_live_task", .visibility = .hidden });
+    @export(&removeLiveAt, .{ .name = "fotone_pool_remove_live_at", .visibility = .hidden });
+    @export(&submitTask, .{ .name = "fotone_pool_submit_task", .visibility = .hidden });
+    @export(&cancelTask, .{ .name = "fotone_pool_cancel_task", .visibility = .hidden });
+    @export(&taskFinished, .{ .name = "fotone_pool_task_finished", .visibility = .hidden });
+    @export(&failTask, .{ .name = "fotone_pool_fail_task", .visibility = .hidden });
+    @export(&dropTask, .{ .name = "fotone_pool_drop_task", .visibility = .hidden });
+    @export(&takeLiveBatch, .{ .name = "fotone_pool_take_live_batch", .visibility = .hidden });
+    @export(&batchTask, .{ .name = "fotone_pool_batch_task", .visibility = .hidden });
+    @export(&freeBatch, .{ .name = "fotone_pool_free_batch", .visibility = .hidden });
+}
+
+const TaskQueue = enum(u32) { incoming, cancels, live };
+
+const TaskBatch = extern struct {
+    address: usize,
+    count: usize,
+};
+
+fn queueFor(host: *Host, queue: TaskQueue) *std.ArrayList(*Task) {
+    return switch (queue) {
+        .incoming => &host.incoming,
+        .cancels => &host.cancels,
+        .live => &host.live,
+    };
+}
+
+fn taskFrom(handle: usize) *Task {
+    return @ptrFromInt(handle);
+}
+
+fn lockTasks(host: usize) callconv(.c) void {
+    hostFrom(host).mutex.lock();
+}
+
+fn unlockTasks(host: usize) callconv(.c) void {
+    hostFrom(host).mutex.unlock();
+}
+
+fn taskAt(host: usize, queue: TaskQueue, index: usize) callconv(.c) usize {
+    const items = queueFor(hostFrom(host), queue).items;
+    return if (index < items.len) @intFromPtr(items[index]) else 0;
+}
+
+fn clearQueue(host: usize, queue: TaskQueue) callconv(.c) void {
+    queueFor(hostFrom(host), queue).clearRetainingCapacity();
+}
+
+fn addLiveTask(host: usize, task: usize) callconv(.c) bool {
+    hostFrom(host).live.append(gpa, taskFrom(task)) catch return false;
+    return true;
+}
+
+fn removeLiveTask(host: usize, task: usize) callconv(.c) bool {
+    const live = &hostFrom(host).live;
+    const index = std.mem.indexOfScalar(*Task, live.items, taskFrom(task)) orelse return false;
+    _ = live.swapRemove(index);
+    return true;
+}
+
+fn removeLiveAt(host: usize, index: usize) callconv(.c) void {
+    _ = hostFrom(host).live.swapRemove(index);
+}
+
+fn submitTask(conn: usize, task: usize) callconv(.c) void {
+    connectionFrom(conn).submit(&taskFrom(task).req);
+}
+
+fn cancelTask(conn: usize, task: usize) callconv(.c) void {
+    const request = &taskFrom(task).req;
+    if (conn != 0) connectionFrom(conn).cancel(request) else request.finished = true;
+}
+
+fn taskFinished(task: usize) callconv(.c) bool {
+    return taskFrom(task).req.finished;
+}
+
+fn failTask(handle: usize) callconv(.c) void {
+    const task = taskFrom(handle);
+    task.req.finished = true;
+    Task.onDone(task, false);
+}
+
+fn dropTask(task: usize) callconv(.c) void {
+    taskFrom(task).unref();
+}
+
+fn takeLiveBatch(host: usize, batch: *TaskBatch) callconv(.c) void {
+    const live = hostFrom(host).live.toOwnedSlice(gpa) catch &.{};
+    batch.* = .{ .address = @intFromPtr(live.ptr), .count = live.len };
+}
+
+fn batchTask(address: usize, index: usize) callconv(.c) usize {
+    const tasks: [*]*Task = @ptrFromInt(address);
+    return @intFromPtr(tasks[index]);
+}
+
+fn freeBatch(address: usize, count: usize) callconv(.c) void {
+    const tasks: [*]*Task = @ptrFromInt(address);
+    gpa.free(tasks[0..count]);
 }
 
 fn hostFor(name: []const u8, port: u16, alt_port: u16) ?*Host {

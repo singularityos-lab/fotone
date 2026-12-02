@@ -2,8 +2,6 @@ package fotone.pool
 
 extern c fn openHost(host usize) usize as fotone_pool_open_host
 extern c fn markHostBroken(host usize) void as fotone_pool_mark_host_broken
-extern c fn takeHostTasks(host usize, connection usize) void as fotone_pool_take_host_tasks
-extern c fn failHostTasks(host usize) void as fotone_pool_fail_host_tasks
 extern c fn retireHost(host usize) bool as fotone_pool_retire_host
 extern c fn destroyHost(host usize) void as fotone_pool_destroy_host
 extern c fn readEvents(host usize, connection usize) u32 as fotone_pool_read_events
@@ -16,15 +14,15 @@ extern c fn clock() u64 as fotone_pool_clock
 
 fn retireWhenDrained(host usize) void {
     while !retireHost(host) {
-        takeHostTasks(host, 0)
-        failHostTasks(host)
+        TakeTasks(host, 0)
+        FailTasks(host)
     }
 }
 
 fn tickHost(host usize, connection usize) bool {
-    takeHostTasks(host, connection)
+    TakeTasks(host, connection)
     const events = readEvents(host, connection)
-    if (events & 2) != 0 { takeHostTasks(host, connection) }
+    if (events & 2) != 0 { TakeTasks(host, connection) }
     tickConnection(connection, (events & 1) != 0)
 }
 
@@ -44,7 +42,7 @@ fn serveHost(host usize, connection usize) void {
     if !readyConnection(connection) { markHostBroken(host) }
     failConnection(connection)
     closeConnection(connection)
-    failHostTasks(host)
+    FailTasks(host)
     retireWhenDrained(host)
 }
 
@@ -52,8 +50,8 @@ extern c fn RunHost(host usize) void as fotone_foundation_pool_run_host {
     const connection = openHost(host)
     if connection == 0 {
         markHostBroken(host)
-        takeHostTasks(host, 0)
-        failHostTasks(host)
+        TakeTasks(host, 0)
+        FailTasks(host)
         retireWhenDrained(host)
     }
     else {

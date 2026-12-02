@@ -373,7 +373,7 @@ pub fn build(b: *std.Build) void {
     b.step("foundation-net", "build the Foundation HTTP/3 route policy").dependOn(&native_net.step);
 
     const native_pool, const pool_output = foundationLibrary(b, foundation, target, cross, "net/pool", "foundation-pool", &.{
-        "src/worker.fn",
+        "src/tasks.fn", "src/worker.fn",
     }, true);
     const pool_archive = pool_output.path(b, "lib/libfotone_pool.a");
     b.step("foundation-pool", "build the Foundation HTTP/3 worker").dependOn(&native_pool.step);
