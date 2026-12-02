@@ -530,16 +530,9 @@ pub fn build(b: *std.Build) void {
     const cli_archive = cli_output.path(b, "lib/libfotone_h3cli.a");
     b.step("foundation-h3cli", "build the Foundation HTTP/3 CLI").dependOn(&native_cli.step);
 
-    const h3_native_mod = b.createModule(.{ .root_source_file = b.path("net/cli.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    h3_native_mod.addIncludePath(b.path("net"));
-    h3_native_mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ quic, "include" }) });
-    h3_native_mod.linkSystemLibrary("gnutls", .{});
-    h3_native_mod.linkSystemLibrary("glib-2.0", .{});
-    const h3_native = b.addLibrary(.{ .name = "fotone-h3-native", .root_module = h3_native_mod, .linkage = .static });
-    h3_native.step.dependOn(&quic_build.step);
-
-    const h3_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
-    h3_mod.linkLibrary(h3_native);
+    const h3_mod = b.createModule(.{ .root_source_file = b.path("net/h3.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    h3_mod.addIncludePath(b.path("net"));
+    h3_mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ quic, "include" }) });
     for (net_archives) |a| h3_mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ quic_lib, a }) });
     h3_mod.linkSystemLibrary("gnutls", .{});
     h3_mod.linkSystemLibrary("glib-2.0", .{});

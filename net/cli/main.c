@@ -32,3 +32,9 @@ void fotone_cli_summary(uint16_t status, size_t ok, size_t count, size_t size,
     printf("status=%u ok=%zu/%zu bytes=%zu handshake_ms=%.1f total_ms=%.1f\n",
         (unsigned)status, ok, count, size, (double)handshake / 1e6, (double)elapsed / 1e6);
 }
+
+void fotone_cli_error(const fdn_string *prefix, const fdn_string *detail)
+{
+    fprintf(stderr, "%.*s: %.*s\n", (int)prefix->length, prefix->data,
+        (int)detail->length, detail->data);
+}

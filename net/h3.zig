@@ -6,6 +6,8 @@ pub const c = @cImport({
 
 const routes = @import("routes.zig");
 
+pub extern "c" fn main(argc: c_int, argv: [*][*:0]u8) c_int;
+
 pub const Url = routes.Url;
 pub const parseUrl = routes.parseUrl;
 pub const AltSvc = routes.Alternative;
@@ -895,6 +897,103 @@ pub const Response = struct {
 pub fn fetch(conn: *Conn, requests: []Request, timeout_ns: u64) Error!void {
     for (requests) |*r| conn.submit(r);
     return fotone_foundation_fetch_packets(@intFromPtr(conn), timeout_ns).check();
+}
+
+const String = routes.String;
+
+const Batch = struct {
+    arena: std.heap.ArenaAllocator,
+    conn: *Conn,
+    requests: []Request = &.{},
+    responses: []Response = &.{},
+
+    fn from(handle: usize) *Batch {
+        return @ptrFromInt(handle);
+    }
+};
+
+const out_of_memory: u32 = 10;
+
+fn openBatch(raw: *const String, start: u64, end: u64, port: u16, out: *usize) callconv(.c) u32 {
+    const allocator = std.heap.c_allocator;
+    const batch = allocator.create(Batch) catch return out_of_memory;
+    batch.arena = std.heap.ArenaAllocator.init(allocator);
+    const conn = Conn.open(batch.arena.allocator(), raw.data[@intCast(start)..@intCast(end)], port) catch |err| {
+        batch.arena.deinit();
+        allocator.destroy(batch);
+        return @intFromEnum(ConnectionResult.from(err));
+    };
+    batch.conn = conn;
+    batch.requests = &.{};
+    batch.responses = &.{};
+    out.* = @intFromPtr(batch);
+    return 0;
+}
+
+fn allocateBatch(handle: usize, count: usize) callconv(.c) u32 {
+    const batch = Batch.from(handle);
+    const allocator = batch.arena.allocator();
+    batch.responses = allocator.alloc(Response, count) catch return out_of_memory;
+    batch.requests = allocator.alloc(Request, count) catch return out_of_memory;
+    return 0;
+}
+
+fn bindBatchRequest(handle: usize, index: usize, path: *const String, offset: u64, verb: *const String, headers: *const String) callconv(.c) void {
+    const batch = Batch.from(handle);
+    const response = &batch.responses[index];
+    response.* = .{ .gpa = batch.arena.allocator() };
+    batch.requests[index] = .{
+        .method = verb.data[0..verb.length],
+        .path = path.data[@intCast(offset)..path.length],
+        .headers = headers.data[0..headers.length],
+        .sink = response.sink(),
+    };
+}
+
+fn fetchBatch(handle: usize, wait: u64) callconv(.c) u32 {
+    const batch = Batch.from(handle);
+    fetch(batch.conn, batch.requests, wait) catch |err| return @intFromEnum(ConnectionResult.from(err));
+    return 0;
+}
+
+fn batchStatus(handle: usize, index: usize) callconv(.c) u16 {
+    return Batch.from(handle).responses[index].status;
+}
+
+fn batchOk(handle: usize, index: usize) callconv(.c) bool {
+    return Batch.from(handle).responses[index].ok;
+}
+
+fn batchBytes(handle: usize, index: usize) callconv(.c) usize {
+    return Batch.from(handle).responses[index].body.items.len;
+}
+
+fn batchHandshake(handle: usize) callconv(.c) u64 {
+    return Batch.from(handle).conn.handshake_ns;
+}
+
+fn batchClock() callconv(.c) u64 {
+    return now();
+}
+
+fn closeBatch(handle: usize) callconv(.c) void {
+    const batch = Batch.from(handle);
+    batch.conn.close();
+    batch.arena.deinit();
+    std.heap.c_allocator.destroy(batch);
+}
+
+comptime {
+    @export(&openBatch, .{ .name = "fotone_h3_batch_open", .visibility = .hidden });
+    @export(&allocateBatch, .{ .name = "fotone_h3_batch_allocate", .visibility = .hidden });
+    @export(&bindBatchRequest, .{ .name = "fotone_h3_batch_bind", .visibility = .hidden });
+    @export(&fetchBatch, .{ .name = "fotone_h3_batch_fetch", .visibility = .hidden });
+    @export(&batchStatus, .{ .name = "fotone_h3_batch_status", .visibility = .hidden });
+    @export(&batchOk, .{ .name = "fotone_h3_batch_ok", .visibility = .hidden });
+    @export(&batchBytes, .{ .name = "fotone_h3_batch_bytes", .visibility = .hidden });
+    @export(&batchHandshake, .{ .name = "fotone_h3_batch_handshake", .visibility = .hidden });
+    @export(&batchClock, .{ .name = "fotone_h3_batch_clock", .visibility = .hidden });
+    @export(&closeBatch, .{ .name = "fotone_h3_batch_close", .visibility = .hidden });
 }
 
 test "urls split into host, port and path" {

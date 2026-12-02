@@ -11,22 +11,31 @@ struct UrlParts {
 
 extern c fn parseUrl(value String, &url UrlParts) bool as fotone_net_parse_url
 extern c fn printUsage() void as fotone_cli_usage
-extern c fn reportError(code u32) void as fotone_cli_error
-extern c fn openSession(raw String, &url UrlParts, &session usize) u32 as fotone_cli_open
-extern c fn requestAll(
-    session usize,
-    count usize,
-    limit u64,
+extern c fn printError(prefix String, detail String) void as fotone_cli_error
+extern c fn openBatch(
+    raw String,
+    hostStart u64,
+    hostEnd u64,
+    port u16,
+    &batch usize
+) u32 as fotone_h3_batch_open
+extern c fn allocateBatch(batch usize, count usize) u32 as fotone_h3_batch_allocate
+extern c fn bindRequest(
+    batch usize,
+    index usize,
+    path String,
+    pathStart u64,
     verb String,
     headers String
-) u32 as fotone_cli_fetch
-extern c fn responseStatus(session usize, index usize) u16 as fotone_cli_status
-extern c fn responseOk(session usize, index usize) bool as fotone_cli_ok
-extern c fn responseBytes(session usize, index usize) usize as fotone_cli_bytes
+) void as fotone_h3_batch_bind
+extern c fn runBatch(batch usize, wait u64) u32 as fotone_h3_batch_fetch
+extern c fn responseStatus(batch usize, index usize) u16 as fotone_h3_batch_status
+extern c fn responseOk(batch usize, index usize) bool as fotone_h3_batch_ok
+extern c fn responseBytes(batch usize, index usize) usize as fotone_h3_batch_bytes
 extern c fn successful(ok bool, status u16) bool as fotone_net_response_success
-extern c fn handshakeTime(session usize) u64 as fotone_cli_handshake
-extern c fn clock() u64 as fotone_cli_clock
-extern c fn closeSession(session usize) void as fotone_cli_close
+extern c fn handshakeTime(batch usize) u64 as fotone_h3_batch_handshake
+extern c fn clock() u64 as fotone_h3_batch_clock
+extern c fn closeBatch(batch usize) void as fotone_h3_batch_close
 extern c fn printSummary(
     status u16,
     ok usize,
@@ -78,24 +87,54 @@ fn parseCount(value String) Count {
     readDigits(value, start, sign == 45)
 }
 
+enum Failure {
+    Code(u32)
+}
+
 fn report(code u32) i32 {
-    reportError(code)
+    const detail = match Failure.Code(code) {
+        Code(1): "Quic"
+        Code(2): "Http3"
+        Code(3): "Closed"
+        Code(4): "Timeout"
+        Code(5): "Resolve"
+        Code(6): "Socket"
+        Code(7): "Tls"
+        Code(8): "InvalidCharacter"
+        Code(9): "Overflow"
+        Code(10): "OutOfMemory"
+        Code(11): "InvalidCount"
+        _: panic("invalid HTTP/3 result")
+    }
+    const prefix = if code >= 8 { "error" } else { "fotone-h3" }
+    printError(prefix, detail)
     1
 }
 
-fn fetchAndSummarize(session usize, count usize, start u64) i32 {
-    const result = requestAll(session, count, 30000000000, "GET", "user-agent\0fotone-h3\0")
+fn prepareBatch(batch usize, count usize, path String, pathStart u64) u32 {
+    const allocated = allocateBatch(batch, count)
+    if allocated != 0 { return allocated }
+    var i usize = 0
+    while i < count {
+        bindRequest(batch, i, path, pathStart, "GET", "user-agent\0fotone-h3\0")
+        i += 1
+    }
+    0
+}
+
+fn fetchAndSummarize(batch usize, count usize, start u64) i32 {
+    const result = runBatch(batch, 30000000000)
     if result != 0 { return report(result) }
     var i usize = 0
     var ok usize = 0
     var bytes usize = 0
     while i < count {
-        bytes += responseBytes(session, i)
-        if successful(responseOk(session, i), responseStatus(session, i)) { ok += 1 }
+        bytes += responseBytes(batch, i)
+        if successful(responseOk(batch, i), responseStatus(batch, i)) { ok += 1 }
         i += 1
     }
     const elapsed = clock() - start
-    printSummary(responseStatus(session, 0), ok, count, bytes, handshakeTime(session), elapsed)
+    printSummary(responseStatus(batch, 0), ok, count, bytes, handshakeTime(batch), elapsed)
     if ok == count { return 0 }
     1
 }
@@ -116,10 +155,20 @@ as fotone_foundation_h3_cli {
     }
     if count == 0 { return report(11) }
     const start = clock()
-    var session usize = 0
-    const opened = openSession(raw, &url, &session)
+    var batch usize = 0
+    const opened = openBatch(raw, url.HostStart, url.HostEnd, url.Port, &batch)
     if opened != 0 { return report(opened) }
-    const result = fetchAndSummarize(session, usize.From(count), start)
-    closeSession(session)
+    const size = usize.From(count)
+    const prepared = if url.PathStart == text.ByteLen(raw) {
+        prepareBatch(batch, size, "/", 0)
+    } else {
+        prepareBatch(batch, size, raw, url.PathStart)
+    }
+    const result = if prepared == 0 {
+        fetchAndSummarize(batch, size, start)
+    } else {
+        report(prepared)
+    }
+    closeBatch(batch)
     result
 }
