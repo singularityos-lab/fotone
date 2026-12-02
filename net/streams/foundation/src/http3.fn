@@ -1,0 +1,101 @@
+package fotone.streams
+
+extern c fn handshakeStart(conn usize) u64 as fotone_h3_handshake_start
+extern c fn setHandshakeTime(conn usize, duration u64) void as fotone_h3_set_handshake_time
+extern c fn createHttp3(conn usize) bool as fotone_stream_create_http3
+extern c fn openControl(conn usize, &stream i64) bool as fotone_stream_open_control
+extern c fn bindControl(conn usize, stream i64) bool as fotone_stream_bind_control
+extern c fn bindQpacks(conn usize, encoder i64, decoder i64) bool as fotone_stream_bind_qpack
+extern c fn readStream(conn usize, stream i64, data usize, size usize, fin bool) i64
+as fotone_stream_read
+extern c fn growCredit(conn usize, stream i64, size u64) void as fotone_stream_grow_credit
+extern c fn acknowledge(conn usize, stream i64, size u64) bool as fotone_stream_acknowledge
+extern c fn closeStream(conn usize, stream i64, code u64) i32 as fotone_stream_close
+extern c fn shutRead(conn usize, stream i64) bool as fotone_stream_shut_read
+extern c fn resumeStream(conn usize, stream i64) bool as fotone_stream_resume
+
+fn bindQpack(conn usize) bool {
+    var encoder i64 = -1
+    var decoder i64 = -1
+    if !openControl(conn, &encoder) || !openControl(conn, &decoder) { return false }
+    bindQpacks(conn, encoder, decoder)
+}
+
+extern c fn Handshake(conn usize) bool as fotone_foundation_h3_handshake {
+    const now = clock()
+    setHandshakeTime(conn, now - handshakeStart(conn))
+    if !createHttp3(conn) { return false }
+    var control i64 = -1
+    if !openControl(conn, &control) || !bindControl(conn, control) { return false }
+    if !bindQpack(conn) { return false }
+    SubmitWaiting(conn)
+    true
+}
+
+extern c fn StreamData(
+    conn usize,
+    stream i64,
+    data usize,
+    size usize,
+    flags u32,
+    finMask u32
+) bool as fotone_foundation_h3_stream_data {
+    if !streamReady(conn) { return false }
+    const used = readStream(conn, stream, data, size, (flags & finMask) != 0)
+    if used < 0 { return false }
+    const count = u64.From(used) else { return false }
+    growCredit(conn, stream, count)
+    true
+}
+
+extern c fn AcknowledgeStream(conn usize, stream i64, size u64) bool
+as fotone_foundation_h3_ack_stream {
+    if !streamReady(conn) { return true }
+    acknowledge(conn, stream, size)
+}
+
+extern c fn CloseStream(
+    conn usize,
+    stream i64,
+    code u64,
+    flags u32,
+    codeMask u32,
+    defaultCode u64,
+    notFound i32
+) bool as fotone_foundation_h3_close_stream {
+    if !streamReady(conn) { return true }
+    var applicationCode = defaultCode
+    if (flags & codeMask) != 0 { applicationCode = code }
+    const result = closeStream(conn, stream, applicationCode)
+    result == 0 || result == notFound
+}
+
+extern c fn ShutRead(conn usize, stream i64) bool as fotone_foundation_h3_shut_read {
+    if !streamReady(conn) { return true }
+    shutRead(conn, stream)
+}
+
+extern c fn ResumeStream(conn usize, stream i64) bool as fotone_foundation_h3_resume_stream {
+    if !streamReady(conn) { return true }
+    resumeStream(conn, stream)
+}
+
+struct TransportPolicy {
+    UnidirectionalStreams u64
+    BidirectionalData u64
+    UnidirectionalData u64
+    ConnectionData u64
+    IdleTimeout u64
+    DestinationIdLength u64
+    SourceIdLength u64
+}
+
+extern c fn TransportDefaults(&policy TransportPolicy) void as fotone_foundation_h3_defaults {
+    policy.UnidirectionalStreams = 3
+    policy.BidirectionalData = 4194304
+    policy.UnidirectionalData = 1048576
+    policy.ConnectionData = 33554432
+    policy.IdleTimeout = 30000000000
+    policy.DestinationIdLength = 18
+    policy.SourceIdLength = 17
+}

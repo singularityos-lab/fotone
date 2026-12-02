@@ -100,10 +100,7 @@ pub const Conn = struct {
     }
 
     fn onHandshake(_: ?*c.ngtcp2_conn, user: ?*anyopaque) callconv(.c) c_int {
-        const self = of(user);
-        self.handshake_ns = now() - self.start;
-        self.setupHttp3() catch return c.NGTCP2_ERR_CALLBACK_FAILURE;
-        return 0;
+        return callbackResult(fotone_foundation_h3_handshake(@intFromPtr(of(user))));
     }
 
     fn onMoreStreams(_: ?*c.ngtcp2_conn, _: u64, user: ?*anyopaque) callconv(.c) c_int {
@@ -117,40 +114,42 @@ pub const Conn = struct {
     }
 
     fn onStreamData(_: ?*c.ngtcp2_conn, flags: u32, stream: i64, _: u64, data: [*c]const u8, len: usize, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        const self = of(user);
-        const h3 = self.h3 orelse return c.NGTCP2_ERR_CALLBACK_FAILURE;
-        const fin: c_int = @intFromBool(flags & c.NGTCP2_STREAM_DATA_FLAG_FIN != 0);
-        const used = c.nghttp3_conn_read_stream(h3, stream, data, len, fin);
-        if (used < 0) return c.NGTCP2_ERR_CALLBACK_FAILURE;
-        self.consume(stream, @intCast(used));
-        return 0;
+        return callbackResult(fotone_foundation_h3_stream_data(
+            @intFromPtr(of(user)),
+            stream,
+            @intFromPtr(data),
+            len,
+            flags,
+            c.NGTCP2_STREAM_DATA_FLAG_FIN,
+        ));
     }
 
     fn onAcked(_: ?*c.ngtcp2_conn, stream: i64, _: u64, len: u64, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        const h3 = of(user).h3 orelse return 0;
-        return if (c.nghttp3_conn_add_ack_offset(h3, stream, len) != 0) c.NGTCP2_ERR_CALLBACK_FAILURE else 0;
+        return callbackResult(fotone_foundation_h3_ack_stream(@intFromPtr(of(user)), stream, len));
     }
 
     fn onStreamClose(_: ?*c.ngtcp2_conn, flags: u32, stream: i64, code: u64, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        const h3 = of(user).h3 orelse return 0;
-        const app = if (flags & c.NGTCP2_STREAM_CLOSE_FLAG_APP_ERROR_CODE_SET != 0) code else c.NGHTTP3_H3_NO_ERROR;
-        const rv = c.nghttp3_conn_close_stream(h3, stream, app);
-        return if (rv != 0 and rv != c.NGHTTP3_ERR_STREAM_NOT_FOUND) c.NGTCP2_ERR_CALLBACK_FAILURE else 0;
+        return callbackResult(fotone_foundation_h3_close_stream(
+            @intFromPtr(of(user)),
+            stream,
+            code,
+            flags,
+            c.NGTCP2_STREAM_CLOSE_FLAG_APP_ERROR_CODE_SET,
+            c.NGHTTP3_H3_NO_ERROR,
+            c.NGHTTP3_ERR_STREAM_NOT_FOUND,
+        ));
     }
 
     fn onStreamReset(_: ?*c.ngtcp2_conn, stream: i64, _: u64, _: u64, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        const h3 = of(user).h3 orelse return 0;
-        return if (c.nghttp3_conn_shutdown_stream_read(h3, stream) != 0) c.NGTCP2_ERR_CALLBACK_FAILURE else 0;
+        return callbackResult(fotone_foundation_h3_shut_read(@intFromPtr(of(user)), stream));
     }
 
     fn onStopSending(_: ?*c.ngtcp2_conn, stream: i64, _: u64, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        const h3 = of(user).h3 orelse return 0;
-        return if (c.nghttp3_conn_shutdown_stream_read(h3, stream) != 0) c.NGTCP2_ERR_CALLBACK_FAILURE else 0;
+        return callbackResult(fotone_foundation_h3_shut_read(@intFromPtr(of(user)), stream));
     }
 
     fn onMaxStreamData(_: ?*c.ngtcp2_conn, stream: i64, _: u64, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        const h3 = of(user).h3 orelse return 0;
-        return if (c.nghttp3_conn_unblock_stream(h3, stream) != 0) c.NGTCP2_ERR_CALLBACK_FAILURE else 0;
+        return callbackResult(fotone_foundation_h3_resume_stream(@intFromPtr(of(user)), stream));
     }
 
     fn setupQuic(self: *Conn) Error!void {
@@ -182,17 +181,19 @@ pub const Conn = struct {
         settings.initial_ts = now();
         var params: c.ngtcp2_transport_params = undefined;
         c.ngtcp2_transport_params_default_versioned(c.NGTCP2_TRANSPORT_PARAMS_VERSION, &params);
-        params.initial_max_streams_uni = 3;
-        params.initial_max_stream_data_bidi_local = 4 << 20;
-        params.initial_max_stream_data_uni = 1 << 20;
-        params.initial_max_data = 32 << 20;
-        params.max_idle_timeout = 30 * std.time.ns_per_s;
+        var policy: TransportPolicy = undefined;
+        fotone_foundation_h3_defaults(&policy);
+        params.initial_max_streams_uni = policy.unidirectional_streams;
+        params.initial_max_stream_data_bidi_local = policy.bidirectional_data;
+        params.initial_max_stream_data_uni = policy.unidirectional_data;
+        params.initial_max_data = policy.connection_data;
+        params.max_idle_timeout = policy.idle_timeout;
 
         var dcid: c.ngtcp2_cid = undefined;
         var scid: c.ngtcp2_cid = undefined;
-        dcid.datalen = 18;
+        dcid.datalen = @intCast(policy.destination_id_length);
         random(&dcid.data[0], dcid.datalen);
-        scid.datalen = 17;
+        scid.datalen = @intCast(policy.source_id_length);
         random(&scid.data[0], scid.datalen);
         self.path = .{
             .local = .{ .addr = @ptrCast(&self.local), .addrlen = self.local_len },
@@ -243,7 +244,7 @@ pub const Conn = struct {
         return 0;
     }
 
-    fn setupHttp3(self: *Conn) Error!void {
+    fn createHttp3(self: *Conn) bool {
         var cb = std.mem.zeroes(c.nghttp3_callbacks);
         cb.recv_header = onHeader;
         cb.recv_data = onData;
@@ -253,16 +254,7 @@ pub const Conn = struct {
         cb.acked_stream_data = onH3Acked;
         var settings: c.nghttp3_settings = undefined;
         c.nghttp3_settings_default_versioned(c.NGHTTP3_SETTINGS_VERSION, &settings);
-        if (c.nghttp3_conn_client_new_versioned(&self.h3, c.NGHTTP3_CALLBACKS_VERSION, &cb, c.NGHTTP3_SETTINGS_VERSION, &settings, c.nghttp3_mem_default(), self) != 0) return error.Http3;
-        var control: i64 = -1;
-        var enc: i64 = -1;
-        var dec: i64 = -1;
-        if (c.ngtcp2_conn_open_uni_stream(self.conn, &control, null) != 0) return error.Http3;
-        if (c.nghttp3_conn_bind_control_stream(self.h3, control) != 0) return error.Http3;
-        if (c.ngtcp2_conn_open_uni_stream(self.conn, &enc, null) != 0) return error.Http3;
-        if (c.ngtcp2_conn_open_uni_stream(self.conn, &dec, null) != 0) return error.Http3;
-        if (c.nghttp3_conn_bind_qpack_streams(self.h3, enc, dec) != 0) return error.Http3;
-        self.submitWaiting();
+        return c.nghttp3_conn_client_new_versioned(&self.h3, c.NGHTTP3_CALLBACKS_VERSION, &cb, c.NGHTTP3_SETTINGS_VERSION, &settings, c.nghttp3_mem_default(), self) == 0;
     }
 
     pub fn ready(self: *const Conn) bool {
@@ -781,6 +773,92 @@ fn releaseConnection(handle: usize) callconv(.c) void {
     const conn = connection(handle);
     conn.gpa.free(conn.host_z);
     conn.gpa.destroy(conn);
+}
+
+const TransportPolicy = extern struct {
+    unidirectional_streams: u64,
+    bidirectional_data: u64,
+    unidirectional_data: u64,
+    connection_data: u64,
+    idle_timeout: u64,
+    destination_id_length: u64,
+    source_id_length: u64,
+};
+
+extern fn fotone_foundation_h3_handshake(usize) bool;
+extern fn fotone_foundation_h3_stream_data(usize, i64, usize, usize, u32, u32) bool;
+extern fn fotone_foundation_h3_ack_stream(usize, i64, u64) bool;
+extern fn fotone_foundation_h3_close_stream(usize, i64, u64, u32, u32, u64, i32) bool;
+extern fn fotone_foundation_h3_shut_read(usize, i64) bool;
+extern fn fotone_foundation_h3_resume_stream(usize, i64) bool;
+extern fn fotone_foundation_h3_defaults(*TransportPolicy) void;
+
+comptime {
+    @export(&handshakeStart, .{ .name = "fotone_h3_handshake_start", .visibility = .hidden });
+    @export(&setHandshakeTime, .{ .name = "fotone_h3_set_handshake_time", .visibility = .hidden });
+    @export(&createHttp3, .{ .name = "fotone_stream_create_http3", .visibility = .hidden });
+    @export(&openControl, .{ .name = "fotone_stream_open_control", .visibility = .hidden });
+    @export(&bindControl, .{ .name = "fotone_stream_bind_control", .visibility = .hidden });
+    @export(&bindQpacks, .{ .name = "fotone_stream_bind_qpack", .visibility = .hidden });
+    @export(&readStream, .{ .name = "fotone_stream_read", .visibility = .hidden });
+    @export(&growCredit, .{ .name = "fotone_stream_grow_credit", .visibility = .hidden });
+    @export(&acknowledge, .{ .name = "fotone_stream_acknowledge", .visibility = .hidden });
+    @export(&closeStream, .{ .name = "fotone_stream_close", .visibility = .hidden });
+    @export(&shutRead, .{ .name = "fotone_stream_shut_read", .visibility = .hidden });
+    @export(&resumeStream, .{ .name = "fotone_stream_resume", .visibility = .hidden });
+}
+
+fn callbackResult(ok: bool) c_int {
+    return if (ok) 0 else c.NGTCP2_ERR_CALLBACK_FAILURE;
+}
+
+fn handshakeStart(handle: usize) callconv(.c) u64 {
+    return connection(handle).start;
+}
+
+fn setHandshakeTime(handle: usize, duration: u64) callconv(.c) void {
+    connection(handle).handshake_ns = duration;
+}
+
+fn createHttp3(handle: usize) callconv(.c) bool {
+    return connection(handle).createHttp3();
+}
+
+fn openControl(handle: usize, stream: *i64) callconv(.c) bool {
+    return c.ngtcp2_conn_open_uni_stream(connection(handle).conn, stream, null) == 0;
+}
+
+fn bindControl(handle: usize, stream: i64) callconv(.c) bool {
+    return c.nghttp3_conn_bind_control_stream(connection(handle).h3, stream) == 0;
+}
+
+fn bindQpacks(handle: usize, encoder: i64, decoder: i64) callconv(.c) bool {
+    return c.nghttp3_conn_bind_qpack_streams(connection(handle).h3, encoder, decoder) == 0;
+}
+
+fn readStream(handle: usize, stream: i64, pointer: usize, size: usize, fin: bool) callconv(.c) i64 {
+    const data: [*c]const u8 = @ptrFromInt(pointer);
+    return c.nghttp3_conn_read_stream(connection(handle).h3, stream, data, size, @intFromBool(fin));
+}
+
+fn growCredit(handle: usize, stream: i64, size: u64) callconv(.c) void {
+    connection(handle).consume(stream, @intCast(size));
+}
+
+fn acknowledge(handle: usize, stream: i64, size: u64) callconv(.c) bool {
+    return c.nghttp3_conn_add_ack_offset(connection(handle).h3, stream, size) == 0;
+}
+
+fn closeStream(handle: usize, stream: i64, code: u64) callconv(.c) i32 {
+    return c.nghttp3_conn_close_stream(connection(handle).h3, stream, code);
+}
+
+fn shutRead(handle: usize, stream: i64) callconv(.c) bool {
+    return c.nghttp3_conn_shutdown_stream_read(connection(handle).h3, stream) == 0;
+}
+
+fn resumeStream(handle: usize, stream: i64) callconv(.c) bool {
+    return c.nghttp3_conn_unblock_stream(connection(handle).h3, stream) == 0;
 }
 
 pub const Response = struct {
