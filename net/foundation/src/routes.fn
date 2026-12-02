@@ -172,3 +172,97 @@ extern c fn RouteAvailable(route Route, now u64) bool as fotone_net_route_availa
 extern c fn DeferRoute(&route Route, now u64) void as fotone_net_defer_route {
     route.BrokenUntil = now + 300000000000
 }
+
+struct UrlParts {
+    HostStart u64
+    HostEnd u64
+    PathStart u64
+    Port u16
+}
+
+fn authorityEnd(value String, start u64, end u64) u64 {
+    var i = end
+    while i > start {
+        i -= 1
+        if readByte(value, i) == 58 { return i }
+    }
+    end
+}
+
+extern c fn ParseUrl(value String, &url UrlParts) bool as fotone_net_parse_url {
+    if !text.StartsWith(value, "https://") { return false }
+    const start u64 = 8
+    const slash = delimiter(value, range(start, text.ByteLen(value)), 47)
+    if slash == start { return false }
+    const hostEnd = authorityEnd(value, start, slash)
+    var port u16 = 443
+    if hostEnd < slash {
+        match decimal(value, range(hostEnd + 1, slash), 65535) {
+            Some(number): {
+                const parsed = u16.From(number) else { return false }
+                port = parsed
+            }
+            None: { return false }
+        }
+    }
+    url.HostStart = start
+    url.HostEnd = hostEnd
+    url.PathStart = slash
+    url.Port = port
+    true
+}
+
+extern c fn HeaderSpans(value String, spans *u64, capacity u64) u64
+as fotone_net_header_spans {
+    const end = text.ByteLen(value)
+    var start u64 = 0
+    var count u64 = 0
+    while start < end && count < capacity {
+        const separator = delimiter(value, range(start, end), 0)
+        if separator == start || separator == end { break }
+        const data = separator + 1
+        const next = delimiter(value, range(data, end), 0)
+        // SAFETY: the caller provides four offsets per available header slot.
+        unsafe {
+            const slot = spans + usize.From(count * 4)
+            *slot = start
+            *(slot + 1) = separator
+            *(slot + 2) = data
+            *(slot + 3) = next
+        }
+        count += 1
+        start = next + 1
+    }
+    count
+}
+
+extern c fn PollTimeout(expiry u64, now u64, cap u64) u64 as fotone_net_poll_timeout {
+    if expiry <= now { return 0 }
+    const wait = (expiry - now) / 1000000 + 1
+    if wait < cap { return wait }
+    cap
+}
+
+extern c fn DeadlineReached(expiry u64, now u64) bool as fotone_net_deadline_reached {
+    expiry <= now
+}
+
+extern c fn WaitExceeded(start u64, now u64, limit u64) bool as fotone_net_wait_exceeded {
+    now - start > limit
+}
+
+extern c fn ResponseStatus(name String, value String, current u16) u16
+as fotone_net_response_status {
+    if !text.Equal(name, ":status") { return current }
+    match decimal(value, range(0, text.ByteLen(value)), 65535) {
+        Some(number): {
+            const status = u16.From(number) else { return 0 }
+            return status
+        }
+        None: 0
+    }
+}
+
+extern c fn ResponseSuccess(ok bool, status u16) bool as fotone_net_response_success {
+    ok && status >= 200 && status < 400
+}

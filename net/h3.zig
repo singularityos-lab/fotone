@@ -4,24 +4,10 @@ pub const c = @cImport({
     @cInclude("h3.h");
 });
 
-pub const Url = struct { host: []const u8, port: u16, path: []const u8 };
-
-pub fn parseUrl(url: []const u8) ?Url {
-    const scheme = "https://";
-    if (!std.mem.startsWith(u8, url, scheme)) return null;
-    const rest = url[scheme.len..];
-    const slash = std.mem.indexOfScalar(u8, rest, '/') orelse rest.len;
-    const authority = rest[0..slash];
-    const path = if (slash == rest.len) "/" else rest[slash..];
-    if (authority.len == 0) return null;
-    if (std.mem.lastIndexOfScalar(u8, authority, ':')) |colon| {
-        const port = std.fmt.parseInt(u16, authority[colon + 1 ..], 10) catch return null;
-        return .{ .host = authority[0..colon], .port = port, .path = path };
-    }
-    return .{ .host = authority, .port = 443, .path = path };
-}
-
 const routes = @import("routes.zig");
+
+pub const Url = routes.Url;
+pub const parseUrl = routes.parseUrl;
 pub const AltSvc = routes.Alternative;
 pub const parseAltSvc = routes.parse;
 
@@ -376,11 +362,10 @@ pub const Conn = struct {
             nva[n] = nv(h[0], h[1]);
             n += 1;
         }
-        var it = std.mem.splitScalar(u8, r.headers, 0);
-        while (n < nva.len) {
-            const name = it.next() orelse break;
-            const value = it.next() orelse break;
-            if (name.len == 0) break;
+        var spans: [nva.len - fixed.len]routes.HeaderSpan = undefined;
+        for (routes.headerSpans(r.headers, &spans)) |span| {
+            const name = r.headers[@intCast(span[0])..@intCast(span[1])];
+            const value = r.headers[@intCast(span[2])..@intCast(span[3])];
             nva[n] = nv(name, value);
             n += 1;
         }
@@ -466,13 +451,13 @@ pub const Conn = struct {
     pub fn timeoutMs(self: *Conn, cap: u64) c_int {
         const t = now();
         const expiry = c.ngtcp2_conn_get_expiry(self.conn);
-        return if (expiry <= t) 0 else @intCast(@min((expiry - t) / std.time.ns_per_ms + 1, cap));
+        return routes.pollTimeout(expiry, t, cap);
     }
 
     pub fn tick(self: *Conn, readable: bool) Error!void {
         if (readable) {
             try self.receive();
-        } else if (c.ngtcp2_conn_get_expiry(self.conn) <= now()) {
+        } else if (routes.deadlineReached(c.ngtcp2_conn_get_expiry(self.conn), now())) {
             if (c.ngtcp2_conn_handle_expiry(self.conn, now()) != 0) return error.Quic;
         }
         try self.flush();
@@ -500,7 +485,8 @@ pub const Response = struct {
     }
 
     fn header(ctx: ?*anyopaque, name: []const u8, value: []const u8) void {
-        if (std.mem.eql(u8, name, ":status")) of(ctx).status = std.fmt.parseInt(u16, value, 10) catch 0;
+        const self = of(ctx);
+        self.status = routes.responseStatus(name, value, self.status);
     }
 
     fn data(ctx: ?*anyopaque, bytes: []const u8) void {
@@ -523,7 +509,7 @@ pub fn fetch(conn: *Conn, requests: []Request, timeout_ns: u64) Error!void {
     try conn.flush();
     const start = now();
     while (conn.active > 0) {
-        if (now() - start > timeout_ns) return error.Timeout;
+        if (routes.waitExceeded(start, now(), timeout_ns)) return error.Timeout;
         var pfd = c.struct_pollfd{ .fd = conn.fd, .events = c.POLLIN, .revents = 0 };
         const ready = c.poll(&pfd, 1, conn.timeoutMs(200));
         try conn.tick(ready > 0);

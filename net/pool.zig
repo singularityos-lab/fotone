@@ -268,7 +268,7 @@ const Host = struct {
             };
             if (conn.active > 0) {
                 idle_since = h3.now();
-            } else if (h3.now() - idle_since > IDLE_NS) {
+            } else if (policy.waitExceeded(idle_since, h3.now(), IDLE_NS)) {
                 if (self.retire()) {
                     conn.close();
                     self.destroy();

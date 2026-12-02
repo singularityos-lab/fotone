@@ -1,5 +1,6 @@
 const std = @import("std");
 const h3 = @import("h3.zig");
+const routes = @import("routes.zig");
 const c = h3.c;
 
 pub fn main(init: std.process.Init) !u8 {
@@ -31,7 +32,7 @@ pub fn main(init: std.process.Init) !u8 {
     var ok: usize = 0;
     for (responses) |resp| {
         bytes += resp.body.items.len;
-        if (resp.ok and resp.status >= 200 and resp.status < 400) ok += 1;
+        if (routes.responseSuccess(resp.ok, resp.status)) ok += 1;
     }
     const total = h3.now() - start;
     _ = c.printf("status=%u ok=%zu/%zu bytes=%zu handshake_ms=%.1f total_ms=%.1f\n", @as(c_uint, responses[0].status), ok, count, bytes, @as(f64, @floatFromInt(conn.handshake_ns)) / 1e6, @as(f64, @floatFromInt(total)) / 1e6);
