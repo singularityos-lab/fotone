@@ -76,71 +76,16 @@ pub const Conn = struct {
         }, .port = port };
         self.start = now();
         errdefer self.close();
-        try self.resolve();
-        try self.setupTls();
-        try self.setupQuic();
-        try self.flush();
+        try fotone_foundation_conn_initialize(@intFromPtr(self)).check();
         return self;
     }
 
     pub fn close(self: *Conn) void {
-        for (self.waiting.items) |r| if (!r.finished) {
-            r.finished = true;
-            r.sink.done(r.sink.ctx, false);
-        };
-        self.waiting.deinit(self.gpa);
-        if (self.h3) |h| c.nghttp3_conn_del(h);
-        if (self.conn) |q| c.ngtcp2_conn_del(q);
-        if (self.session != null) c.gnutls_deinit(self.session);
-        if (self.cred != null) c.gnutls_certificate_free_credentials(self.cred);
-        if (self.fd >= 0) _ = c.close(self.fd);
-        self.gpa.free(self.host_z);
-        self.gpa.destroy(self);
-    }
-
-    fn resolve(self: *Conn) Error!void {
-        var hints = std.mem.zeroes(c.struct_addrinfo);
-        hints.ai_socktype = c.SOCK_DGRAM;
-        var port_buf: [8]u8 = undefined;
-        const port = std.fmt.bufPrintZ(&port_buf, "{d}", .{self.port}) catch return error.Resolve;
-        var res: ?*c.struct_addrinfo = null;
-        if (c.getaddrinfo(self.host_z.ptr, port.ptr, &hints, &res) != 0) return error.Resolve;
-        defer c.freeaddrinfo(res);
-        var it = res;
-        while (it) |ai| : (it = ai.ai_next) {
-            const fd = c.socket(ai.ai_family, ai.ai_socktype | c.SOCK_NONBLOCK | c.SOCK_CLOEXEC, ai.ai_protocol);
-            if (fd < 0) continue;
-            if (c.connect(fd, ai.ai_addr, ai.ai_addrlen) != 0) {
-                _ = c.close(fd);
-                continue;
-            }
-            self.fd = fd;
-            @memcpy(@as([*]u8, @ptrCast(&self.remote))[0..ai.ai_addrlen], @as([*]const u8, @ptrCast(ai.ai_addr))[0..ai.ai_addrlen]);
-            self.remote_len = ai.ai_addrlen;
-            if (c.getsockname(fd, @ptrCast(&self.local), &self.local_len) != 0) return error.Socket;
-            return;
-        }
-        return error.Socket;
+        fotone_foundation_conn_close(@intFromPtr(self));
     }
 
     fn getConn(ref: [*c]c.ngtcp2_crypto_conn_ref) callconv(.c) ?*c.ngtcp2_conn {
         return of(ref.*.user_data).conn;
-    }
-
-    fn setupTls(self: *Conn) Error!void {
-        if (c.gnutls_certificate_allocate_credentials(&self.cred) != 0) return error.Tls;
-        if (c.gnutls_certificate_set_x509_system_trust(self.cred) < 0) return error.Tls;
-        if (c.gnutls_init(&self.session, c.GNUTLS_CLIENT | c.GNUTLS_ENABLE_EARLY_DATA | c.GNUTLS_NO_END_OF_EARLY_DATA) != 0) return error.Tls;
-        if (c.ngtcp2_crypto_gnutls_configure_client_session(self.session) != 0) return error.Tls;
-        const priority = "NORMAL:-VERS-ALL:+VERS-TLS1.3:-CIPHER-ALL:+AES-128-GCM:+AES-256-GCM:+CHACHA20-POLY1305:-GROUP-ALL:+GROUP-X25519:+GROUP-SECP256R1:+GROUP-SECP384R1:%DISABLE_TLS13_COMPAT_MODE";
-        if (c.gnutls_priority_set_direct(self.session, priority, null) != 0) return error.Tls;
-        self.ref = .{ .get_conn = getConn, .user_data = self };
-        c.gnutls_session_set_ptr(self.session, &self.ref);
-        if (c.gnutls_credentials_set(self.session, c.GNUTLS_CRD_CERTIFICATE, self.cred) != 0) return error.Tls;
-        var alpn = c.gnutls_datum_t{ .data = @constCast("h3"), .size = 2 };
-        if (c.gnutls_alpn_set_protocols(self.session, &alpn, 1, c.GNUTLS_ALPN_MANDATORY) != 0) return error.Tls;
-        if (c.gnutls_server_name_set(self.session, c.GNUTLS_NAME_DNS, self.host_z.ptr, self.host_z.len) != 0) return error.Tls;
-        c.gnutls_session_set_verify_cert(self.session, self.host_z.ptr, 0);
     }
 
     fn onRand(dest: [*c]u8, len: usize, _: [*c]const c.ngtcp2_rand_ctx) callconv(.c) void {
@@ -520,38 +465,46 @@ const PacketReader = struct {
     buffer: [65536]u8 = undefined,
 };
 
-const PacketResult = enum(u32) {
+const ConnectionResult = enum(u32) {
     success,
     quic,
     http3,
     closed,
     timeout,
+    resolve,
+    socket,
+    tls,
 
-    fn check(self: PacketResult) Error!void {
+    fn check(self: ConnectionResult) Error!void {
         return switch (self) {
             .success => {},
             .quic => error.Quic,
             .http3 => error.Http3,
             .closed => error.Closed,
             .timeout => error.Timeout,
+            .resolve => error.Resolve,
+            .socket => error.Socket,
+            .tls => error.Tls,
         };
     }
 
-    fn from(err: Error) PacketResult {
+    fn from(err: Error) ConnectionResult {
         return switch (err) {
             error.Quic => .quic,
             error.Http3 => .http3,
             error.Closed => .closed,
             error.Timeout => .timeout,
-            else => unreachable,
+            error.Resolve => .resolve,
+            error.Socket => .socket,
+            error.Tls => .tls,
         };
     }
 };
 
-extern fn fotone_foundation_flush_packets(usize, i64, i64, i64) PacketResult;
-extern fn fotone_foundation_receive_packets(usize, i32, i32) PacketResult;
-extern fn fotone_foundation_tick_packets(usize, bool) PacketResult;
-extern fn fotone_foundation_fetch_packets(usize, u64) PacketResult;
+extern fn fotone_foundation_flush_packets(usize, i64, i64, i64) ConnectionResult;
+extern fn fotone_foundation_receive_packets(usize, i32, i32) ConnectionResult;
+extern fn fotone_foundation_tick_packets(usize, bool) ConnectionResult;
+extern fn fotone_foundation_fetch_packets(usize, u64) ConnectionResult;
 
 comptime {
     @export(&preparePacket, .{ .name = "fotone_packet_prepare", .visibility = .hidden });
@@ -638,12 +591,12 @@ fn ingestPacket(handle: usize, size: i64) callconv(.c) i32 {
     return c.ngtcp2_conn_read_pkt_versioned(conn.conn, &conn.path, c.NGTCP2_PKT_INFO_VERSION, &info, &reader.buffer, @intCast(size), now());
 }
 
-fn flushConnection(handle: usize) callconv(.c) PacketResult {
+fn flushConnection(handle: usize) callconv(.c) ConnectionResult {
     connection(handle).flush() catch |err| return .from(err);
     return .success;
 }
 
-fn receiveConnection(handle: usize) callconv(.c) PacketResult {
+fn receiveConnection(handle: usize) callconv(.c) ConnectionResult {
     connection(handle).receive() catch |err| return .from(err);
     return .success;
 }
@@ -668,6 +621,166 @@ fn pollConnection(handle: usize) callconv(.c) bool {
     const conn = connection(handle);
     var pfd = c.struct_pollfd{ .fd = conn.fd, .events = c.POLLIN, .revents = 0 };
     return c.poll(&pfd, 1, conn.timeoutMs(200)) > 0;
+}
+
+extern fn fotone_foundation_conn_initialize(usize) ConnectionResult;
+extern fn fotone_foundation_conn_close(usize) void;
+
+comptime {
+    @export(&lookupAddresses, .{ .name = "fotone_conn_lookup_addresses", .visibility = .hidden });
+    @export(&freeAddresses, .{ .name = "fotone_conn_free_addresses", .visibility = .hidden });
+    @export(&nextAddress, .{ .name = "fotone_conn_next_address", .visibility = .hidden });
+    @export(&openSocket, .{ .name = "fotone_conn_open_socket", .visibility = .hidden });
+    @export(&connectSocket, .{ .name = "fotone_conn_connect_socket", .visibility = .hidden });
+    @export(&adoptSocket, .{ .name = "fotone_conn_adopt_socket", .visibility = .hidden });
+    @export(&closeSocket, .{ .name = "fotone_conn_close_socket", .visibility = .hidden });
+    @export(&createCredentials, .{ .name = "fotone_conn_create_credentials", .visibility = .hidden });
+    @export(&loadSystemTrust, .{ .name = "fotone_conn_load_system_trust", .visibility = .hidden });
+    @export(&createSession, .{ .name = "fotone_conn_create_session", .visibility = .hidden });
+    @export(&configureSession, .{ .name = "fotone_conn_configure_session", .visibility = .hidden });
+    @export(&setPriority, .{ .name = "fotone_conn_set_priority", .visibility = .hidden });
+    @export(&attachCredentials, .{ .name = "fotone_conn_attach_credentials", .visibility = .hidden });
+    @export(&setProtocol, .{ .name = "fotone_conn_set_protocol", .visibility = .hidden });
+    @export(&setServerName, .{ .name = "fotone_conn_set_server_name", .visibility = .hidden });
+    @export(&verifyServer, .{ .name = "fotone_conn_verify_server", .visibility = .hidden });
+    @export(&createQuic, .{ .name = "fotone_conn_create_quic", .visibility = .hidden });
+    @export(&releaseWaiting, .{ .name = "fotone_conn_release_waiting", .visibility = .hidden });
+    @export(&releaseHttp3, .{ .name = "fotone_conn_release_http3", .visibility = .hidden });
+    @export(&releaseQuic, .{ .name = "fotone_conn_release_quic", .visibility = .hidden });
+    @export(&releaseSession, .{ .name = "fotone_conn_release_session", .visibility = .hidden });
+    @export(&releaseCredentials, .{ .name = "fotone_conn_release_credentials", .visibility = .hidden });
+    @export(&releaseSocket, .{ .name = "fotone_conn_release_socket", .visibility = .hidden });
+    @export(&releaseConnection, .{ .name = "fotone_conn_release_connection", .visibility = .hidden });
+}
+
+fn lookupAddresses(handle: usize, head: *usize) callconv(.c) bool {
+    const conn = connection(handle);
+    var hints = std.mem.zeroes(c.struct_addrinfo);
+    hints.ai_socktype = c.SOCK_DGRAM;
+    var port_buf: [8]u8 = undefined;
+    const port = std.fmt.bufPrintZ(&port_buf, "{d}", .{conn.port}) catch return false;
+    var res: ?*c.struct_addrinfo = null;
+    if (c.getaddrinfo(conn.host_z.ptr, port.ptr, &hints, &res) != 0) return false;
+    head.* = @intFromPtr(res);
+    return true;
+}
+
+fn freeAddresses(handle: usize) callconv(.c) void {
+    c.freeaddrinfo(@as([*c]c.struct_addrinfo, @ptrFromInt(handle)));
+}
+
+fn addressFrom(handle: usize) *const c.struct_addrinfo {
+    return @ptrFromInt(handle);
+}
+
+fn nextAddress(handle: usize) callconv(.c) usize {
+    return @intFromPtr(addressFrom(handle).ai_next);
+}
+
+fn openSocket(handle: usize) callconv(.c) c_int {
+    const address = addressFrom(handle);
+    return c.socket(address.ai_family, address.ai_socktype | c.SOCK_NONBLOCK | c.SOCK_CLOEXEC, address.ai_protocol);
+}
+
+fn connectSocket(fd: c_int, handle: usize) callconv(.c) bool {
+    const address = addressFrom(handle);
+    return c.connect(fd, address.ai_addr, address.ai_addrlen) == 0;
+}
+
+fn adoptSocket(handle: usize, fd: c_int, candidate: usize) callconv(.c) bool {
+    const conn = connection(handle);
+    const address = addressFrom(candidate);
+    conn.fd = fd;
+    @memcpy(@as([*]u8, @ptrCast(&conn.remote))[0..address.ai_addrlen], @as([*]const u8, @ptrCast(address.ai_addr))[0..address.ai_addrlen]);
+    conn.remote_len = address.ai_addrlen;
+    return c.getsockname(fd, @ptrCast(&conn.local), &conn.local_len) == 0;
+}
+
+fn closeSocket(fd: c_int) callconv(.c) void {
+    _ = c.close(fd);
+}
+
+fn createCredentials(handle: usize) callconv(.c) bool {
+    return c.gnutls_certificate_allocate_credentials(&connection(handle).cred) == 0;
+}
+
+fn loadSystemTrust(handle: usize) callconv(.c) bool {
+    return c.gnutls_certificate_set_x509_system_trust(connection(handle).cred) >= 0;
+}
+
+fn createSession(handle: usize) callconv(.c) bool {
+    return c.gnutls_init(&connection(handle).session, c.GNUTLS_CLIENT | c.GNUTLS_ENABLE_EARLY_DATA | c.GNUTLS_NO_END_OF_EARLY_DATA) == 0;
+}
+
+fn configureSession(handle: usize) callconv(.c) bool {
+    return c.ngtcp2_crypto_gnutls_configure_client_session(connection(handle).session) == 0;
+}
+
+fn setPriority(handle: usize, priority: *const routes.String) callconv(.c) bool {
+    var buffer: [256]u8 = undefined;
+    const value = std.fmt.bufPrintZ(&buffer, "{s}", .{priority.data[0..priority.length]}) catch return false;
+    return c.gnutls_priority_set_direct(connection(handle).session, value.ptr, null) == 0;
+}
+
+fn attachCredentials(handle: usize) callconv(.c) bool {
+    const conn = connection(handle);
+    conn.ref = .{ .get_conn = Conn.getConn, .user_data = conn };
+    c.gnutls_session_set_ptr(conn.session, &conn.ref);
+    return c.gnutls_credentials_set(conn.session, c.GNUTLS_CRD_CERTIFICATE, conn.cred) == 0;
+}
+
+fn setProtocol(handle: usize, protocol: *const routes.String) callconv(.c) bool {
+    var alpn = c.gnutls_datum_t{ .data = @constCast(protocol.data), .size = @intCast(protocol.length) };
+    return c.gnutls_alpn_set_protocols(connection(handle).session, &alpn, 1, c.GNUTLS_ALPN_MANDATORY) == 0;
+}
+
+fn setServerName(handle: usize) callconv(.c) bool {
+    const conn = connection(handle);
+    return c.gnutls_server_name_set(conn.session, c.GNUTLS_NAME_DNS, conn.host_z.ptr, conn.host_z.len) == 0;
+}
+
+fn verifyServer(handle: usize) callconv(.c) void {
+    const conn = connection(handle);
+    c.gnutls_session_set_verify_cert(conn.session, conn.host_z.ptr, 0);
+}
+
+fn createQuic(handle: usize) callconv(.c) bool {
+    connection(handle).setupQuic() catch return false;
+    return true;
+}
+
+fn releaseWaiting(handle: usize) callconv(.c) void {
+    const conn = connection(handle);
+    conn.waiting.deinit(conn.gpa);
+}
+
+fn releaseHttp3(handle: usize) callconv(.c) void {
+    if (connection(handle).h3) |http3| c.nghttp3_conn_del(http3);
+}
+
+fn releaseQuic(handle: usize) callconv(.c) void {
+    if (connection(handle).conn) |quic| c.ngtcp2_conn_del(quic);
+}
+
+fn releaseSession(handle: usize) callconv(.c) void {
+    const session = connection(handle).session;
+    if (session != null) c.gnutls_deinit(session);
+}
+
+fn releaseCredentials(handle: usize) callconv(.c) void {
+    const cred = connection(handle).cred;
+    if (cred != null) c.gnutls_certificate_free_credentials(cred);
+}
+
+fn releaseSocket(handle: usize) callconv(.c) void {
+    const fd = connection(handle).fd;
+    if (fd >= 0) closeSocket(fd);
+}
+
+fn releaseConnection(handle: usize) callconv(.c) void {
+    const conn = connection(handle);
+    conn.gpa.free(conn.host_z);
+    conn.gpa.destroy(conn);
 }
 
 pub const Response = struct {

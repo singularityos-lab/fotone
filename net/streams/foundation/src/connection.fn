@@ -1,0 +1,93 @@
+package fotone.streams
+
+extern c fn lookupAddresses(conn usize, &head usize) bool as fotone_conn_lookup_addresses
+extern c fn freeAddresses(head usize) void as fotone_conn_free_addresses
+extern c fn nextAddress(address usize) usize as fotone_conn_next_address
+extern c fn openSocket(address usize) i32 as fotone_conn_open_socket
+extern c fn connectSocket(fd i32, address usize) bool as fotone_conn_connect_socket
+extern c fn adoptSocket(conn usize, fd i32, address usize) bool as fotone_conn_adopt_socket
+extern c fn closeSocket(fd i32) void as fotone_conn_close_socket
+extern c fn createCredentials(conn usize) bool as fotone_conn_create_credentials
+extern c fn loadSystemTrust(conn usize) bool as fotone_conn_load_system_trust
+extern c fn createSession(conn usize) bool as fotone_conn_create_session
+extern c fn configureSession(conn usize) bool as fotone_conn_configure_session
+extern c fn setPriority(conn usize, policy String) bool as fotone_conn_set_priority
+extern c fn attachCredentials(conn usize) bool as fotone_conn_attach_credentials
+extern c fn setProtocol(conn usize, protocol String) bool as fotone_conn_set_protocol
+extern c fn setServerName(conn usize) bool as fotone_conn_set_server_name
+extern c fn verifyServer(conn usize) void as fotone_conn_verify_server
+extern c fn createQuic(conn usize) bool as fotone_conn_create_quic
+extern c fn releaseWaiting(conn usize) void as fotone_conn_release_waiting
+extern c fn releaseHttp3(conn usize) void as fotone_conn_release_http3
+extern c fn releaseQuic(conn usize) void as fotone_conn_release_quic
+extern c fn releaseSession(conn usize) void as fotone_conn_release_session
+extern c fn releaseCredentials(conn usize) void as fotone_conn_release_credentials
+extern c fn releaseSocket(conn usize) void as fotone_conn_release_socket
+extern c fn releaseConnection(conn usize) void as fotone_conn_release_connection
+
+fn connectAddresses(conn usize, head usize) bool {
+    var address = head
+    while address != 0 {
+        const fd = openSocket(address)
+        if fd >= 0 {
+            if connectSocket(fd, address) { return adoptSocket(conn, fd, address) }
+            closeSocket(fd)
+        }
+        address = nextAddress(address)
+    }
+    false
+}
+
+fn resolveConnection(conn usize) u32 {
+    var head usize = 0
+    if !lookupAddresses(conn, &head) { return 5 }
+    const connected = connectAddresses(conn, head)
+    freeAddresses(head)
+    if !connected { return 6 }
+    0
+}
+
+fn setTlsPolicy(conn usize) bool {
+    const policy = "NORMAL:-VERS-ALL:+VERS-TLS1.3:-CIPHER-ALL:+AES-128-GCM:+AES-256-GCM:" +
+        "+CHACHA20-POLY1305:-GROUP-ALL:+GROUP-X25519:+GROUP-SECP256R1:+GROUP-SECP384R1:" +
+        "%DISABLE_TLS13_COMPAT_MODE"
+    if !setPriority(conn, policy) { return false }
+    if !attachCredentials(conn) || !setProtocol(conn, "h3") { return false }
+    if !setServerName(conn) { return false }
+    verifyServer(conn)
+    true
+}
+
+fn setupTls(conn usize) bool {
+    if !createCredentials(conn) || !loadSystemTrust(conn) { return false }
+    if !createSession(conn) || !configureSession(conn) { return false }
+    setTlsPolicy(conn)
+}
+
+extern c fn InitializeConnection(conn usize) u32 as fotone_foundation_conn_initialize {
+    const resolved = resolveConnection(conn)
+    if resolved != 0 { return resolved }
+    if !setupTls(conn) { return 7 }
+    if !createQuic(conn) { return 1 }
+    flushConnection(conn)
+}
+
+extern c fn CloseConnection(conn usize) void as fotone_foundation_conn_close {
+    var index usize = 0
+    const count = waitingCount(conn)
+    while index < count {
+        const request = waitingRequest(conn, index)
+        if !finished(request) {
+            markFinished(request)
+            notifyDone(request, false)
+        }
+        index += 1
+    }
+    releaseWaiting(conn)
+    releaseHttp3(conn)
+    releaseQuic(conn)
+    releaseSession(conn)
+    releaseCredentials(conn)
+    releaseSocket(conn)
+    releaseConnection(conn)
+}

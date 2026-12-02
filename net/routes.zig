@@ -1,4 +1,4 @@
-const String = extern struct {
+pub const String = extern struct {
     data: [*]const u8,
     length: usize,
     owned: u8 = 0,
