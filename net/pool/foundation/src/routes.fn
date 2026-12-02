@@ -15,14 +15,12 @@ extern c fn parseAlternative(value String, &alternative Alternative) bool
     as fotone_net_parse_alternative
 extern c fn clearRoute(value String) bool as fotone_net_clear_route
 extern c fn routeEnabled(value String) bool as fotone_net_route_enabled
-extern c fn rememberRoute(route *Route, &alternative Alternative, now u64) void
+extern c fn rememberRoute(&route Route, &alternative Alternative, now u64) void
     as fotone_net_remember_route
-extern c fn routeAvailable(route *const Route, now u64) bool as fotone_net_route_available
-extern c fn deferRoute(route *Route, now u64) void as fotone_net_defer_route
+extern c fn routeAvailable(&route Route, now u64) bool as fotone_net_route_available
+extern c fn deferRoute(&route Route, now u64) void as fotone_net_defer_route
 extern c fn lockRegistry() void as fotone_pool_lock_registry
 extern c fn unlockRegistry() void as fotone_pool_unlock_registry
-extern c fn routeSlot(host String, port u16, create bool) *Route as fotone_pool_route_slot
-extern c fn removeRoute(host String, port u16) void as fotone_pool_remove_route
 
 fn rememberAlternative(host String, port u16, value String) void {
     var alternative = Alternative { Port = 0 MaxAge = 0 }
@@ -30,7 +28,7 @@ fn rememberAlternative(host String, port u16, value String) void {
     // SAFETY: the caller holds the registry lock across lookup and update.
     unsafe {
         const route = routeSlot(host, port, true)
-        if !isNull(route) { rememberRoute(route, &alternative, clock()) }
+        if !isNull(route) { rememberRoute(&(*route).Value, &alternative, clock()) }
     }
 }
 
@@ -62,8 +60,8 @@ extern c fn FindRoute(
     unsafe {
         lockRegistry()
         const route = routeSlot(host, port, false)
-        if !isNull(route) && routeAvailable(route, clock()) {
-            result.Port = (*route).Port
+        if !isNull(route) && routeAvailable(&(*route).Value, clock()) {
+            result.Port = (*route).Value.Port
             result.Found = true
         }
         unlockRegistry()
@@ -75,7 +73,7 @@ extern c fn BreakRoute(host String, port u16) void as fotone_foundation_pool_bre
     unsafe {
         lockRegistry()
         const route = routeSlot(host, port, false)
-        if !isNull(route) { deferRoute(route, clock()) }
+        if !isNull(route) { deferRoute(&(*route).Value, clock()) }
         unlockRegistry()
     }
 }

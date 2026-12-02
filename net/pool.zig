@@ -32,7 +32,23 @@ const Lock = struct {
 const Route = policy.Route;
 
 var lock: Lock = .{};
-var routes: std.StringHashMapUnmanaged(Route) = .empty;
+const RouteEntry = extern struct {
+    value: Route,
+    next: ?*RouteEntry,
+    hash: u64,
+    name: [*]u8,
+    length: usize,
+    port: u16,
+};
+const RouteTable = extern struct {
+    buckets: ?[*]?*RouteEntry = null,
+    count: usize = 0,
+    capacity: usize = 0,
+    entry_size: usize = @sizeOf(RouteEntry),
+    pointer_size: usize = @sizeOf(?*RouteEntry),
+};
+const RouteKey = extern struct { name: [*]const u8, length: usize, hash: u64, port: u16 };
+var routes: RouteTable = .{};
 var hosts: Slots = .{};
 
 const Slots = extern struct {
@@ -85,10 +101,6 @@ pub fn route(host: []const u8, port: u16) ?u16 {
     return if (alternative.found) alternative.port else null;
 }
 
-fn routeKey(buf: []u8, host: []const u8, port: u16) ?[]const u8 {
-    return std.fmt.bufPrint(buf, "{s}:{d}", .{ host, port }) catch null;
-}
-
 fn lockRegistry() callconv(.c) void {
     lock.lock();
 }
@@ -97,31 +109,25 @@ fn unlockRegistry() callconv(.c) void {
     lock.unlock();
 }
 
-fn routeSlot(host: *const String, port: u16, create: bool) callconv(.c) ?*Route {
-    var buf: [300]u8 = undefined;
-    const key = routeKey(&buf, slice(host), port) orelse return null;
-    if (routes.getPtr(key)) |slot| return slot;
-    if (!create) return null;
-    const owned = gpa.dupe(u8, key) catch return null;
-    const slot = routes.getOrPut(gpa, owned) catch {
-        gpa.free(owned);
-        return null;
-    };
-    slot.value_ptr.* = .{};
-    return slot.value_ptr;
+fn routeTable() callconv(.c) *RouteTable {
+    return &routes;
 }
 
-fn removeRoute(host: *const String, port: u16) callconv(.c) void {
-    var buf: [300]u8 = undefined;
-    const key = routeKey(&buf, slice(host), port) orelse return;
-    if (routes.fetchRemove(key)) |entry| gpa.free(entry.key);
+fn routeEntry(raw: ?*anyopaque) callconv(.c) ?*RouteEntry {
+    return @ptrCast(@alignCast(raw));
+}
+
+fn readRouteHost(host: *const String, key: *RouteKey) callconv(.c) void {
+    key.name = host.data;
+    key.length = host.length;
 }
 
 comptime {
     @export(&lockRegistry, .{ .name = "fotone_pool_lock_registry", .visibility = .hidden });
     @export(&unlockRegistry, .{ .name = "fotone_pool_unlock_registry", .visibility = .hidden });
-    @export(&routeSlot, .{ .name = "fotone_pool_route_slot", .visibility = .hidden });
-    @export(&removeRoute, .{ .name = "fotone_pool_remove_route", .visibility = .hidden });
+    @export(&routeTable, .{ .name = "fotone_pool_route_table", .visibility = .hidden });
+    @export(&routeEntry, .{ .name = "fotone_pool_route_entry", .visibility = .hidden });
+    @export(&readRouteHost, .{ .name = "fotone_pool_read_route_host", .visibility = .hidden });
 }
 
 const ByteBuffer = extern struct {
