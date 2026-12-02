@@ -7,7 +7,7 @@ struct Slots {
 }
 
 extern c fn tryReserve(items *usize, count usize, stride usize) *usize as g_try_realloc_n
-extern c fn freeItems(items *usize) void as g_free
+extern c fn freeItems(items *void) void as g_free
 extern c fn readAtomic(&value i32) i32 as g_atomic_int_get
 extern c fn addAtomic(&value i32) void as g_atomic_int_inc
 extern c fn dropAtomic(&value i32) i32 as g_atomic_int_dec_and_test
@@ -91,4 +91,59 @@ extern c fn IndexOf(&slots Slots, item usize) usize as fotone_pool_slots_find {
         i += 1
     }
     i
+}
+
+struct ByteBuffer {
+    Data *u8
+    Count usize
+    Capacity usize
+}
+
+extern c fn reserveBytes(data *u8, count usize) *u8 as g_try_realloc
+extern c fn copyBytes(target *void, source *const void, count usize) *void as memcpy
+extern c fn updateAtomic(&value i32, before i32, after i32) i32
+    as g_atomic_int_compare_and_exchange
+
+fn growBytes(&buffer ByteBuffer, needed usize) bool {
+    if needed <= buffer.Capacity { return true }
+    const maximum usize = 18446744073709551615
+    var capacity = needed
+    if buffer.Capacity <= maximum / 2 && buffer.Capacity * 2 > needed {
+        capacity = buffer.Capacity * 2
+    }
+    // SAFETY: the owner holds exclusive access to this GLib allocation.
+    unsafe {
+        const data = reserveBytes(buffer.Data, capacity)
+        if isNull(data) { return false }
+        buffer.Data = data
+    }
+    buffer.Capacity = capacity
+    true
+}
+
+extern c fn AppendBytes(&buffer ByteBuffer, source *const u8, count usize) bool
+as fotone_pool_append_bytes {
+    if count == 0 { return true }
+    const maximum usize = 18446744073709551615
+    if count > maximum - buffer.Count { return false }
+    const needed = buffer.Count + count
+    if !growBytes(&buffer, needed) { return false }
+    // SAFETY: there is space for the new bytes and the source is independent of the buffer.
+    unsafe { discard copyBytes(buffer.Data + buffer.Count, source, count) }
+    buffer.Count = needed
+    true
+}
+
+extern c fn DisposeBytes(&buffer ByteBuffer) void as fotone_pool_dispose_bytes {
+    // SAFETY: the owner holds the last reference to the GLib allocation.
+    unsafe {
+        freeItems(buffer.Data)
+        buffer.Data = null<*u8>()
+    }
+    buffer.Count = 0
+    buffer.Capacity = 0
+}
+
+extern c fn CancelFlag(&flag i32) bool as fotone_pool_cancel_flag {
+    updateAtomic(&flag, 0, 1) == 0
 }

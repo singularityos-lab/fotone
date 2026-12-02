@@ -124,21 +124,40 @@ comptime {
     @export(&removeRoute, .{ .name = "fotone_pool_remove_route", .visibility = .hidden });
 }
 
+const ByteBuffer = extern struct {
+    data: ?[*]u8 = null,
+    count: usize = 0,
+    capacity: usize = 0,
+
+    fn view(self: ByteBuffer) []const u8 {
+        const data = self.data orelse return &.{};
+        return data[0..self.count];
+    }
+
+    fn append(self: *ByteBuffer, bytes: []const u8) bool {
+        return fotone_pool_append_bytes(self, bytes.ptr, bytes.len);
+    }
+};
+
+extern fn fotone_pool_append_bytes(*ByteBuffer, [*]const u8, usize) bool;
+extern fn fotone_pool_dispose_bytes(*ByteBuffer) void;
+extern fn fotone_pool_cancel_flag(*i32) bool;
+
 const Event = struct {
     task: *Task,
     kind: enum { response, data, done },
-    bytes: []u8,
+    bytes: ByteBuffer = .{},
     ok: bool = false,
 };
 
 const Task = struct {
     refs: i32 = 2,
-    cancelled: std.atomic.Value(bool) = .init(false),
+    cancelled: i32 = 0,
     main: ?*c.GMainContext,
     sink: Sink,
     ctx: ?*anyopaque,
     request: usize,
-    headers: std.ArrayList(u8) = .empty,
+    headers: ByteBuffer = .{},
     responded: bool = false,
 
     fn unref(self: *Task) void {
@@ -146,14 +165,15 @@ const Task = struct {
     }
 
     fn destroy(self: *Task) void {
-        self.headers.deinit(gpa);
+        fotone_pool_dispose_bytes(&self.headers);
         fotone_transport_request_free(self.request);
         gpa.destroy(self);
     }
 
     fn post(self: *Task, kind: @TypeOf(@as(Event, undefined).kind), bytes: []const u8, ok: bool) void {
         const ev = gpa.create(Event) catch return;
-        ev.* = .{ .task = self, .kind = kind, .bytes = gpa.dupe(u8, bytes) catch &.{}, .ok = ok };
+        ev.* = .{ .task = self, .kind = kind, .ok = ok };
+        _ = ev.bytes.append(bytes);
         fotone_pool_ref_inc(&self.refs);
         c.g_main_context_invoke_full(self.main, c.G_PRIORITY_DEFAULT, deliver, ev, release);
     }
@@ -161,10 +181,11 @@ const Task = struct {
     fn deliver(data: ?*anyopaque) callconv(.c) c.gboolean {
         const ev: *Event = @ptrCast(@alignCast(data.?));
         const t = ev.task;
-        if (t.cancelled.load(.acquire)) return c.G_SOURCE_REMOVE;
+        if (fotone_pool_ref_read(&t.cancelled) != 0) return c.G_SOURCE_REMOVE;
+        const bytes = ev.bytes.view();
         switch (ev.kind) {
-            .response => t.sink.response(t.ctx, ev.bytes.ptr, ev.bytes.len),
-            .data => t.sink.data(t.ctx, ev.bytes.ptr, ev.bytes.len),
+            .response => t.sink.response(t.ctx, bytes.ptr, bytes.len),
+            .data => t.sink.data(t.ctx, bytes.ptr, bytes.len),
             .done => t.sink.done(t.ctx, @intFromBool(ev.ok)),
         }
         return c.G_SOURCE_REMOVE;
@@ -172,7 +193,7 @@ const Task = struct {
 
     fn release(data: ?*anyopaque) callconv(.c) void {
         const ev: *Event = @ptrCast(@alignCast(data.?));
-        if (ev.bytes.len > 0) gpa.free(ev.bytes);
+        fotone_pool_dispose_bytes(&ev.bytes);
         ev.task.unref();
         gpa.destroy(ev);
     }
@@ -211,13 +232,11 @@ extern fn fotone_transport_finished(usize) bool;
 extern fn fotone_transport_request_fail(usize) void;
 
 fn appendHeader(handle: usize, value: *const String) callconv(.c) bool {
-    taskFrom(handle).headers.appendSlice(gpa, slice(value)) catch return false;
-    return true;
+    return taskFrom(handle).headers.append(slice(value));
 }
 
 fn appendHeaderEnd(handle: usize) callconv(.c) bool {
-    taskFrom(handle).headers.append(gpa, 0) catch return false;
-    return true;
+    return taskFrom(handle).headers.append(&.{0});
 }
 
 fn taskResponded(handle: usize) callconv(.c) bool {
@@ -229,12 +248,12 @@ fn markTaskResponded(handle: usize) callconv(.c) void {
 }
 
 fn taskHeaderLength(handle: usize) callconv(.c) usize {
-    return taskFrom(handle).headers.items.len;
+    return taskFrom(handle).headers.count;
 }
 
 fn postTaskResponse(handle: usize) callconv(.c) void {
     const task = taskFrom(handle);
-    task.post(.response, task.headers.items, false);
+    task.post(.response, task.headers.view(), false);
 }
 
 fn postTaskData(handle: usize, value: *const String) callconv(.c) void {
@@ -549,7 +568,7 @@ fn enqueueCancel(host: usize, request: usize) callconv(.c) bool {
 }
 
 fn markCancelled(handle: usize) callconv(.c) bool {
-    return taskFrom(handle).cancelled.swap(true, .acq_rel);
+    return fotone_pool_cancel_flag(&taskFrom(handle).cancelled);
 }
 
 comptime {
