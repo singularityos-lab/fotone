@@ -372,6 +372,12 @@ pub fn build(b: *std.Build) void {
     const net_archive = net_output.path(b, "lib/libfotone_net.a");
     b.step("foundation-net", "build the Foundation HTTP/3 route policy").dependOn(&native_net.step);
 
+    const native_pool, const pool_output = foundationLibrary(b, foundation, target, cross, "net/pool", "foundation-pool", &.{
+        "src/worker.fn",
+    }, true);
+    const pool_archive = pool_output.path(b, "lib/libfotone_pool.a");
+    b.step("foundation-pool", "build the Foundation HTTP/3 worker").dependOn(&native_pool.step);
+
     const hooks = b.addLibrary(.{
         .name = "fotone-hooks",
         .linkage = .static,
@@ -383,6 +389,7 @@ pub fn build(b: *std.Build) void {
     const net_mod = netModule(b, target, quic, null);
     const net_test_mod = netModule(b, target, quic, quic_lib);
     net_test_mod.addObjectFile(net_archive);
+    net_test_mod.addObjectFile(pool_archive);
     hooks.root_module.addImport("net", net_mod);
     hooks.step.dependOn(&dawn_compile.step);
     hooks.step.dependOn(&quic_build.step);
@@ -415,7 +422,9 @@ pub fn build(b: *std.Build) void {
     const native_net_lib = b.pathJoin(&.{ out, "libfotone-net.a" });
     configure.step.dependOn(placeFile(b, net_archive, native_net_lib));
     configure.addArg(b.fmt("-DFOTONE_HOOKS={s};{s}", .{ hooks_lib, native_hooks_lib }));
-    configure.addArg(b.fmt("-DFOTONE_NET_LIBS={s};{s}", .{ native_net_lib, net_libs }));
+    const native_pool_lib = b.pathJoin(&.{ out, "libfotone-pool.a" });
+    configure.step.dependOn(placeFile(b, pool_archive, native_pool_lib));
+    configure.addArg(b.fmt("-DFOTONE_NET_LIBS={s};{s};{s}", .{ native_pool_lib, native_net_lib, net_libs }));
     configure.step.dependOn(&fetch.step);
     configure.addArgs(&.{
         b.fmt("-DLIBEVENT_INCLUDE_DIR={s}/include", .{rtc}),

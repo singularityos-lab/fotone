@@ -3,7 +3,6 @@ const h3 = @import("h3.zig");
 const c = h3.c;
 const policy = @import("routes.zig");
 
-const IDLE_NS = 30 * std.time.ns_per_s;
 const DISABLE_ENV = "FOTONE_HTTP3";
 
 pub const Sink = extern struct {
@@ -238,52 +237,7 @@ const Host = struct {
     }
 
     fn run(self: *Host) void {
-        const conn = h3.Conn.open(gpa, self.name, self.alt_port) catch {
-            markBroken(self.name, self.port);
-            self.take(null);
-            self.failLive();
-            while (!self.retire()) {
-                self.take(null);
-                self.failLive();
-            }
-            self.destroy();
-            return;
-        };
-        var idle_since = h3.now();
-        while (true) {
-            self.take(conn);
-            var fds = [2]c.struct_pollfd{
-                .{ .fd = conn.fd, .events = c.POLLIN, .revents = 0 },
-                .{ .fd = self.wake, .events = c.POLLIN, .revents = 0 },
-            };
-            const ready = c.poll(&fds, 2, conn.timeoutMs(1000));
-            if (ready > 0 and fds[1].revents != 0) {
-                var v: u64 = 0;
-                _ = c.read(self.wake, &v, 8);
-                self.take(conn);
-            }
-            conn.tick(ready > 0 and fds[0].revents != 0) catch {
-                if (!conn.ready()) markBroken(self.name, self.port);
-                break;
-            };
-            if (conn.active > 0) {
-                idle_since = h3.now();
-            } else if (policy.waitExceeded(idle_since, h3.now(), IDLE_NS)) {
-                if (self.retire()) {
-                    conn.close();
-                    self.destroy();
-                    return;
-                }
-            }
-        }
-        conn.failAll();
-        conn.close();
-        self.failLive();
-        while (!self.retire()) {
-            self.take(null);
-            self.failLive();
-        }
-        self.destroy();
+        fotone_foundation_pool_run_host(@intFromPtr(self));
     }
 
     fn destroy(self: *Host) void {
@@ -295,6 +249,100 @@ const Host = struct {
         gpa.destroy(self);
     }
 };
+
+extern fn fotone_foundation_pool_run_host(usize) void;
+
+comptime {
+    @export(&openHost, .{ .name = "fotone_pool_open_host", .visibility = .hidden });
+    @export(&markHostBroken, .{ .name = "fotone_pool_mark_host_broken", .visibility = .hidden });
+    @export(&takeHostTasks, .{ .name = "fotone_pool_take_host_tasks", .visibility = .hidden });
+    @export(&failHostTasks, .{ .name = "fotone_pool_fail_host_tasks", .visibility = .hidden });
+    @export(&retireHost, .{ .name = "fotone_pool_retire_host", .visibility = .hidden });
+    @export(&destroyHost, .{ .name = "fotone_pool_destroy_host", .visibility = .hidden });
+    @export(&readEvents, .{ .name = "fotone_pool_read_events", .visibility = .hidden });
+    @export(&tickConnection, .{ .name = "fotone_pool_tick", .visibility = .hidden });
+    @export(&readyConnection, .{ .name = "fotone_pool_ready", .visibility = .hidden });
+    @export(&activeConnection, .{ .name = "fotone_pool_active", .visibility = .hidden });
+    @export(&failConnection, .{ .name = "fotone_pool_fail_connection", .visibility = .hidden });
+    @export(&closeConnection, .{ .name = "fotone_pool_close_connection", .visibility = .hidden });
+    @export(&clock, .{ .name = "fotone_pool_clock", .visibility = .hidden });
+}
+
+fn hostFrom(handle: usize) *Host {
+    return @ptrFromInt(handle);
+}
+
+fn connectionFrom(handle: usize) *h3.Conn {
+    return @ptrFromInt(handle);
+}
+
+fn openHost(handle: usize) callconv(.c) usize {
+    const host = hostFrom(handle);
+    return @intFromPtr(h3.Conn.open(gpa, host.name, host.alt_port) catch return 0);
+}
+
+fn markHostBroken(handle: usize) callconv(.c) void {
+    const host = hostFrom(handle);
+    markBroken(host.name, host.port);
+}
+
+fn takeHostTasks(host: usize, conn: usize) callconv(.c) void {
+    hostFrom(host).take(if (conn == 0) null else connectionFrom(conn));
+}
+
+fn failHostTasks(handle: usize) callconv(.c) void {
+    hostFrom(handle).failLive();
+}
+
+fn retireHost(handle: usize) callconv(.c) bool {
+    return hostFrom(handle).retire();
+}
+
+fn destroyHost(handle: usize) callconv(.c) void {
+    hostFrom(handle).destroy();
+}
+
+fn readEvents(host: usize, connection: usize) callconv(.c) u32 {
+    const conn = connectionFrom(connection);
+    const wake = hostFrom(host).wake;
+    var fds = [2]c.struct_pollfd{
+        .{ .fd = conn.fd, .events = c.POLLIN, .revents = 0 },
+        .{ .fd = wake, .events = c.POLLIN, .revents = 0 },
+    };
+    if (c.poll(&fds, 2, conn.timeoutMs(1000)) <= 0) return 0;
+    var events: u32 = @intFromBool(fds[0].revents != 0);
+    if (fds[1].revents != 0) {
+        var value: u64 = 0;
+        _ = c.read(wake, &value, 8);
+        events |= 2;
+    }
+    return events;
+}
+
+fn tickConnection(handle: usize, readable: bool) callconv(.c) bool {
+    connectionFrom(handle).tick(readable) catch return false;
+    return true;
+}
+
+fn readyConnection(handle: usize) callconv(.c) bool {
+    return connectionFrom(handle).ready();
+}
+
+fn activeConnection(handle: usize) callconv(.c) bool {
+    return connectionFrom(handle).active > 0;
+}
+
+fn failConnection(handle: usize) callconv(.c) void {
+    connectionFrom(handle).failAll();
+}
+
+fn closeConnection(handle: usize) callconv(.c) void {
+    connectionFrom(handle).close();
+}
+
+fn clock() callconv(.c) u64 {
+    return h3.now();
+}
 
 fn hostFor(name: []const u8, port: u16, alt_port: u16) ?*Host {
     for (hosts.items) |h| if (h.port == port and std.mem.eql(u8, h.name, name) and !h.dead) return h;
