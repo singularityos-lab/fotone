@@ -1,0 +1,208 @@
+package fotone.webview
+
+import std.text as text
+
+struct ContactRange {
+    Start u16
+    Count u16
+}
+
+struct ContactCard {
+    At *u16
+    Buffer *u8
+    Used usize
+}
+
+struct VCardSpan {
+    Bytes *const u8
+    Count usize
+}
+
+fn cardByte(value VCardSpan, index usize) u8 {
+    // SAFETY: callers check the index against the span length.
+    unsafe { return *(value.Bytes + index) }
+}
+
+fn cardSpan(value VCardSpan, start usize, end usize) VCardSpan {
+    // SAFETY: start and end are ordered offsets within the span.
+    unsafe {
+        return VCardSpan { Bytes = value.Bytes + start Count = end - start }
+    }
+}
+
+fn contactRange(at *u16, field usize) ContactRange {
+    // SAFETY: each of the ten fields has two consecutive offsets.
+    unsafe {
+        return ContactRange { Start = *(at + field * 2) Count = *(at + field * 2 + 1) }
+    }
+}
+
+fn unescapeContact(byte u8) u8 {
+    if byte == 110 || byte == 78 { return 32 }
+    byte
+}
+
+fn writeContact(&card ContactCard, value VCardSpan) void {
+    var i usize = 0
+    // SAFETY: Buffer has 2048 bytes and the output range stays within it.
+    unsafe {
+        while i < value.Count && card.Used < 2048 {
+            var byte = cardByte(value, i)
+            if byte == 92 && i + 1 < value.Count {
+                i += 1
+                byte = unescapeContact(cardByte(value, i))
+            }
+            *(card.Buffer + card.Used) = byte
+            card.Used += 1
+            i += 1
+        }
+    }
+}
+
+fn putContact(&card ContactCard, field usize, value VCardSpan) void {
+    if contactRange(card.At, field).Count != 0 { return }
+    var start = card.Used
+    writeContact(&card, value)
+    var end = card.Used
+    // SAFETY: the initialized range is within Buffer and the field is one of ten offsets.
+    unsafe {
+        while start < end && *(card.Buffer + start) == 32 { start += 1 }
+        while end > start && *(card.Buffer + end - 1) == 32 { end -= 1 }
+        const offset = u16.From(start) else { return }
+        const count = u16.From(end - start) else { return }
+        *(card.At + field * 2) = offset
+        *(card.At + field * 2 + 1) = count
+    }
+}
+
+fn vcardComponent(value VCardSpan, field usize) VCardSpan {
+    var part usize = 0
+    var start usize = 0
+    var end usize = 0
+    while end <= value.Count {
+        if end < value.Count && cardByte(value, end) == 92 {
+            end += 2
+            continue
+        }
+        if end == value.Count || cardByte(value, end) == 59 {
+            if part == field { return cardSpan(value, start, end) }
+            part += 1
+            start = end + 1
+        }
+        end += 1
+    }
+    cardSpan(value, 0, 0)
+}
+
+fn vcardKey(key VCardSpan, lower String) bool {
+    if u64.From(key.Count) != text.ByteLen(lower) { return false }
+    var i usize = 0
+    while i < key.Count {
+        var byte = cardByte(key, i)
+        if byte >= 65 && byte <= 90 { byte += 32 }
+        const expected = text.ByteAt(lower, u64.From(i)) else { return false }
+        if u64.From(byte) != expected { return false }
+        i += 1
+    }
+    true
+}
+
+fn contactProperty(&card ContactCard, line VCardSpan) void {
+    var colon usize = 0
+    while colon < line.Count && cardByte(line, colon) != 58 { colon += 1 }
+    if colon == line.Count { return }
+    var end usize = 0
+    var start usize = 0
+    while end < colon && cardByte(line, end) != 59 {
+        if cardByte(line, end) == 46 { start = end + 1 }
+        end += 1
+    }
+    const key = cardSpan(line, start, end)
+    const value = cardSpan(line, colon + 1, line.Count)
+    if vcardKey(key, "fn") {
+        putContact(&card, 0, value)
+    }
+    if vcardKey(key, "email") {
+        putContact(&card, 3, value)
+    }
+    if vcardKey(key, "tel") {
+        putContact(&card, 4, value)
+    }
+    if vcardKey(key, "org") {
+        putContact(&card, 5, vcardComponent(value, 0))
+    }
+    if vcardKey(key, "n") {
+        putContact(&card, 2, vcardComponent(value, 0))
+        putContact(&card, 1, vcardComponent(value, 1))
+    }
+    if vcardKey(key, "adr") {
+        putContact(&card, 6, vcardComponent(value, 2))
+        putContact(&card, 7, vcardComponent(value, 3))
+        putContact(&card, 8, vcardComponent(value, 5))
+        putContact(&card, 9, vcardComponent(value, 6))
+    }
+}
+
+fn contactFullName(&card ContactCard, line *u8) void {
+    const given = contactRange(card.At, 1)
+    const family = contactRange(card.At, 2)
+    const first = usize.From(given.Count)
+    const last = usize.From(family.Count)
+    const total = first + last + 1
+    if contactRange(card.At, 0).Count != 0 || total < 2 || total > 256 { return }
+    // SAFETY: both ranges refer to the initialized card buffer and the name fits in scratch.
+    unsafe {
+        var i usize = 0
+        while i < first {
+            *(line + i) = *(card.Buffer + usize.From(given.Start) + i)
+            i += 1
+        }
+        *(line + first) = 32
+        i = 0
+        while i < last {
+            *(line + first + 1 + i) = *(card.Buffer + usize.From(family.Start) + i)
+            i += 1
+        }
+        putContact(&card, 0, VCardSpan { Bytes = line Count = total })
+    }
+}
+
+extern c fn ParseVCard(
+    at *u16,
+    buffer *u8,
+    used usize,
+    data *const u8,
+    size usize,
+    scratch *u8
+) usize as fotone_webview_parse_vcard {
+    var card = ContactCard { At = at Buffer = buffer Used = used }
+    const input = VCardSpan { Bytes = data Count = size }
+    var written usize = 0
+    var start usize = 0
+    while start < size {
+        var next = start
+        while next < size && cardByte(input, next) != 10 { next += 1 }
+        var end = next
+        while end > start && cardByte(input, end - 1) == 13 { end -= 1 }
+        var from = start
+        if start < end && (cardByte(input, start) == 32 || cardByte(input, start) == 9) {
+            from += 1
+        } else {
+            contactProperty(&card, VCardSpan { Bytes = scratch Count = written })
+            written = 0
+        }
+        // SAFETY: the incoming scratch buffer holds 1024 bytes.
+        unsafe {
+            while from < end && written < 1024 {
+                *(scratch + written) = cardByte(input, from)
+                written += 1
+                from += 1
+            }
+        }
+        if next == size { break }
+        start = next + 1
+    }
+    contactProperty(&card, VCardSpan { Bytes = scratch Count = written })
+    contactFullName(&card, scratch)
+    card.Used
+}

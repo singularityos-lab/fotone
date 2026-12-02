@@ -36,30 +36,12 @@ pub const Field = enum { name, given, family, email, tel, org, street, city, pos
 
 const KEYS = [_][*:0]const u8{ "name", "given-name", "family-name", "email", "tel", "organization", "street-address", "address-level2", "postal-code", "country-name" };
 
+extern fn fotone_webview_parse_vcard(*[KEYS.len][2]u16, *[2048]u8, usize, [*]const u8, usize, *[1024]u8) usize;
+
 pub const Card = struct {
     at: [KEYS.len][2]u16 = [_][2]u16{.{ 0, 0 }} ** KEYS.len,
     buf: [2048]u8 = undefined,
     used: usize = 0,
-
-    fn put(card: *Card, f: Field, raw: []const u8) void {
-        if (card.at[@intFromEnum(f)][1] > 0) return;
-        const start = card.used;
-        var i: usize = 0;
-        while (i < raw.len and card.used < card.buf.len) : (i += 1) {
-            var ch = raw[i];
-            if (ch == '\\' and i + 1 < raw.len) {
-                i += 1;
-                ch = if (raw[i] == 'n' or raw[i] == 'N') ' ' else raw[i];
-            }
-            card.buf[card.used] = ch;
-            card.used += 1;
-        }
-        var a = start;
-        var b = card.used;
-        while (a < b and card.buf[a] == ' ') a += 1;
-        while (b > a and card.buf[b - 1] == ' ') b -= 1;
-        card.at[@intFromEnum(f)] = .{ @intCast(a), @intCast(b - a) };
-    }
 
     pub fn get(card: *const Card, f: Field) []const u8 {
         const r = card.at[@intFromEnum(f)];
@@ -80,75 +62,9 @@ pub const Card = struct {
     }
 };
 
-fn component(value: []const u8, n: usize) []const u8 {
-    var i: usize = 0;
-    var start: usize = 0;
-    var k: usize = 0;
-    while (k <= value.len) : (k += 1) {
-        const end = k == value.len;
-        if (!end and value[k] == '\\') {
-            k += 1;
-            continue;
-        }
-        if (end or value[k] == ';') {
-            if (i == n) return value[start..k];
-            i += 1;
-            start = k + 1;
-        }
-    }
-    return "";
-}
-
-fn property(card: *Card, name: []const u8, value: []const u8) void {
-    if (std.ascii.eqlIgnoreCase(name, "FN")) card.put(.name, value);
-    if (std.ascii.eqlIgnoreCase(name, "EMAIL")) card.put(.email, value);
-    if (std.ascii.eqlIgnoreCase(name, "TEL")) card.put(.tel, value);
-    if (std.ascii.eqlIgnoreCase(name, "ORG")) card.put(.org, component(value, 0));
-    if (std.ascii.eqlIgnoreCase(name, "N")) {
-        card.put(.family, component(value, 0));
-        card.put(.given, component(value, 1));
-    }
-    if (std.ascii.eqlIgnoreCase(name, "ADR")) {
-        card.put(.street, component(value, 2));
-        card.put(.city, component(value, 3));
-        card.put(.postal, component(value, 5));
-        card.put(.country, component(value, 6));
-    }
-}
-
 pub fn parse(card: *Card, vcard: []const u8) void {
-    var line: [1024]u8 = undefined;
-    var len: usize = 0;
-    var it = std.mem.splitScalar(u8, vcard, '\n');
-    while (true) {
-        const next = it.next();
-        const raw = if (next) |r| std.mem.trimEnd(u8, r, "\r") else "";
-        if (next != null and raw.len > 0 and (raw[0] == ' ' or raw[0] == '\t')) {
-            const rest = raw[1..];
-            const n = @min(rest.len, line.len - len);
-            @memcpy(line[len..][0..n], rest[0..n]);
-            len += n;
-            continue;
-        }
-        if (len > 0) {
-            const l = line[0..len];
-            if (std.mem.indexOfScalar(u8, l, ':')) |colon| {
-                var key = l[0..colon];
-                if (std.mem.indexOfScalar(u8, key, ';')) |semi| key = key[0..semi];
-                if (std.mem.lastIndexOfScalar(u8, key, '.')) |dot| key = key[dot + 1 ..];
-                property(card, key, l[colon + 1 ..]);
-            }
-        }
-        if (next == null) break;
-        const n = @min(raw.len, line.len);
-        @memcpy(line[0..n], raw[0..n]);
-        len = n;
-    }
-    if (card.get(.name).len == 0 and (card.get(.given).len > 0 or card.get(.family).len > 0)) {
-        var tmp: [256]u8 = undefined;
-        const full = std.fmt.bufPrint(&tmp, "{s} {s}", .{ card.get(.given), card.get(.family) }) catch return;
-        card.put(.name, full);
-    }
+    var scratch: [1024]u8 = undefined;
+    card.used = fotone_webview_parse_vcard(&card.at, &card.buf, card.used, vcard.ptr, vcard.len, &scratch);
 }
 
 fn items(json: []const u8, out: []Card, n: *usize) void {

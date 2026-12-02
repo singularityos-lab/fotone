@@ -452,7 +452,8 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(platform);
 
     const native_webview, const webview_output = foundationLibrary(b, foundation, target, cross, "webview", "foundation-webview", &.{
-        "src/a11y.fn", "src/accent.fn", "src/desktop.fn", "src/memory.fn", "src/passwords.fn",
+        "src/a11y.fn", "src/accent.fn", "src/contacts.fn", "src/desktop.fn", "src/memory.fn",
+        "src/passwords.fn",
         "src/permissions.fn", "src/proc.fn",
         "src/services.fn", "src/settings.fn", "src/translate.fn",
     }, true);
