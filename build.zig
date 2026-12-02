@@ -156,6 +156,7 @@ const Cross = struct {
     triple: []const u8,
     sysroot: ?[]const u8,
     toolchain: ?[]const u8,
+    foundation_clang: []const u8,
 
     fn cmake(c: Cross, b: *std.Build, run: *std.Build.Step.Run) void {
         const root = c.sysroot orelse return;
@@ -177,11 +178,11 @@ const Cross = struct {
         c.pkgConfig(b, run);
     }
 
-    fn autotools(c: Cross, b: *std.Build, run: *std.Build.Step.Run) void {
+    fn autotools(c: Cross, b: *std.Build, run: *std.Build.Step.Run, clang: []const u8) void {
         const root = c.sysroot orelse return;
         const gcc = if (c.toolchain) |t| b.fmt(" --gcc-toolchain={s}", .{t}) else "";
         run.setEnvironmentVariable("HOST", c.triple);
-        run.setEnvironmentVariable("CC", b.fmt("clang --target={s} --sysroot={s}{s}", .{ c.triple, root, gcc }));
+        run.setEnvironmentVariable("CC", b.fmt("{s} --target={s} --sysroot={s}{s}", .{ clang, c.triple, root, gcc }));
         run.setEnvironmentVariable("CXX", b.fmt("clang++ --target={s} --sysroot={s}{s}", .{ c.triple, root, gcc }));
         c.pkgConfig(b, run);
     }
@@ -229,7 +230,7 @@ fn foundationLibrary(
     for (sources) |file|
         run.addFileInput(b.path(b.pathJoin(&.{ project, file })));
     if (cross.sysroot != null) {
-        cross.autotools(b, run);
+        cross.autotools(b, run, cross.foundation_clang);
     } else if (!target.query.isNative()) {
         const triple = target.query.zigTriple(b.allocator) catch @panic("out of memory");
         run.setEnvironmentVariable("CC", b.fmt("{s} cc -target {s}", .{ b.graph.zig_exe, triple }));
@@ -267,6 +268,7 @@ pub fn build(b: *std.Build) void {
         .triple = b.option([]const u8, "triple", "target triple of the cross engine build") orelse b.fmt("{s}-linux-gnu", .{arch}),
         .sysroot = b.option([]const u8, "sysroot", "target sysroot, turns the engine build into a cross build"),
         .toolchain = b.option([]const u8, "gcc-toolchain", "GCC toolchain prefix with the cross linker and runtime"),
+        .foundation_clang = b.option([]const u8, "foundation-clang", "Clang executable for cross-compiled Foundation archives") orelse "clang",
     };
 
     const dawn_fetch = b.addSystemCommand(&.{ "sh", "-ec",
@@ -305,7 +307,7 @@ pub fn build(b: *std.Build) void {
         \\build "$1" "nghttp3-$3" "$4" "$5"
         \\build "$1" "ngtcp2-$6" "$7" "$8" --with-gnutls --without-openssl --without-libnghttp3
     , "quic", quic, b.fmt("{d}", .{jobs}), comptime pinOf(nghttp3_pin, "version"), comptime pinOf(nghttp3_pin, "url"), comptime pinOf(nghttp3_pin, "sha256"), comptime pinOf(ngtcp2_pin, "version"), comptime pinOf(ngtcp2_pin, "url"), comptime pinOf(ngtcp2_pin, "sha256") });
-    cross.autotools(b, quic_build);
+    cross.autotools(b, quic_build, "clang");
     const quic_lib = b.pathJoin(&.{ quic, "lib" });
 
     const rtc = b.pathJoin(&.{ out, "rtc" });
@@ -326,7 +328,7 @@ pub fn build(b: *std.Build) void {
         \\build "$1" "libevent-$3" "$4" "$5" --disable-openssl --disable-samples --disable-libevent-regress
         \\build "$1" "opus-$6" "$7" "$8" --disable-doc --disable-extra-programs
     , "rtc", rtc, b.fmt("{d}", .{jobs}), comptime pinOf(libevent_pin, "version"), comptime pinOf(libevent_pin, "url"), comptime pinOf(libevent_pin, "sha256"), comptime pinOf(opus_pin, "version"), comptime pinOf(opus_pin, "url"), comptime pinOf(opus_pin, "sha256") });
-    cross.autotools(b, rtc_build);
+    cross.autotools(b, rtc_build, "clang");
     const net_libs = b.fmt("{s}/{s};{s}/{s};{s}/{s};-lgnutls", .{ quic_lib, net_archives[0], quic_lib, net_archives[1], quic_lib, net_archives[2] });
 
     const lower = b.addRunArtifact(b.addExecutable(.{
@@ -513,7 +515,7 @@ pub fn build(b: *std.Build) void {
 
     const perf, const perf_output = perfCommand(b, foundation, "fotone-perf", "build");
     if (cross.sysroot != null) {
-        cross.autotools(b, perf);
+        cross.autotools(b, perf, "clang");
     } else if (!target.query.isNative()) {
         const triple = target.query.zigTriple(b.allocator) catch @panic("out of memory");
         perf.setEnvironmentVariable("CC", b.fmt("{s} cc -target {s}", .{ b.graph.zig_exe, triple }));
