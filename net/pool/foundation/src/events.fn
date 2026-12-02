@@ -1,0 +1,34 @@
+package fotone.pool
+
+extern c fn appendTaskHeader(handle usize, value String) bool as fotone_pool_append_header
+extern c fn appendHeaderEnd(handle usize) bool as fotone_pool_append_header_end
+extern c fn taskResponded(handle usize) bool as fotone_pool_task_responded
+extern c fn markTaskResponded(handle usize) void as fotone_pool_task_mark_responded
+extern c fn taskHeaderLength(handle usize) usize as fotone_pool_task_header_length
+extern c fn postTaskResponse(handle usize) void as fotone_pool_task_post_response
+extern c fn postTaskData(handle usize, value String) void as fotone_pool_task_post_data
+extern c fn postTaskDone(handle usize, ok bool) void as fotone_pool_task_post_done
+
+extern c fn AppendHeader(handle usize, name String, value String) void
+as fotone_foundation_pool_header {
+    if !appendTaskHeader(handle, name) { return }
+    if !appendHeaderEnd(handle) { return }
+    if !appendTaskHeader(handle, value) { return }
+    discard appendHeaderEnd(handle)
+}
+
+fn respond(handle usize) void {
+    if taskResponded(handle) { return }
+    markTaskResponded(handle)
+    if taskHeaderLength(handle) > 0 { postTaskResponse(handle) }
+}
+
+extern c fn DeliverData(handle usize, value String) void as fotone_foundation_pool_data {
+    respond(handle)
+    postTaskData(handle, value)
+}
+
+extern c fn FinishDelivery(handle usize, ok bool) void as fotone_foundation_pool_done {
+    if ok { respond(handle) }
+    postTaskDone(handle, ok && taskResponded(handle))
+}

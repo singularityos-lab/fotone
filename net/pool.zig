@@ -31,54 +31,66 @@ var lock: Lock = .{};
 var routes: std.StringHashMapUnmanaged(Route) = .empty;
 var hosts: std.ArrayList(*Host) = .empty;
 
-fn disabled() bool {
-    const v = std.c.getenv(DISABLE_ENV) orelse return false;
-    return !policy.enabled(std.mem.span(v));
+const String = policy.String;
+
+fn slice(value: *const String) []const u8 {
+    return value.data[0..value.length];
 }
 
-fn routeKey(buf: []u8, host: []const u8, port: u16) []const u8 {
-    return std.fmt.bufPrint(buf, "{s}:{d}", .{ host, port }) catch "";
-}
+extern fn fotone_foundation_pool_learn_route(*const String, u16, *const String) void;
+const RouteChoice = extern struct { port: u16, found: bool };
+
+extern fn fotone_foundation_pool_find_route(*const String, u16, *const String, *RouteChoice) void;
+extern fn fotone_foundation_pool_break_route(*const String, u16) void;
 
 pub fn learn(host: []const u8, port: u16, value: []const u8) void {
-    var buf: [300]u8 = undefined;
-    const key = routeKey(&buf, host, port);
-    if (key.len == 0) return;
-    lock.lock();
-    defer lock.unlock();
-    if (policy.clears(value)) {
-        if (routes.fetchRemove(key)) |kv| gpa.free(kv.key);
-        return;
-    }
-    const alt = h3.parseAltSvc(value) orelse return;
-    const now = h3.now();
-    if (routes.getPtr(key)) |r| {
-        policy.remember(r, &alt, now);
-        return;
-    }
-    const owned = gpa.dupe(u8, key) catch return;
-    var learned: Route = .{};
-    policy.remember(&learned, &alt, now);
-    routes.put(gpa, owned, learned) catch gpa.free(owned);
+    fotone_foundation_pool_learn_route(&String.from(host), port, &String.from(value));
 }
 
 pub fn route(host: []const u8, port: u16) ?u16 {
-    if (disabled()) return null;
-    var buf: [300]u8 = undefined;
-    const key = routeKey(&buf, host, port);
-    lock.lock();
-    defer lock.unlock();
-    const r = routes.get(key) orelse return null;
-    if (!policy.available(&r, h3.now())) return null;
-    return r.port;
+    const setting = if (std.c.getenv(DISABLE_ENV)) |value| std.mem.span(value) else "";
+    var alternative: RouteChoice = undefined;
+    fotone_foundation_pool_find_route(&String.from(host), port, &String.from(setting), &alternative);
+    return if (alternative.found) alternative.port else null;
 }
 
-fn markBroken(host: []const u8, port: u16) void {
-    var buf: [300]u8 = undefined;
-    const key = routeKey(&buf, host, port);
+fn routeKey(buf: []u8, host: []const u8, port: u16) ?[]const u8 {
+    return std.fmt.bufPrint(buf, "{s}:{d}", .{ host, port }) catch null;
+}
+
+fn lockRoutes() callconv(.c) void {
     lock.lock();
-    defer lock.unlock();
-    if (routes.getPtr(key)) |r| policy.deferRetry(r, h3.now());
+}
+
+fn unlockRoutes() callconv(.c) void {
+    lock.unlock();
+}
+
+fn routeSlot(host: *const String, port: u16, create: bool) callconv(.c) ?*Route {
+    var buf: [300]u8 = undefined;
+    const key = routeKey(&buf, slice(host), port) orelse return null;
+    if (routes.getPtr(key)) |slot| return slot;
+    if (!create) return null;
+    const owned = gpa.dupe(u8, key) catch return null;
+    const slot = routes.getOrPut(gpa, owned) catch {
+        gpa.free(owned);
+        return null;
+    };
+    slot.value_ptr.* = .{};
+    return slot.value_ptr;
+}
+
+fn removeRoute(host: *const String, port: u16) callconv(.c) void {
+    var buf: [300]u8 = undefined;
+    const key = routeKey(&buf, slice(host), port) orelse return;
+    if (routes.fetchRemove(key)) |entry| gpa.free(entry.key);
+}
+
+comptime {
+    @export(&lockRoutes, .{ .name = "fotone_pool_lock_routes", .visibility = .hidden });
+    @export(&unlockRoutes, .{ .name = "fotone_pool_unlock_routes", .visibility = .hidden });
+    @export(&routeSlot, .{ .name = "fotone_pool_route_slot", .visibility = .hidden });
+    @export(&removeRoute, .{ .name = "fotone_pool_remove_route", .visibility = .hidden });
 }
 
 const Event = struct {
@@ -137,31 +149,67 @@ const Task = struct {
     }
 
     fn onHeader(ctx: ?*anyopaque, name: []const u8, value: []const u8) void {
-        const self = of(ctx);
-        self.headers.appendSlice(gpa, name) catch return;
-        self.headers.append(gpa, 0) catch return;
-        self.headers.appendSlice(gpa, value) catch return;
-        self.headers.append(gpa, 0) catch return;
-    }
-
-    fn respond(self: *Task) void {
-        if (self.responded) return;
-        self.responded = true;
-        if (self.headers.items.len > 0) self.post(.response, self.headers.items, false);
+        fotone_foundation_pool_header(@intFromPtr(of(ctx)), &String.from(name), &String.from(value));
     }
 
     fn onData(ctx: ?*anyopaque, bytes: []const u8) void {
-        const self = of(ctx);
-        self.respond();
-        self.post(.data, bytes, false);
+        fotone_foundation_pool_data(@intFromPtr(of(ctx)), &String.from(bytes));
     }
 
     fn onDone(ctx: ?*anyopaque, ok: bool) void {
-        const self = of(ctx);
-        if (ok) self.respond();
-        self.post(.done, &.{}, ok and self.responded);
+        fotone_foundation_pool_done(@intFromPtr(of(ctx)), ok);
     }
 };
+
+extern fn fotone_foundation_pool_header(usize, *const String, *const String) void;
+extern fn fotone_foundation_pool_data(usize, *const String) void;
+extern fn fotone_foundation_pool_done(usize, bool) void;
+
+fn appendHeader(handle: usize, value: *const String) callconv(.c) bool {
+    taskFrom(handle).headers.appendSlice(gpa, slice(value)) catch return false;
+    return true;
+}
+
+fn appendHeaderEnd(handle: usize) callconv(.c) bool {
+    taskFrom(handle).headers.append(gpa, 0) catch return false;
+    return true;
+}
+
+fn taskResponded(handle: usize) callconv(.c) bool {
+    return taskFrom(handle).responded;
+}
+
+fn markTaskResponded(handle: usize) callconv(.c) void {
+    taskFrom(handle).responded = true;
+}
+
+fn taskHeaderLength(handle: usize) callconv(.c) usize {
+    return taskFrom(handle).headers.items.len;
+}
+
+fn postTaskResponse(handle: usize) callconv(.c) void {
+    const task = taskFrom(handle);
+    task.post(.response, task.headers.items, false);
+}
+
+fn postTaskData(handle: usize, value: *const String) callconv(.c) void {
+    taskFrom(handle).post(.data, slice(value), false);
+}
+
+fn postTaskDone(handle: usize, ok: bool) callconv(.c) void {
+    taskFrom(handle).post(.done, &.{}, ok);
+}
+
+comptime {
+    @export(&appendHeader, .{ .name = "fotone_pool_append_header", .visibility = .hidden });
+    @export(&appendHeaderEnd, .{ .name = "fotone_pool_append_header_end", .visibility = .hidden });
+    @export(&taskResponded, .{ .name = "fotone_pool_task_responded", .visibility = .hidden });
+    @export(&markTaskResponded, .{ .name = "fotone_pool_task_mark_responded", .visibility = .hidden });
+    @export(&taskHeaderLength, .{ .name = "fotone_pool_task_header_length", .visibility = .hidden });
+    @export(&postTaskResponse, .{ .name = "fotone_pool_task_post_response", .visibility = .hidden });
+    @export(&postTaskData, .{ .name = "fotone_pool_task_post_data", .visibility = .hidden });
+    @export(&postTaskDone, .{ .name = "fotone_pool_task_post_done", .visibility = .hidden });
+}
 
 const Host = struct {
     name: [:0]u8,
@@ -245,7 +293,7 @@ fn openHost(handle: usize) callconv(.c) usize {
 
 fn markHostBroken(handle: usize) callconv(.c) void {
     const host = hostFrom(handle);
-    markBroken(host.name, host.port);
+    fotone_foundation_pool_break_route(&String.from(host.name), host.port);
 }
 
 fn retireHost(handle: usize) callconv(.c) bool {
