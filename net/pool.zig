@@ -3,6 +3,10 @@ const h3 = @import("h3.zig");
 const c = h3.c;
 const policy = @import("routes.zig");
 
+comptime {
+    _ = @import("transport.zig");
+}
+
 const DISABLE_ENV = "FOTONE_HTTP3";
 
 pub const Sink = extern struct {
@@ -110,8 +114,7 @@ const Task = struct {
     main: ?*c.GMainContext,
     sink: Sink,
     ctx: ?*anyopaque,
-    req: h3.Request,
-    owned: []u8,
+    request: usize,
     headers: std.ArrayList(u8) = .empty,
     responded: bool = false,
 
@@ -121,7 +124,7 @@ const Task = struct {
 
     fn destroy(self: *Task) void {
         self.headers.deinit(gpa);
-        gpa.free(self.owned);
+        fotone_transport_request_free(self.request);
         gpa.destroy(self);
     }
 
@@ -150,27 +153,39 @@ const Task = struct {
         ev.task.unref();
         gpa.destroy(ev);
     }
+};
 
-    fn of(ctx: ?*anyopaque) *Task {
-        return @ptrCast(@alignCast(ctx.?));
-    }
+const TransportSink = extern struct {
+    header: *const fn (usize, *const String, *const String) callconv(.c) void,
+    data: *const fn (usize, *const String) callconv(.c) void,
+    done: *const fn (usize, bool) callconv(.c) void,
+};
 
-    fn onHeader(ctx: ?*anyopaque, name: []const u8, value: []const u8) void {
-        fotone_foundation_pool_header(@intFromPtr(of(ctx)), &String.from(name), &String.from(value));
-    }
-
-    fn onData(ctx: ?*anyopaque, bytes: []const u8) void {
-        fotone_foundation_pool_data(@intFromPtr(of(ctx)), &String.from(bytes));
-    }
-
-    fn onDone(ctx: ?*anyopaque, ok: bool) void {
-        fotone_foundation_pool_done(@intFromPtr(of(ctx)), ok);
-    }
+const transport_sink: TransportSink = .{
+    .header = fotone_foundation_pool_header,
+    .data = fotone_foundation_pool_data,
+    .done = fotone_foundation_pool_done,
 };
 
 extern fn fotone_foundation_pool_header(usize, *const String, *const String) void;
 extern fn fotone_foundation_pool_data(usize, *const String) void;
 extern fn fotone_foundation_pool_done(usize, bool) void;
+
+extern fn fotone_transport_open(*const String, u16) usize;
+extern fn fotone_transport_fd(usize) c_int;
+extern fn fotone_transport_timeout(usize, u64) c_int;
+extern fn fotone_transport_ready(usize) bool;
+extern fn fotone_transport_active(usize) bool;
+extern fn fotone_transport_tick(usize, bool) bool;
+extern fn fotone_transport_fail(usize) void;
+extern fn fotone_transport_close(usize) void;
+extern fn fotone_transport_clock() u64;
+extern fn fotone_transport_request(*const String, *const String, *const String, usize, *const TransportSink) usize;
+extern fn fotone_transport_request_free(usize) void;
+extern fn fotone_transport_submit(usize, usize) void;
+extern fn fotone_transport_cancel(usize, usize) void;
+extern fn fotone_transport_finished(usize) bool;
+extern fn fotone_transport_request_fail(usize) void;
 
 fn appendHeader(handle: usize, value: *const String) callconv(.c) bool {
     taskFrom(handle).headers.appendSlice(gpa, slice(value)) catch return false;
@@ -233,8 +248,8 @@ const Host = struct {
         _ = c.write(self.wake, &one, 8);
     }
 
-    fn take(self: *Host, conn: ?*h3.Conn) void {
-        fotone_foundation_pool_take_tasks(@intFromPtr(self), @intFromPtr(conn));
+    fn take(self: *Host, conn: usize) void {
+        fotone_foundation_pool_take_tasks(@intFromPtr(self), conn);
     }
 
     fn failLive(self: *Host) void {
@@ -276,13 +291,9 @@ fn hostFrom(handle: usize) *Host {
     return @ptrFromInt(handle);
 }
 
-fn connectionFrom(handle: usize) *h3.Conn {
-    return @ptrFromInt(handle);
-}
-
 fn openHost(handle: usize) callconv(.c) usize {
     const host = hostFrom(handle);
-    return @intFromPtr(h3.Conn.open(gpa, host.name, host.alt_port) catch return 0);
+    return fotone_transport_open(&String.from(host.name), host.alt_port);
 }
 
 fn markHostBroken(handle: usize) callconv(.c) void {
@@ -295,13 +306,12 @@ fn destroyHost(handle: usize) callconv(.c) void {
 }
 
 fn readEvents(host: usize, connection: usize) callconv(.c) u32 {
-    const conn = connectionFrom(connection);
     const wake = hostFrom(host).wake;
     var fds = [2]c.struct_pollfd{
-        .{ .fd = conn.fd, .events = c.POLLIN, .revents = 0 },
+        .{ .fd = fotone_transport_fd(connection), .events = c.POLLIN, .revents = 0 },
         .{ .fd = wake, .events = c.POLLIN, .revents = 0 },
     };
-    if (c.poll(&fds, 2, conn.timeoutMs(1000)) <= 0) return 0;
+    if (c.poll(&fds, 2, fotone_transport_timeout(connection, 1000)) <= 0) return 0;
     var events: u32 = @intFromBool(fds[0].revents != 0);
     if (fds[1].revents != 0) {
         var value: u64 = 0;
@@ -312,28 +322,27 @@ fn readEvents(host: usize, connection: usize) callconv(.c) u32 {
 }
 
 fn tickConnection(handle: usize, readable: bool) callconv(.c) bool {
-    connectionFrom(handle).tick(readable) catch return false;
-    return true;
+    return fotone_transport_tick(handle, readable);
 }
 
 fn readyConnection(handle: usize) callconv(.c) bool {
-    return connectionFrom(handle).ready();
+    return fotone_transport_ready(handle);
 }
 
 fn activeConnection(handle: usize) callconv(.c) bool {
-    return connectionFrom(handle).active > 0;
+    return fotone_transport_active(handle);
 }
 
 fn failConnection(handle: usize) callconv(.c) void {
-    connectionFrom(handle).failAll();
+    fotone_transport_fail(handle);
 }
 
 fn closeConnection(handle: usize) callconv(.c) void {
-    connectionFrom(handle).close();
+    fotone_transport_close(handle);
 }
 
 fn clock() callconv(.c) u64 {
-    return h3.now();
+    return fotone_transport_clock();
 }
 
 comptime {
@@ -407,22 +416,19 @@ fn removeLiveAt(host: usize, index: usize) callconv(.c) void {
 }
 
 fn submitTask(conn: usize, task: usize) callconv(.c) void {
-    connectionFrom(conn).submit(&taskFrom(task).req);
+    fotone_transport_submit(conn, taskFrom(task).request);
 }
 
 fn cancelTask(conn: usize, task: usize) callconv(.c) void {
-    const request = &taskFrom(task).req;
-    if (conn != 0) connectionFrom(conn).cancel(request) else request.finished = true;
+    fotone_transport_cancel(conn, taskFrom(task).request);
 }
 
 fn taskFinished(task: usize) callconv(.c) bool {
-    return taskFrom(task).req.finished;
+    return fotone_transport_finished(taskFrom(task).request);
 }
 
 fn failTask(handle: usize) callconv(.c) void {
-    const task = taskFrom(handle);
-    task.req.finished = true;
-    Task.onDone(task, false);
+    fotone_transport_request_fail(taskFrom(handle).request);
 }
 
 fn dropTask(task: usize) callconv(.c) void {
@@ -493,29 +499,13 @@ const TaskTarget = struct { sink: *const Sink, ctx: ?*anyopaque, main: ?*c.GMain
 
 fn newRequest(method: *const String, path: *const String, headers: *const String, data: usize) callconv(.c) usize {
     const target: *const TaskTarget = @ptrFromInt(data);
-    const m = slice(method);
-    const p = slice(path);
-    const h = slice(headers);
-    const owned = gpa.alloc(u8, m.len + p.len + h.len) catch return 0;
-    const task = gpa.create(Task) catch {
-        gpa.free(owned);
+    const task = gpa.create(Task) catch return 0;
+    const request = fotone_transport_request(method, path, headers, @intFromPtr(task), &transport_sink);
+    if (request == 0) {
+        gpa.destroy(task);
         return 0;
-    };
-    @memcpy(owned[0..m.len], m);
-    @memcpy(owned[m.len .. m.len + p.len], p);
-    @memcpy(owned[m.len + p.len ..], h);
-    task.* = .{
-        .main = target.main,
-        .sink = target.sink.*,
-        .ctx = target.ctx,
-        .owned = owned,
-        .req = .{
-            .method = owned[0..m.len],
-            .path = owned[m.len .. m.len + p.len],
-            .headers = owned[m.len + p.len ..],
-            .sink = .{ .ctx = task, .header = Task.onHeader, .data = Task.onData, .done = Task.onDone },
-        },
-    };
+    }
+    task.* = .{ .main = target.main, .sink = target.sink.*, .ctx = target.ctx, .request = request };
     return @intFromPtr(task);
 }
 
@@ -621,18 +611,14 @@ test "a finished task stays owned by its host until the host lets it go" {
     const host = try gpa.create(Host);
     host.* = .{ .name = try gpa.dupeZ(u8, "example.com"), .port = 443, .alt_port = 443, .wake = c.eventfd(0, c.EFD_CLOEXEC | c.EFD_NONBLOCK) };
     defer host.destroy();
-    const task = try gpa.create(Task);
-    task.* = .{
-        .main = null,
-        .sink = .{ .response = Probe.response, .data = Probe.data, .done = Probe.finished },
-        .ctx = task,
-        .owned = try gpa.alloc(u8, 0),
-        .req = .{ .method = "GET", .path = "/", .headers = "", .sink = .{ .ctx = task, .header = Task.onHeader, .data = Task.onData, .done = Task.onDone } },
-    };
+    const target = TaskTarget{ .main = null, .sink = &.{ .response = Probe.response, .data = Probe.data, .done = Probe.finished }, .ctx = null };
+    const handle = newRequest(&String.from("GET"), &String.from("/"), &String.from(""), @intFromPtr(&target));
+    try std.testing.expect(handle != 0);
+    const task = taskFrom(handle);
+    task.ctx = task;
     try host.incoming.append(gpa, task);
-    host.take(null);
-    task.req.finished = true;
-    Task.onDone(task, false);
+    host.take(0);
+    failTask(handle);
     while (c.g_main_context_iteration(null, 0) != 0) {}
     try std.testing.expectEqual(@as(u32, 1), Probe.done);
     try std.testing.expectEqual(@as(u32, 1), task.refs.load(.acquire));
