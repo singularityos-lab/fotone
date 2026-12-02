@@ -3,9 +3,8 @@
 The web engine of Sinty OS. Fotone tracks WPE WebKit upstream at a pinned release and
 adds the Sinty platform: pages render into GPU buffers that `SitWebView` in SIT hands
 straight to GSK, with input, theme, keyring, media and sandboxing coming from the
-desktop instead of a toolkit port. WebKit itself stays C++; everything Fotone adds is
-written in Zig against the C APIs of WPEPlatform and WPE WebKit, and the few hooks the
-engine needs live as patches in `patches/`.
+desktop instead of a toolkit port. Fotone uses Zig and Foundation against the C APIs
+of WPEPlatform and WPE WebKit. Engine hooks live in `patches/`.
 
 ## Components
 
@@ -17,7 +16,7 @@ engine needs live as patches in `patches/`.
 - `platform/`: the Sinty WPEPlatform backend (`libfotone`, `fotone.h`).
 - `webview/`: `SitWebView`, the SIT widget that shows a page (`libsitwebview`, `sit/sitwebview.h`).
 - `viewer/`: `fotone-viewer`, a window with one `SitWebView`.
-- `sandbox/`: `fotone-sandbox`, which confines web processes with Landlock and seccomp before they start.
+- `fotone-sandbox/`: `fotone-sandbox`, which confines web processes with Landlock and seccomp before they start.
 - `hooks/`: engine-side code the patches call into, linked into WebKit as a static library.
 - `ocdm/`: `libocdm`, the OpenCDM interface the engine uses for Encrypted Media. It decrypts
   ClearKey itself and drives the Widevine module, which `SitWebView` downloads from Google
@@ -58,6 +57,8 @@ Zig 0.16, Foundation SDK 1.0.1, CMake, Ninja, NASM, the ALSA headers and the WPE
     zig build test
 
 Set `-Dfoundation=/path/to/foundationc-selfhost` if the Foundation compiler is outside `PATH`.
+The root `foundation.workspace` lists the Foundation packages. The Zig build sets up native
+dependencies and generates the assets for `fotone-perf`.
 
 ## License
 

@@ -195,16 +195,16 @@ const Cross = struct {
 };
 
 fn perfCommand(b: *std.Build, foundation: []const u8, output: []const u8, mode: []const u8) struct { *std.Build.Step.Run, std.Build.LazyPath } {
-    const run = b.addSystemCommand(&.{ b.pathFromRoot("perf/build.sh"), foundation });
-    run.addDirectoryArg(b.path("perf/foundation"));
+    const run = b.addSystemCommand(&.{ b.pathFromRoot("fotone-perf/build.sh"), foundation });
+    run.addDirectoryArg(b.path("fotone-perf"));
     for ([_][]const u8{
         "build.sh", "js.html", "scroll.html", "dom.html",
-        "foundation/foundation.package", "foundation/foundation.lock",
-        "foundation/native/glib.c",
-        "foundation/src/baseline.fn", "foundation/src/bundle.fn",
-        "foundation/src/decimal.fn", "foundation/src/io.fn",
-        "foundation/src/main.fn", "foundation/src/measure.fn", "foundation/src/metrics.fn",
-    }) |path| run.addFileInput(b.path(b.pathJoin(&.{ "perf", path })));
+        "foundation.package", "foundation.lock",
+        "native/glib.c",
+        "src/baseline.fn", "src/bundle.fn",
+        "src/decimal.fn", "src/io.fn",
+        "src/main.fn", "src/measure.fn", "src/metrics.fn",
+    }) |path| run.addFileInput(b.path(b.pathJoin(&.{ "fotone-perf", path })));
     const binary = run.addOutputFileArg(output);
     run.addArg(mode);
     return .{ run, binary };
@@ -215,7 +215,7 @@ fn foundationLibrary(
     compiler: []const u8,
     target: std.Build.ResolvedTarget,
     cross: Cross,
-    path: []const u8,
+    project: []const u8,
     name: []const u8,
     sources: []const []const u8,
     hidden: bool,
@@ -223,7 +223,6 @@ fn foundationLibrary(
     const script = "tools/foundation-library.sh";
     const run = b.addSystemCommand(&.{ b.pathFromRoot(script), compiler });
     run.addFileInput(b.path(script));
-    const project = b.pathJoin(&.{ path, "foundation" });
     run.addDirectoryArg(b.path(project));
     for ([_][]const u8{ "foundation.package", "foundation.lock" }) |file|
         run.addFileInput(b.path(b.pathJoin(&.{ project, file })));
@@ -374,13 +373,13 @@ pub fn build(b: *std.Build) void {
     const net_archive = net_output.path(b, "lib/libfotone_net.a");
     b.step("foundation-net", "build the Foundation HTTP/3 route policy").dependOn(&native_net.step);
 
-    const native_pool, const pool_output = foundationLibrary(b, foundation, target, cross, "net/pool", "foundation-pool", &.{
+    const native_pool, const pool_output = foundationLibrary(b, foundation, target, cross, "net-pool", "foundation-pool", &.{
         "src/events.fn", "src/registry.fn", "src/route-table.fn", "src/routes.fn", "src/storage.fn", "src/tasks.fn", "src/worker.fn",
     }, true);
     const pool_archive = pool_output.path(b, "lib/libfotone_pool.a");
     b.step("foundation-pool", "build the Foundation HTTP/3 worker").dependOn(&native_pool.step);
 
-    const native_streams, const streams_output = foundationLibrary(b, foundation, target, cross, "net/streams", "foundation-streams", &.{
+    const native_streams, const streams_output = foundationLibrary(b, foundation, target, cross, "net-streams", "foundation-streams", &.{
         "src/connection.fn", "src/http3.fn", "src/lifecycle.fn", "src/packets.fn",
     }, true);
     const streams_archive = streams_output.path(b, "lib/libfotone_streams.a");
@@ -524,7 +523,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_perf.step);
     b.step("perf", "install the performance benchmark").dependOn(&install_perf.step);
 
-    const native_cli, const cli_output = foundationLibrary(b, foundation, target, cross, "net/cli", "foundation-h3cli", &.{
+    const native_cli, const cli_output = foundationLibrary(b, foundation, target, cross, "h3cli", "foundation-h3cli", &.{
         "src/main.fn",
     }, true);
     const cli_archive = cli_output.path(b, "lib/libfotone_h3cli.a");
@@ -539,7 +538,7 @@ pub fn build(b: *std.Build) void {
     h3_mod.addObjectFile(net_archive);
     h3_mod.addObjectFile(streams_archive);
     h3_mod.addObjectFile(cli_archive);
-    h3_mod.addCSourceFile(.{ .file = b.path("net/cli/main.c"), .flags = &.{} });
+    h3_mod.addCSourceFile(.{ .file = b.path("h3cli/native/main.c"), .flags = &.{} });
     const h3 = b.addExecutable(.{ .name = "fotone-h3", .root_module = h3_mod });
     h3.step.dependOn(&quic_build.step);
     const install_h3 = b.addInstallArtifact(h3, .{});
@@ -615,10 +614,10 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(b.addExecutable(.{ .name = v.name, .root_module = compat_mod, .use_llvm = true }));
     }
 
-    const sandbox_script = b.path("sandbox/build.sh");
-    const sandbox = b.addSystemCommand(&.{ b.pathFromRoot("sandbox/build.sh"), foundation });
+    const sandbox_script = b.path("fotone-sandbox/build.sh");
+    const sandbox = b.addSystemCommand(&.{ b.pathFromRoot("fotone-sandbox/build.sh"), foundation });
     sandbox.addFileInput(sandbox_script);
-    sandbox.addDirectoryArg(b.path("sandbox/foundation"));
+    sandbox.addDirectoryArg(b.path("fotone-sandbox"));
     for ([_][]const u8{
         "foundation.package",
         "foundation.lock",
@@ -627,7 +626,7 @@ pub fn build(b: *std.Build) void {
         "src/landlock.fn",
         "src/main.fn",
         "src/paths.fn",
-    }) |path| sandbox.addFileInput(b.path(b.pathJoin(&.{ "sandbox/foundation", path })));
+    }) |path| sandbox.addFileInput(b.path(b.pathJoin(&.{ "fotone-sandbox", path })));
     const sandbox_target = b.fmt("{s}-linux-musl", .{arch});
     sandbox.setEnvironmentVariable("CC", b.fmt("{s} cc -target {s}", .{ b.graph.zig_exe, sandbox_target }));
     const sandbox_exe = sandbox.addOutputFileArg("fotone-sandbox");
@@ -659,27 +658,27 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(t).step);
     test_step.dependOn(&b.addRunArtifact(wt).step);
     const webview_test = b.addSystemCommand(&.{ foundation, "test" });
-    webview_test.addDirectoryArg(b.path("webview/foundation"));
+    webview_test.addDirectoryArg(b.path("webview"));
     webview_test.addArgs(&.{ "--backend", "c", "--native" });
-    webview_test.addFileArg(b.path("webview/foundation/tests/desktop.c"));
+    webview_test.addFileArg(b.path("webview/tests/desktop.c"));
     webview_test.addArg("--native");
-    webview_test.addFileArg(b.path("webview/foundation/tests/permissions.c"));
+    webview_test.addFileArg(b.path("webview/tests/permissions.c"));
     webview_test.addArg("--native");
-    webview_test.addFileArg(b.path("webview/foundation/tests/accent.c"));
+    webview_test.addFileArg(b.path("webview/tests/accent.c"));
     webview_test.addArg("--native");
-    webview_test.addFileArg(b.path("webview/foundation/tests/settings.c"));
+    webview_test.addFileArg(b.path("webview/tests/settings.c"));
     webview_test.addArg("--native");
-    webview_test.addFileArg(b.path("webview/foundation/tests/services.c"));
+    webview_test.addFileArg(b.path("webview/tests/services.c"));
     webview_test.addArg("--native");
-    webview_test.addFileArg(b.path("webview/foundation/tests/translate.c"));
+    webview_test.addFileArg(b.path("webview/tests/translate.c"));
     webview_test.addArg("--native");
-    webview_test.addFileArg(b.path("webview/foundation/tests/passwords.c"));
+    webview_test.addFileArg(b.path("webview/tests/passwords.c"));
     test_step.dependOn(&webview_test.step);
     b.step("test-foundation-webview", "run the Foundation webview tests").dependOn(&webview_test.step);
     const sandbox_test = b.addSystemCommand(&.{ foundation, "test" });
-    sandbox_test.addDirectoryArg(b.path("sandbox/foundation"));
+    sandbox_test.addDirectoryArg(b.path("fotone-sandbox"));
     sandbox_test.addArgs(&.{ "--backend", "c", "--native" });
-    sandbox_test.addFileArg(b.path("sandbox/foundation/tests/memory.c"));
+    sandbox_test.addFileArg(b.path("fotone-sandbox/tests/memory.c"));
     test_step.dependOn(&sandbox_test.step);
     b.step("test-sandbox", "run the Linux sandbox tests").dependOn(&sandbox_test.step);
     const hooks_test_mod = b.createModule(.{ .root_source_file = b.path("hooks/hooks.zig"), .target = target, .optimize = .ReleaseFast, .pic = true, .link_libc = true });
@@ -689,9 +688,9 @@ pub fn build(b: *std.Build) void {
     hooks_test.step.dependOn(&quic_build.step);
     test_step.dependOn(&b.addRunArtifact(hooks_test).step);
     const memory_test = b.addSystemCommand(&.{ foundation, "test" });
-    memory_test.addDirectoryArg(b.path("hooks/foundation"));
+    memory_test.addDirectoryArg(b.path("hooks"));
     memory_test.addArgs(&.{ "--backend", "c", "--native" });
-    memory_test.addFileArg(b.path("hooks/foundation/tests/dns.c"));
+    memory_test.addFileArg(b.path("hooks/tests/dns.c"));
     test_step.dependOn(&memory_test.step);
     b.step("test-foundation-hooks", "run the Foundation WebKit hook tests").dependOn(&memory_test.step);
     const dns_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
@@ -708,7 +707,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ocdm_mod, .use_llvm = true })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = bump_mod, .use_llvm = true })).step);
     const perf_test, _ = perfCommand(b, foundation, "fotone-perf-tests", "test");
-    perf_test.addFileInput(b.path("perf/foundation/tests/perf.fn"));
+    perf_test.addFileInput(b.path("fotone-perf/tests/perf.fn"));
     test_step.dependOn(&perf_test.step);
     b.step("test-perf", "run the performance benchmark tests").dependOn(&perf_test.step);
     const net_test = b.step("test-net", "run the HTTP/3 tests");

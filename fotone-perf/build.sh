@@ -23,7 +23,7 @@ trap 'rm -- "$header"; rmdir -- "$FOTONE_PERF_INC"' EXIT
 {
     for name in js scroll dom; do
         printf 'static const char %s_html[] = {\n' "$name"
-        od -An -v -t u1 "$project/../$name.html" | awk '{for (i=1; i<=NF; i++) printf "%s,", $i; print ""}'
+        od -An -v -t u1 "$project/$name.html" | awk '{for (i=1; i<=NF; i++) printf "%s,", $i; print ""}'
         printf '};\n'
     done
     printf '%s\n' 'static const struct { const char *data; size_t length; } pages[] = {'
