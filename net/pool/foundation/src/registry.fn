@@ -1,0 +1,120 @@
+package fotone.pool
+
+extern c fn hostAt(index usize) usize as fotone_pool_host_at
+extern c fn hostMatches(host usize, name String, port u16) bool as fotone_pool_host_matches
+extern c fn newHost(name String, port u16, alternative u16) usize as fotone_pool_new_host
+extern c fn rememberHost(host usize) bool as fotone_pool_remember_host
+extern c fn forgetHost(host usize) void as fotone_pool_forget_host
+extern c fn launchHost(host usize) bool as fotone_pool_launch_host
+extern c fn wakeHost(host usize) void as fotone_pool_wake_host
+extern c fn newRequest(method String, path String, headers String, target usize) usize
+    as fotone_pool_new_request
+extern c fn destroyRequest(request usize) void as fotone_pool_destroy_request
+extern c fn enqueueRequest(host usize, request usize) bool as fotone_pool_enqueue_request
+extern c fn ownsRequest(host usize, request usize) bool as fotone_pool_owns_request
+extern c fn retainRequest(request usize) void as fotone_pool_retain_request
+extern c fn enqueueCancel(host usize, request usize) bool as fotone_pool_enqueue_cancel
+extern c fn markCancelled(request usize) bool as fotone_pool_mark_cancelled
+
+fn registerHost(name String, port u16, alternative u16) usize {
+    const host = newHost(name, port, alternative)
+    if host == 0 { return 0 }
+    if !rememberHost(host) {
+        destroyHost(host)
+        return 0
+    }
+    if !launchHost(host) {
+        forgetHost(host)
+        destroyHost(host)
+        return 0
+    }
+    host
+}
+
+fn hostFor(name String, port u16, alternative u16) usize {
+    var i usize = 0
+    var host = hostAt(i)
+    while host != 0 {
+        if hostMatches(host, name, port) { return host }
+        i += 1
+        host = hostAt(i)
+    }
+    registerHost(name, port, alternative)
+}
+
+fn queueRequest(name String, port u16, alternative u16, request usize) bool {
+    lockRegistry()
+    const host = hostFor(name, port, alternative)
+    if host == 0 {
+        unlockRegistry()
+        return false
+    }
+    lockTasks(host)
+    const enqueued = enqueueRequest(host, request)
+    unlockTasks(host)
+    if enqueued { wakeHost(host) }
+    unlockRegistry()
+    enqueued
+}
+
+extern c fn StartRequest(
+    name String,
+    port u16,
+    setting String,
+    method String,
+    path String,
+    headers String,
+    target usize
+) usize as fotone_foundation_pool_start_request {
+    var route = RouteChoice { Port = 0 Found = false }
+    FindRoute(name, port, setting, &route)
+    if !route.Found { return 0 }
+    const request = newRequest(method, path, headers, target)
+    if request == 0 { return 0 }
+    if !queueRequest(name, port, route.Port, request) {
+        destroyRequest(request)
+        return 0
+    }
+    request
+}
+
+fn cancelOnHost(host usize, request usize) bool {
+    lockTasks(host)
+    const owns = ownsRequest(host, request)
+    if owns {
+        retainRequest(request)
+        if !enqueueCancel(host, request) { dropTask(request) }
+    }
+    unlockTasks(host)
+    if owns { wakeHost(host) }
+    owns
+}
+
+extern c fn CancelRequest(request usize) void as fotone_foundation_pool_cancel_request {
+    if request == 0 || markCancelled(request) { return }
+    lockRegistry()
+    var i usize = 0
+    var host = hostAt(i)
+    while host != 0 {
+        if cancelOnHost(host, request) { break }
+        i += 1
+        host = hostAt(i)
+    }
+    unlockRegistry()
+}
+
+extern c fn ReleaseRequest(request usize) void as fotone_foundation_pool_release_request {
+    if request == 0 { return }
+    discard markCancelled(request)
+    dropTask(request)
+}
+
+extern c fn RetireHost(host usize) bool as fotone_foundation_pool_retire_host {
+    lockRegistry()
+    lockTasks(host)
+    const drained = taskAt(host, 0, 0) == 0
+    if drained { forgetHost(host) }
+    unlockTasks(host)
+    unlockRegistry()
+    drained
+}

@@ -47,10 +47,14 @@ pub fn learn(host: []const u8, port: u16, value: []const u8) void {
     fotone_foundation_pool_learn_route(&String.from(host), port, &String.from(value));
 }
 
-pub fn route(host: []const u8, port: u16) ?u16 {
+fn routeSetting() String {
     const setting = if (std.c.getenv(DISABLE_ENV)) |value| std.mem.span(value) else "";
+    return String.from(setting);
+}
+
+pub fn route(host: []const u8, port: u16) ?u16 {
     var alternative: RouteChoice = undefined;
-    fotone_foundation_pool_find_route(&String.from(host), port, &String.from(setting), &alternative);
+    fotone_foundation_pool_find_route(&String.from(host), port, &routeSetting(), &alternative);
     return if (alternative.found) alternative.port else null;
 }
 
@@ -58,11 +62,11 @@ fn routeKey(buf: []u8, host: []const u8, port: u16) ?[]const u8 {
     return std.fmt.bufPrint(buf, "{s}:{d}", .{ host, port }) catch null;
 }
 
-fn lockRoutes() callconv(.c) void {
+fn lockRegistry() callconv(.c) void {
     lock.lock();
 }
 
-fn unlockRoutes() callconv(.c) void {
+fn unlockRegistry() callconv(.c) void {
     lock.unlock();
 }
 
@@ -87,8 +91,8 @@ fn removeRoute(host: *const String, port: u16) callconv(.c) void {
 }
 
 comptime {
-    @export(&lockRoutes, .{ .name = "fotone_pool_lock_routes", .visibility = .hidden });
-    @export(&unlockRoutes, .{ .name = "fotone_pool_unlock_routes", .visibility = .hidden });
+    @export(&lockRegistry, .{ .name = "fotone_pool_lock_registry", .visibility = .hidden });
+    @export(&unlockRegistry, .{ .name = "fotone_pool_unlock_registry", .visibility = .hidden });
     @export(&routeSlot, .{ .name = "fotone_pool_route_slot", .visibility = .hidden });
     @export(&removeRoute, .{ .name = "fotone_pool_remove_route", .visibility = .hidden });
 }
@@ -112,7 +116,10 @@ const Task = struct {
     responded: bool = false,
 
     fn unref(self: *Task) void {
-        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        if (self.refs.fetchSub(1, .acq_rel) == 1) self.destroy();
+    }
+
+    fn destroy(self: *Task) void {
         self.headers.deinit(gpa);
         gpa.free(self.owned);
         gpa.destroy(self);
@@ -220,7 +227,6 @@ const Host = struct {
     cancels: std.ArrayList(*Task) = .empty,
     live: std.ArrayList(*Task) = .empty,
     wake: c_int,
-    dead: bool = false,
 
     fn signal(self: *Host) void {
         const one: u64 = 1;
@@ -233,17 +239,6 @@ const Host = struct {
 
     fn failLive(self: *Host) void {
         fotone_foundation_pool_fail_tasks(@intFromPtr(self));
-    }
-
-    fn retire(self: *Host) bool {
-        lock.lock();
-        defer lock.unlock();
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        if (self.incoming.items.len > 0) return false;
-        self.dead = true;
-        if (std.mem.indexOfScalar(*Host, hosts.items, self)) |i| _ = hosts.swapRemove(i);
-        return true;
     }
 
     fn run(self: *Host) void {
@@ -267,7 +262,6 @@ extern fn fotone_foundation_pool_fail_tasks(usize) void;
 comptime {
     @export(&openHost, .{ .name = "fotone_pool_open_host", .visibility = .hidden });
     @export(&markHostBroken, .{ .name = "fotone_pool_mark_host_broken", .visibility = .hidden });
-    @export(&retireHost, .{ .name = "fotone_pool_retire_host", .visibility = .hidden });
     @export(&destroyHost, .{ .name = "fotone_pool_destroy_host", .visibility = .hidden });
     @export(&readEvents, .{ .name = "fotone_pool_read_events", .visibility = .hidden });
     @export(&tickConnection, .{ .name = "fotone_pool_tick", .visibility = .hidden });
@@ -294,10 +288,6 @@ fn openHost(handle: usize) callconv(.c) usize {
 fn markHostBroken(handle: usize) callconv(.c) void {
     const host = hostFrom(handle);
     fotone_foundation_pool_break_route(&String.from(host.name), host.port);
-}
-
-fn retireHost(handle: usize) callconv(.c) bool {
-    return hostFrom(handle).retire();
 }
 
 fn destroyHost(handle: usize) callconv(.c) void {
@@ -454,31 +444,130 @@ fn freeBatch(address: usize, count: usize) callconv(.c) void {
     gpa.free(tasks[0..count]);
 }
 
-fn hostFor(name: []const u8, port: u16, alt_port: u16) ?*Host {
-    for (hosts.items) |h| if (h.port == port and std.mem.eql(u8, h.name, name) and !h.dead) return h;
-    const h = gpa.create(Host) catch return null;
+fn hostAt(index: usize) callconv(.c) usize {
+    return if (index < hosts.items.len) @intFromPtr(hosts.items[index]) else 0;
+}
+
+fn hostMatches(handle: usize, name: *const String, port: u16) callconv(.c) bool {
+    const host = hostFrom(handle);
+    return host.port == port and std.mem.eql(u8, host.name, slice(name));
+}
+
+fn newHost(name: *const String, port: u16, alternative: u16) callconv(.c) usize {
+    const host = gpa.create(Host) catch return 0;
     const wake = c.eventfd(0, c.EFD_CLOEXEC | c.EFD_NONBLOCK);
     if (wake < 0) {
-        gpa.destroy(h);
-        return null;
+        gpa.destroy(host);
+        return 0;
     }
-    h.* = .{ .name = gpa.dupeZ(u8, name) catch {
+    const owned = gpa.dupeZ(u8, slice(name)) catch {
         _ = c.close(wake);
-        gpa.destroy(h);
-        return null;
-    }, .port = port, .alt_port = alt_port, .wake = wake };
-    hosts.append(gpa, h) catch {
-        h.destroy();
-        return null;
+        gpa.destroy(host);
+        return 0;
     };
-    const thread = std.Thread.spawn(.{}, Host.run, .{h}) catch {
-        _ = hosts.pop();
-        h.destroy();
-        return null;
-    };
-    thread.detach();
-    return h;
+    host.* = .{ .name = owned, .port = port, .alt_port = alternative, .wake = wake };
+    return @intFromPtr(host);
 }
+
+fn rememberHost(handle: usize) callconv(.c) bool {
+    hosts.append(gpa, hostFrom(handle)) catch return false;
+    return true;
+}
+
+fn forgetHost(handle: usize) callconv(.c) void {
+    const index = std.mem.indexOfScalar(*Host, hosts.items, hostFrom(handle)) orelse return;
+    _ = hosts.swapRemove(index);
+}
+
+fn launchHost(handle: usize) callconv(.c) bool {
+    const thread = std.Thread.spawn(.{}, Host.run, .{hostFrom(handle)}) catch return false;
+    thread.detach();
+    return true;
+}
+
+fn wakeHost(handle: usize) callconv(.c) void {
+    hostFrom(handle).signal();
+}
+
+const TaskTarget = struct { sink: *const Sink, ctx: ?*anyopaque, main: ?*c.GMainContext };
+
+fn newRequest(method: *const String, path: *const String, headers: *const String, data: usize) callconv(.c) usize {
+    const target: *const TaskTarget = @ptrFromInt(data);
+    const m = slice(method);
+    const p = slice(path);
+    const h = slice(headers);
+    const owned = gpa.alloc(u8, m.len + p.len + h.len) catch return 0;
+    const task = gpa.create(Task) catch {
+        gpa.free(owned);
+        return 0;
+    };
+    @memcpy(owned[0..m.len], m);
+    @memcpy(owned[m.len .. m.len + p.len], p);
+    @memcpy(owned[m.len + p.len ..], h);
+    task.* = .{
+        .main = target.main,
+        .sink = target.sink.*,
+        .ctx = target.ctx,
+        .owned = owned,
+        .req = .{
+            .method = owned[0..m.len],
+            .path = owned[m.len .. m.len + p.len],
+            .headers = owned[m.len + p.len ..],
+            .sink = .{ .ctx = task, .header = Task.onHeader, .data = Task.onData, .done = Task.onDone },
+        },
+    };
+    return @intFromPtr(task);
+}
+
+fn destroyRequest(handle: usize) callconv(.c) void {
+    taskFrom(handle).destroy();
+}
+
+fn enqueueRequest(host: usize, request: usize) callconv(.c) bool {
+    hostFrom(host).incoming.append(gpa, taskFrom(request)) catch return false;
+    return true;
+}
+
+fn ownsRequest(host: usize, request: usize) callconv(.c) bool {
+    const h = hostFrom(host);
+    const task = taskFrom(request);
+    return std.mem.indexOfScalar(*Task, h.live.items, task) != null or
+        std.mem.indexOfScalar(*Task, h.incoming.items, task) != null;
+}
+
+fn retainRequest(request: usize) callconv(.c) void {
+    _ = taskFrom(request).refs.fetchAdd(1, .acq_rel);
+}
+
+fn enqueueCancel(host: usize, request: usize) callconv(.c) bool {
+    hostFrom(host).cancels.append(gpa, taskFrom(request)) catch return false;
+    return true;
+}
+
+fn markCancelled(handle: usize) callconv(.c) bool {
+    return taskFrom(handle).cancelled.swap(true, .acq_rel);
+}
+
+comptime {
+    @export(&hostAt, .{ .name = "fotone_pool_host_at", .visibility = .hidden });
+    @export(&hostMatches, .{ .name = "fotone_pool_host_matches", .visibility = .hidden });
+    @export(&newHost, .{ .name = "fotone_pool_new_host", .visibility = .hidden });
+    @export(&rememberHost, .{ .name = "fotone_pool_remember_host", .visibility = .hidden });
+    @export(&forgetHost, .{ .name = "fotone_pool_forget_host", .visibility = .hidden });
+    @export(&launchHost, .{ .name = "fotone_pool_launch_host", .visibility = .hidden });
+    @export(&wakeHost, .{ .name = "fotone_pool_wake_host", .visibility = .hidden });
+    @export(&newRequest, .{ .name = "fotone_pool_new_request", .visibility = .hidden });
+    @export(&destroyRequest, .{ .name = "fotone_pool_destroy_request", .visibility = .hidden });
+    @export(&enqueueRequest, .{ .name = "fotone_pool_enqueue_request", .visibility = .hidden });
+    @export(&ownsRequest, .{ .name = "fotone_pool_owns_request", .visibility = .hidden });
+    @export(&retainRequest, .{ .name = "fotone_pool_retain_request", .visibility = .hidden });
+    @export(&enqueueCancel, .{ .name = "fotone_pool_enqueue_cancel", .visibility = .hidden });
+    @export(&markCancelled, .{ .name = "fotone_pool_mark_cancelled", .visibility = .hidden });
+}
+
+extern fn fotone_foundation_pool_start_request(*const String, u16, *const String, *const String, *const String, *const String, usize) usize;
+extern fn fotone_foundation_pool_cancel_request(usize) void;
+extern fn fotone_foundation_pool_release_request(usize) void;
 
 pub export fn fotone_h3_learn(host: [*:0]const u8, port: c_uint, value: [*:0]const u8) void {
     learn(std.mem.span(host), @intCast(port), std.mem.span(value));
@@ -489,75 +578,24 @@ pub export fn fotone_h3_route(host: [*:0]const u8, port: c_uint) c_uint {
 }
 
 pub export fn fotone_h3_start(host: [*:0]const u8, port: c_uint, method: [*:0]const u8, path: [*:0]const u8, headers: [*]const u8, headers_len: usize, sink: *const Sink, ctx: ?*anyopaque, main: ?*c.GMainContext) ?*anyopaque {
-    const name = std.mem.span(host);
-    const alt = route(name, @intCast(port)) orelse return null;
-    const m = std.mem.span(method);
-    const p = std.mem.span(path);
-    const owned = gpa.alloc(u8, m.len + p.len + headers_len) catch return null;
-    @memcpy(owned[0..m.len], m);
-    @memcpy(owned[m.len .. m.len + p.len], p);
-    @memcpy(owned[m.len + p.len ..], headers[0..headers_len]);
-    const task = gpa.create(Task) catch {
-        gpa.free(owned);
-        return null;
-    };
-    task.* = .{
-        .main = main,
-        .sink = sink.*,
-        .ctx = ctx,
-        .owned = owned,
-        .req = .{
-            .method = owned[0..m.len],
-            .path = owned[m.len .. m.len + p.len],
-            .headers = owned[m.len + p.len ..],
-            .sink = .{ .ctx = task, .header = Task.onHeader, .data = Task.onData, .done = Task.onDone },
-        },
-    };
-    lock.lock();
-    const h = hostFor(name, @intCast(port), alt) orelse {
-        lock.unlock();
-        gpa.free(owned);
-        gpa.destroy(task);
-        return null;
-    };
-    h.mutex.lock();
-    h.incoming.append(gpa, task) catch {
-        h.mutex.unlock();
-        lock.unlock();
-        gpa.free(owned);
-        gpa.destroy(task);
-        return null;
-    };
-    h.mutex.unlock();
-    lock.unlock();
-    h.signal();
-    return task;
+    const target = TaskTarget{ .sink = sink, .ctx = ctx, .main = main };
+    return @ptrFromInt(fotone_foundation_pool_start_request(
+        &String.from(std.mem.span(host)),
+        @intCast(port),
+        &routeSetting(),
+        &String.from(std.mem.span(method)),
+        &String.from(std.mem.span(path)),
+        &String.from(headers[0..headers_len]),
+        @intFromPtr(&target),
+    ));
 }
 
 pub export fn fotone_h3_cancel(handle: ?*anyopaque) void {
-    const task: *Task = @ptrCast(@alignCast(handle orelse return));
-    if (task.cancelled.swap(true, .acq_rel)) return;
-    lock.lock();
-    for (hosts.items) |h| {
-        h.mutex.lock();
-        const owns = std.mem.indexOfScalar(*Task, h.live.items, task) != null or std.mem.indexOfScalar(*Task, h.incoming.items, task) != null;
-        if (owns) {
-            _ = task.refs.fetchAdd(1, .acq_rel);
-            h.cancels.append(gpa, task) catch task.unref();
-        }
-        h.mutex.unlock();
-        if (owns) {
-            h.signal();
-            break;
-        }
-    }
-    lock.unlock();
+    fotone_foundation_pool_cancel_request(@intFromPtr(handle));
 }
 
 pub export fn fotone_h3_release(handle: ?*anyopaque) void {
-    const task: *Task = @ptrCast(@alignCast(handle orelse return));
-    task.cancelled.store(true, .release);
-    task.unref();
+    fotone_foundation_pool_release_request(@intFromPtr(handle));
 }
 
 test "alt-svc routes expire, clear and survive lookups" {

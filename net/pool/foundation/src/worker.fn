@@ -2,7 +2,6 @@ package fotone.pool
 
 extern c fn openHost(host usize) usize as fotone_pool_open_host
 extern c fn markHostBroken(host usize) void as fotone_pool_mark_host_broken
-extern c fn retireHost(host usize) bool as fotone_pool_retire_host
 extern c fn destroyHost(host usize) void as fotone_pool_destroy_host
 extern c fn readEvents(host usize, connection usize) u32 as fotone_pool_read_events
 extern c fn tickConnection(connection usize, readable bool) bool as fotone_pool_tick
@@ -13,7 +12,7 @@ extern c fn closeConnection(connection usize) void as fotone_pool_close_connecti
 extern c fn clock() u64 as fotone_pool_clock
 
 fn retireWhenDrained(host usize) void {
-    while !retireHost(host) {
+    while !RetireHost(host) {
         TakeTasks(host, 0)
         FailTasks(host)
     }
@@ -33,7 +32,7 @@ fn serveHost(host usize, connection usize) void {
             idle = clock()
         }
         else {
-            if clock() - idle > 30000000000 && retireHost(host) {
+            if clock() - idle > 30000000000 && RetireHost(host) {
                 closeConnection(connection)
                 return
             }

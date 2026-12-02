@@ -19,8 +19,8 @@ extern c fn rememberRoute(route *Route, &alternative Alternative, now u64) void
     as fotone_net_remember_route
 extern c fn routeAvailable(route *const Route, now u64) bool as fotone_net_route_available
 extern c fn deferRoute(route *Route, now u64) void as fotone_net_defer_route
-extern c fn lockRoutes() void as fotone_pool_lock_routes
-extern c fn unlockRoutes() void as fotone_pool_unlock_routes
+extern c fn lockRegistry() void as fotone_pool_lock_registry
+extern c fn unlockRegistry() void as fotone_pool_unlock_registry
 extern c fn routeSlot(host String, port u16, create bool) *Route as fotone_pool_route_slot
 extern c fn removeRoute(host String, port u16) void as fotone_pool_remove_route
 
@@ -36,13 +36,13 @@ fn rememberAlternative(host String, port u16, value String) void {
 
 extern c fn LearnRoute(host String, port u16, value String) void
 as fotone_foundation_pool_learn_route {
-    lockRoutes()
+    lockRegistry()
     if clearRoute(value) {
         removeRoute(host, port)
     } else {
         rememberAlternative(host, port, value)
     }
-    unlockRoutes()
+    unlockRegistry()
 }
 
 struct RouteChoice {
@@ -60,22 +60,22 @@ extern c fn FindRoute(
     if !routeEnabled(setting) { return }
     // SAFETY: the route is borrowed only while the registry lock is held.
     unsafe {
-        lockRoutes()
+        lockRegistry()
         const route = routeSlot(host, port, false)
         if !isNull(route) && routeAvailable(route, clock()) {
             result.Port = (*route).Port
             result.Found = true
         }
-        unlockRoutes()
+        unlockRegistry()
     }
 }
 
 extern c fn BreakRoute(host String, port u16) void as fotone_foundation_pool_break_route {
     // SAFETY: updates to a route slot are serialized by the registry lock.
     unsafe {
-        lockRoutes()
+        lockRegistry()
         const route = routeSlot(host, port, false)
         if !isNull(route) { deferRoute(route, clock()) }
-        unlockRoutes()
+        unlockRegistry()
     }
 }
