@@ -366,6 +366,12 @@ pub fn build(b: *std.Build) void {
     const hooks_archive = hooks_output.path(b, "lib/libfotone_foundation_hooks.a");
     b.step("foundation-hooks", "build the Foundation WebKit hooks").dependOn(&native_hooks.step);
 
+    const native_net, const net_output = foundationLibrary(b, foundation, target, cross, "net", "foundation-net", &.{
+        "src/routes.fn",
+    }, true);
+    const net_archive = net_output.path(b, "lib/libfotone_net.a");
+    b.step("foundation-net", "build the Foundation HTTP/3 route policy").dependOn(&native_net.step);
+
     const hooks = b.addLibrary(.{
         .name = "fotone-hooks",
         .linkage = .static,
@@ -376,6 +382,7 @@ pub fn build(b: *std.Build) void {
     hooks.root_module.linkSystemLibrary("gio-2.0", .{});
     const net_mod = netModule(b, target, quic, null);
     const net_test_mod = netModule(b, target, quic, quic_lib);
+    net_test_mod.addObjectFile(net_archive);
     hooks.root_module.addImport("net", net_mod);
     hooks.step.dependOn(&dawn_compile.step);
     hooks.step.dependOn(&quic_build.step);
@@ -405,8 +412,10 @@ pub fn build(b: *std.Build) void {
     configure.step.dependOn(placeFile(b, hooks.getEmittedBin(), hooks_lib));
     const native_hooks_lib = b.pathJoin(&.{ out, "libfotone-foundation-hooks.a" });
     configure.step.dependOn(placeFile(b, hooks_archive, native_hooks_lib));
+    const native_net_lib = b.pathJoin(&.{ out, "libfotone-net.a" });
+    configure.step.dependOn(placeFile(b, net_archive, native_net_lib));
     configure.addArg(b.fmt("-DFOTONE_HOOKS={s};{s}", .{ hooks_lib, native_hooks_lib }));
-    configure.addArg(b.fmt("-DFOTONE_NET_LIBS={s}", .{net_libs}));
+    configure.addArg(b.fmt("-DFOTONE_NET_LIBS={s};{s}", .{ native_net_lib, net_libs }));
     configure.step.dependOn(&fetch.step);
     configure.addArgs(&.{
         b.fmt("-DLIBEVENT_INCLUDE_DIR={s}/include", .{rtc}),
@@ -501,6 +510,7 @@ pub fn build(b: *std.Build) void {
     for (net_archives) |a| h3_mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ quic_lib, a }) });
     h3_mod.linkSystemLibrary("gnutls", .{});
     h3_mod.linkSystemLibrary("glib-2.0", .{});
+    h3_mod.addObjectFile(net_archive);
     const h3 = b.addExecutable(.{ .name = "fotone-h3", .root_module = h3_mod });
     h3.step.dependOn(&quic_build.step);
     b.installArtifact(h3);
@@ -670,9 +680,12 @@ pub fn build(b: *std.Build) void {
     perf_test.addFileInput(b.path("perf/foundation/tests/perf.fn"));
     test_step.dependOn(&perf_test.step);
     b.step("test-perf", "run the performance benchmark tests").dependOn(&perf_test.step);
+    const net_test = b.step("test-net", "run the HTTP/3 tests");
     for ([_]*std.Build.Module{ h3_mod, net_test_mod }) |m| {
         const unit = b.addTest(.{ .root_module = m });
         unit.step.dependOn(&quic_build.step);
-        test_step.dependOn(&b.addRunArtifact(unit).step);
+        const unit_run = b.addRunArtifact(unit);
+        net_test.dependOn(&unit_run.step);
+        test_step.dependOn(&unit_run.step);
     }
 }

@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.net 0.1.0
+target linux
+native c fotone_net - sha256:ddfcb7175df2ee6a5fda5d1656f31998cf0ef6a53eb19b60a06c9915f8eb0c0e

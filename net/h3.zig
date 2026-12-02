@@ -21,28 +21,9 @@ pub fn parseUrl(url: []const u8) ?Url {
     return .{ .host = authority, .port = 443, .path = path };
 }
 
-pub const AltSvc = struct { port: u16, max_age: u32 };
-
-pub fn parseAltSvc(value: []const u8) ?AltSvc {
-    var entries = std.mem.tokenizeScalar(u8, value, ',');
-    while (entries.next()) |raw| {
-        var params = std.mem.tokenizeScalar(u8, raw, ';');
-        const first = std.mem.trim(u8, params.next() orelse continue, " ");
-        const eq = std.mem.indexOfScalar(u8, first, '=') orelse continue;
-        if (!std.mem.eql(u8, first[0..eq], "h3")) continue;
-        const target = std.mem.trim(u8, first[eq + 1 ..], "\"");
-        const colon = std.mem.lastIndexOfScalar(u8, target, ':') orelse continue;
-        if (colon != 0) continue;
-        const port = std.fmt.parseInt(u16, target[colon + 1 ..], 10) catch continue;
-        var max_age: u32 = 86400;
-        while (params.next()) |p| {
-            const param = std.mem.trim(u8, p, " ");
-            if (std.mem.startsWith(u8, param, "ma=")) max_age = std.fmt.parseInt(u32, param[3..], 10) catch max_age;
-        }
-        return .{ .port = port, .max_age = max_age };
-    }
-    return null;
-}
+const routes = @import("routes.zig");
+pub const AltSvc = routes.Alternative;
+pub const parseAltSvc = routes.parse;
 
 pub const Error = error{ Resolve, Socket, Tls, Quic, Http3, Timeout, Closed };
 

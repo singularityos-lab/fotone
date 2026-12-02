@@ -1,9 +1,9 @@
 const std = @import("std");
 const h3 = @import("h3.zig");
 const c = h3.c;
+const policy = @import("routes.zig");
 
 const IDLE_NS = 30 * std.time.ns_per_s;
-const BROKEN_NS = 300 * std.time.ns_per_s;
 const DISABLE_ENV = "FOTONE_HTTP3";
 
 pub const Sink = extern struct {
@@ -26,7 +26,7 @@ const Lock = struct {
     }
 };
 
-const Route = struct { port: u16, expires: u64, broken_until: u64 = 0 };
+const Route = policy.Route;
 
 var lock: Lock = .{};
 var routes: std.StringHashMapUnmanaged(Route) = .empty;
@@ -34,7 +34,7 @@ var hosts: std.ArrayList(*Host) = .empty;
 
 fn disabled() bool {
     const v = std.c.getenv(DISABLE_ENV) orelse return false;
-    return std.mem.eql(u8, std.mem.span(v), "0");
+    return !policy.enabled(std.mem.span(v));
 }
 
 fn routeKey(buf: []u8, host: []const u8, port: u16) []const u8 {
@@ -47,19 +47,20 @@ pub fn learn(host: []const u8, port: u16, value: []const u8) void {
     if (key.len == 0) return;
     lock.lock();
     defer lock.unlock();
-    if (std.mem.eql(u8, std.mem.trim(u8, value, " "), "clear")) {
+    if (policy.clears(value)) {
         if (routes.fetchRemove(key)) |kv| gpa.free(kv.key);
         return;
     }
     const alt = h3.parseAltSvc(value) orelse return;
-    const expires = h3.now() + @as(u64, alt.max_age) * std.time.ns_per_s;
+    const now = h3.now();
     if (routes.getPtr(key)) |r| {
-        r.port = alt.port;
-        r.expires = expires;
+        policy.remember(r, &alt, now);
         return;
     }
     const owned = gpa.dupe(u8, key) catch return;
-    routes.put(gpa, owned, .{ .port = alt.port, .expires = expires }) catch gpa.free(owned);
+    var learned: Route = .{};
+    policy.remember(&learned, &alt, now);
+    routes.put(gpa, owned, learned) catch gpa.free(owned);
 }
 
 pub fn route(host: []const u8, port: u16) ?u16 {
@@ -69,8 +70,7 @@ pub fn route(host: []const u8, port: u16) ?u16 {
     lock.lock();
     defer lock.unlock();
     const r = routes.get(key) orelse return null;
-    const t = h3.now();
-    if (t >= r.expires or t < r.broken_until) return null;
+    if (!policy.available(&r, h3.now())) return null;
     return r.port;
 }
 
@@ -79,7 +79,7 @@ fn markBroken(host: []const u8, port: u16) void {
     const key = routeKey(&buf, host, port);
     lock.lock();
     defer lock.unlock();
-    if (routes.getPtr(key)) |r| r.broken_until = h3.now() + BROKEN_NS;
+    if (routes.getPtr(key)) |r| policy.deferRetry(r, h3.now());
 }
 
 const Event = struct {

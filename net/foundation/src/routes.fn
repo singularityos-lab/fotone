@@ -1,0 +1,174 @@
+package fotone.net
+
+import std.text as text
+
+struct Alternative {
+    Port u16
+    MaxAge u32
+}
+
+struct Route {
+    Port u16
+    Expires u64
+    BrokenUntil u64
+}
+
+struct Range {
+    First u64
+    End u64
+}
+
+fn range(first u64, end u64) Range {
+    Range { First = first End = end }
+}
+
+fn readByte(value String, index u64) u64 {
+    const byte = text.ByteAt(value, index) else { return 256 }
+    byte
+}
+
+fn delimiter(value String, range Range, byte u64) u64 {
+    var i = range.First
+    while i < range.End && readByte(value, i) != byte { i += 1 }
+    i
+}
+
+fn trim(value String, range Range, byte u64) Range {
+    var bounds = range
+    while bounds.First < bounds.End && readByte(value, bounds.First) == byte {
+        bounds.First += 1
+    }
+    while bounds.End > bounds.First && readByte(value, bounds.End - 1) == byte {
+        bounds.End -= 1
+    }
+    bounds
+}
+
+fn equals(value String, range Range, expected String) bool {
+    if range.End - range.First != text.ByteLen(expected) { return false }
+    var i u64 = 0
+    while range.First + i < range.End {
+        if readByte(value, range.First + i) != readByte(expected, i) { return false }
+        i += 1
+    }
+    true
+}
+
+fn digits(value String, range Range, limit u64) Option<u64> {
+    var total u64 = 0
+    var i = range.First
+    while i < range.End {
+        const c = readByte(value, i)
+        if c != 95 {
+            if c < 48 || c > 57 { return .None }
+            total = total * 10 + c - 48
+            if total > limit { return .None }
+        }
+        i += 1
+    }
+    .Some(total)
+}
+
+fn decimal(value String, range Range, limit u64) Option<u64> {
+    var bounds = range
+    const sign = readByte(value, bounds.First)
+    if sign == 43 || sign == 45 { bounds.First += 1 }
+    if bounds.First >= bounds.End { return .None }
+    if readByte(value, bounds.First) == 95 || readByte(value, bounds.End - 1) == 95 {
+        return .None
+    }
+    match digits(value, bounds, limit) {
+        Some(number): {
+            if sign == 45 && number != 0 { return .None }
+            return .Some(number)
+        }
+        None: .None
+    }
+}
+
+fn port(value String, part Range) Option<u16> {
+    const head = trim(value, part, 32)
+    const eq = delimiter(value, head, 61)
+    if eq == head.End || !equals(value, range(head.First, eq), "h3") {
+        return .None
+    }
+    const target = trim(value, range(eq + 1, head.End), 34)
+    if target.First == target.End || readByte(value, target.First) != 58 { return .None }
+    match decimal(value, range(target.First + 1, target.End), 65535) {
+        Some(number): {
+            const parsed = u16.From(number) else { return .None }
+            return .Some(parsed)
+        }
+        None: .None
+    }
+}
+
+fn entryStart(value String, part Range) u64 {
+    var first = part.First
+    while first < part.End && readByte(value, first) == 59 { first += 1 }
+    first
+}
+
+fn maxAge(value String, first u64, end u64) u32 {
+    var age u32 = 86400
+    var start = first
+    while start < end {
+        const next = delimiter(value, range(start, end), 59)
+        const param = trim(value, range(start, next), 32)
+        if param.End - param.First >= 3 &&
+            equals(value, range(param.First, param.First + 3), "ma=") {
+            match decimal(value, range(param.First + 3, param.End), 4294967295) {
+                Some(number): {
+                    const parsed = u32.From(number) else { return age }
+                    age = parsed
+                }
+                None: {}
+            }
+        }
+        start = next + 1
+    }
+    age
+}
+
+extern c fn ParseAlternative(value String, &result Alternative) bool
+as fotone_net_parse_alternative {
+    const end = text.ByteLen(value)
+    var entry u64 = 0
+    while entry < end {
+        const next = delimiter(value, range(entry, end), 44)
+        const first = entryStart(value, range(entry, next))
+        const params = delimiter(value, range(first, next), 59)
+        match port(value, range(first, params)) {
+            Some(number): {
+                result.Port = number
+                result.MaxAge = maxAge(value, params + 1, next)
+                return true
+            }
+            None: {}
+        }
+        entry = next + 1
+    }
+    false
+}
+
+extern c fn ClearRoute(value String) bool as fotone_net_clear_route {
+    equals(value, trim(value, range(0, text.ByteLen(value)), 32), "clear")
+}
+
+extern c fn RouteEnabled(value String) bool as fotone_net_route_enabled {
+    !text.Equal(value, "0")
+}
+
+extern c fn RememberRoute(&route Route, &alt Alternative, now u64) void
+as fotone_net_remember_route {
+    route.Port = alt.Port
+    route.Expires = now + u64.From(alt.MaxAge) * 1000000000
+}
+
+extern c fn RouteAvailable(route Route, now u64) bool as fotone_net_route_available {
+    now < route.Expires && now >= route.BrokenUntil
+}
+
+extern c fn DeferRoute(&route Route, now u64) void as fotone_net_defer_route {
+    route.BrokenUntil = now + 300000000000
+}
