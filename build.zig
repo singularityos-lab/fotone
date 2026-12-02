@@ -514,7 +514,7 @@ pub fn build(b: *std.Build) void {
 
     const perf, const perf_output = perfCommand(b, foundation, "fotone-perf", "build");
     if (cross.sysroot != null) {
-        cross.autotools(b, perf, "clang");
+        cross.autotools(b, perf, cross.foundation_clang);
     } else if (!target.query.isNative()) {
         const triple = target.query.zigTriple(b.allocator) catch @panic("out of memory");
         perf.setEnvironmentVariable("CC", b.fmt("{s} cc -target {s}", .{ b.graph.zig_exe, triple }));
