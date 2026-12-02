@@ -1,0 +1,94 @@
+package fotone.pool
+
+struct Slots {
+    Items *usize
+    Count usize
+    Capacity usize
+}
+
+extern c fn tryReserve(items *usize, count usize, stride usize) *usize as g_try_realloc_n
+extern c fn freeItems(items *usize) void as g_free
+extern c fn readAtomic(&value i32) i32 as g_atomic_int_get
+extern c fn addAtomic(&value i32) void as g_atomic_int_inc
+extern c fn dropAtomic(&value i32) i32 as g_atomic_int_dec_and_test
+
+fn reserve(&slots Slots, stride usize) bool {
+    // SAFETY: the owner holds exclusive access to slots and its GLib allocation.
+    unsafe {
+        if slots.Count < slots.Capacity { return true }
+        const maximum usize = 18446744073709551615
+        if slots.Count == maximum { return false }
+        var capacity usize = 8
+        if slots.Count > 0 {
+            capacity = if slots.Count > maximum / 2 { slots.Count + 1 } else { slots.Count * 2 }
+        }
+        const items = tryReserve(slots.Items, capacity, stride)
+        if isNull(items) { return false }
+        slots.Items = items
+        slots.Capacity = capacity
+        return true
+    }
+}
+
+fn put(items *usize, index usize, value usize) void {
+    // SAFETY: the owner has reserved the slot at index.
+    unsafe { *(items + index) = value }
+}
+
+extern c fn Push(&slots Slots, item usize, stride usize) bool as fotone_pool_slots_push {
+    if !reserve(&slots, stride) { return false }
+    // SAFETY: reserve has made at least one free slot available.
+    unsafe {
+        put(slots.Items, slots.Count, item)
+        slots.Count += 1
+    }
+    true
+}
+
+extern c fn SwapRemove(&slots Slots, index usize) usize as fotone_pool_slots_swap_remove {
+    // SAFETY: only live positions are read and written under exclusive access.
+    unsafe {
+        if index >= slots.Count { return 0 }
+        slots.Count -= 1
+        const removed = *(slots.Items + index)
+        put(slots.Items, index, *(slots.Items + slots.Count))
+        return removed
+    }
+}
+
+extern c fn Dispose(&slots Slots) void as fotone_pool_slots_dispose {
+    // SAFETY: the caller holds the sole reference to the allocation.
+    unsafe {
+        freeItems(slots.Items)
+        slots.Items = null<*usize>()
+        slots.Count = 0
+        slots.Capacity = 0
+    }
+}
+
+extern c fn Retain(&count i32) void as fotone_pool_ref_inc {
+    addAtomic(&count)
+}
+
+extern c fn Release(&count i32) bool as fotone_pool_ref_drop {
+    dropAtomic(&count) != 0
+}
+
+extern c fn ReadRef(&count i32) i32 as fotone_pool_ref_read {
+    readAtomic(&count)
+}
+
+extern c fn ItemAt(&slots Slots, index usize) usize as fotone_pool_slots_at {
+    if index >= slots.Count { return 0 }
+    // SAFETY: index is within the live entries and the owner holds the queue lock.
+    unsafe { return *(slots.Items + index) }
+}
+
+extern c fn IndexOf(&slots Slots, item usize) usize as fotone_pool_slots_find {
+    var i usize = 0
+    while i < slots.Count {
+        if ItemAt(&slots, i) == item { break }
+        i += 1
+    }
+    i
+}

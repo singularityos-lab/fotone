@@ -33,7 +33,30 @@ const Route = policy.Route;
 
 var lock: Lock = .{};
 var routes: std.StringHashMapUnmanaged(Route) = .empty;
-var hosts: std.ArrayList(*Host) = .empty;
+var hosts: Slots = .{};
+
+const Slots = extern struct {
+    items: ?[*]usize = null,
+    count: usize = 0,
+    capacity: usize = 0,
+
+    fn push(self: *Slots, item: usize) bool {
+        return fotone_pool_slots_push(self, item, @sizeOf(usize));
+    }
+
+    fn remove(self: *Slots, item: usize) bool {
+        return fotone_pool_slots_swap_remove(self, fotone_pool_slots_find(self, item)) != 0;
+    }
+};
+
+extern fn fotone_pool_slots_push(*Slots, usize, usize) bool;
+extern fn fotone_pool_slots_at(*Slots, usize) usize;
+extern fn fotone_pool_slots_find(*Slots, usize) usize;
+extern fn fotone_pool_slots_swap_remove(*Slots, usize) usize;
+extern fn fotone_pool_slots_dispose(*Slots) void;
+extern fn fotone_pool_ref_inc(*i32) void;
+extern fn fotone_pool_ref_drop(*i32) bool;
+extern fn fotone_pool_ref_read(*i32) i32;
 
 const String = policy.String;
 
@@ -109,7 +132,7 @@ const Event = struct {
 };
 
 const Task = struct {
-    refs: std.atomic.Value(u32) = .init(2),
+    refs: i32 = 2,
     cancelled: std.atomic.Value(bool) = .init(false),
     main: ?*c.GMainContext,
     sink: Sink,
@@ -119,7 +142,7 @@ const Task = struct {
     responded: bool = false,
 
     fn unref(self: *Task) void {
-        if (self.refs.fetchSub(1, .acq_rel) == 1) self.destroy();
+        if (fotone_pool_ref_drop(&self.refs)) self.destroy();
     }
 
     fn destroy(self: *Task) void {
@@ -131,7 +154,7 @@ const Task = struct {
     fn post(self: *Task, kind: @TypeOf(@as(Event, undefined).kind), bytes: []const u8, ok: bool) void {
         const ev = gpa.create(Event) catch return;
         ev.* = .{ .task = self, .kind = kind, .bytes = gpa.dupe(u8, bytes) catch &.{}, .ok = ok };
-        _ = self.refs.fetchAdd(1, .acq_rel);
+        fotone_pool_ref_inc(&self.refs);
         c.g_main_context_invoke_full(self.main, c.G_PRIORITY_DEFAULT, deliver, ev, release);
     }
 
@@ -238,9 +261,9 @@ const Host = struct {
     port: u16,
     alt_port: u16,
     mutex: Lock = .{},
-    incoming: std.ArrayList(*Task) = .empty,
-    cancels: std.ArrayList(*Task) = .empty,
-    live: std.ArrayList(*Task) = .empty,
+    incoming: Slots = .{},
+    cancels: Slots = .{},
+    live: Slots = .{},
     wake: c_int,
 
     fn signal(self: *Host) void {
@@ -262,9 +285,9 @@ const Host = struct {
 
     fn destroy(self: *Host) void {
         _ = c.close(self.wake);
-        self.incoming.deinit(gpa);
-        self.cancels.deinit(gpa);
-        self.live.deinit(gpa);
+        fotone_pool_slots_dispose(&self.incoming);
+        fotone_pool_slots_dispose(&self.cancels);
+        fotone_pool_slots_dispose(&self.live);
         gpa.free(self.name);
         gpa.destroy(self);
     }
@@ -370,7 +393,7 @@ const TaskBatch = extern struct {
     count: usize,
 };
 
-fn queueFor(host: *Host, queue: TaskQueue) *std.ArrayList(*Task) {
+fn queueFor(host: *Host, queue: TaskQueue) *Slots {
     return switch (queue) {
         .incoming => &host.incoming,
         .cancels => &host.cancels,
@@ -391,28 +414,23 @@ fn unlockTasks(host: usize) callconv(.c) void {
 }
 
 fn taskAt(host: usize, queue: TaskQueue, index: usize) callconv(.c) usize {
-    const items = queueFor(hostFrom(host), queue).items;
-    return if (index < items.len) @intFromPtr(items[index]) else 0;
+    return fotone_pool_slots_at(queueFor(hostFrom(host), queue), index);
 }
 
 fn clearQueue(host: usize, queue: TaskQueue) callconv(.c) void {
-    queueFor(hostFrom(host), queue).clearRetainingCapacity();
+    queueFor(hostFrom(host), queue).count = 0;
 }
 
 fn addLiveTask(host: usize, task: usize) callconv(.c) bool {
-    hostFrom(host).live.append(gpa, taskFrom(task)) catch return false;
-    return true;
+    return hostFrom(host).live.push(task);
 }
 
 fn removeLiveTask(host: usize, task: usize) callconv(.c) bool {
-    const live = &hostFrom(host).live;
-    const index = std.mem.indexOfScalar(*Task, live.items, taskFrom(task)) orelse return false;
-    _ = live.swapRemove(index);
-    return true;
+    return hostFrom(host).live.remove(task);
 }
 
 fn removeLiveAt(host: usize, index: usize) callconv(.c) void {
-    _ = hostFrom(host).live.swapRemove(index);
+    _ = fotone_pool_slots_swap_remove(&hostFrom(host).live, index);
 }
 
 fn submitTask(conn: usize, task: usize) callconv(.c) void {
@@ -436,22 +454,23 @@ fn dropTask(task: usize) callconv(.c) void {
 }
 
 fn takeLiveBatch(host: usize, batch: *TaskBatch) callconv(.c) void {
-    const live = hostFrom(host).live.toOwnedSlice(gpa) catch &.{};
-    batch.* = .{ .address = @intFromPtr(live.ptr), .count = live.len };
+    const live = &hostFrom(host).live;
+    batch.* = .{ .address = @intFromPtr(live.items), .count = live.count };
+    live.* = .{};
 }
 
 fn batchTask(address: usize, index: usize) callconv(.c) usize {
-    const tasks: [*]*Task = @ptrFromInt(address);
-    return @intFromPtr(tasks[index]);
+    const tasks: [*]usize = @ptrFromInt(address);
+    return tasks[index];
 }
 
-fn freeBatch(address: usize, count: usize) callconv(.c) void {
-    const tasks: [*]*Task = @ptrFromInt(address);
-    gpa.free(tasks[0..count]);
+fn freeBatch(address: usize, _: usize) callconv(.c) void {
+    var slots = Slots{ .items = @ptrFromInt(address) };
+    fotone_pool_slots_dispose(&slots);
 }
 
 fn hostAt(index: usize) callconv(.c) usize {
-    return if (index < hosts.items.len) @intFromPtr(hosts.items[index]) else 0;
+    return fotone_pool_slots_at(&hosts, index);
 }
 
 fn hostMatches(handle: usize, name: *const String, port: u16) callconv(.c) bool {
@@ -476,13 +495,11 @@ fn newHost(name: *const String, port: u16, alternative: u16) callconv(.c) usize 
 }
 
 fn rememberHost(handle: usize) callconv(.c) bool {
-    hosts.append(gpa, hostFrom(handle)) catch return false;
-    return true;
+    return hosts.push(handle);
 }
 
 fn forgetHost(handle: usize) callconv(.c) void {
-    const index = std.mem.indexOfScalar(*Host, hosts.items, hostFrom(handle)) orelse return;
-    _ = hosts.swapRemove(index);
+    _ = hosts.remove(handle);
 }
 
 fn launchHost(handle: usize) callconv(.c) bool {
@@ -514,24 +531,21 @@ fn destroyRequest(handle: usize) callconv(.c) void {
 }
 
 fn enqueueRequest(host: usize, request: usize) callconv(.c) bool {
-    hostFrom(host).incoming.append(gpa, taskFrom(request)) catch return false;
-    return true;
+    return hostFrom(host).incoming.push(request);
 }
 
 fn ownsRequest(host: usize, request: usize) callconv(.c) bool {
     const h = hostFrom(host);
-    const task = taskFrom(request);
-    return std.mem.indexOfScalar(*Task, h.live.items, task) != null or
-        std.mem.indexOfScalar(*Task, h.incoming.items, task) != null;
+    return fotone_pool_slots_find(&h.live, request) != h.live.count or
+        fotone_pool_slots_find(&h.incoming, request) != h.incoming.count;
 }
 
 fn retainRequest(request: usize) callconv(.c) void {
-    _ = taskFrom(request).refs.fetchAdd(1, .acq_rel);
+    fotone_pool_ref_inc(&taskFrom(request).refs);
 }
 
 fn enqueueCancel(host: usize, request: usize) callconv(.c) bool {
-    hostFrom(host).cancels.append(gpa, taskFrom(request)) catch return false;
-    return true;
+    return hostFrom(host).cancels.push(request);
 }
 
 fn markCancelled(handle: usize) callconv(.c) bool {
@@ -616,12 +630,12 @@ test "a finished task stays owned by its host until the host lets it go" {
     try std.testing.expect(handle != 0);
     const task = taskFrom(handle);
     task.ctx = task;
-    try host.incoming.append(gpa, task);
+    try std.testing.expect(host.incoming.push(handle));
     host.take(0);
     failTask(handle);
     while (c.g_main_context_iteration(null, 0) != 0) {}
     try std.testing.expectEqual(@as(u32, 1), Probe.done);
-    try std.testing.expectEqual(@as(u32, 1), task.refs.load(.acquire));
+    try std.testing.expectEqual(@as(i32, 1), fotone_pool_ref_read(&task.refs));
     host.failLive();
     while (c.g_main_context_iteration(null, 0) != 0) {}
     try std.testing.expectEqual(@as(u32, 1), Probe.done);
