@@ -378,6 +378,12 @@ pub fn build(b: *std.Build) void {
     const pool_archive = pool_output.path(b, "lib/libfotone_pool.a");
     b.step("foundation-pool", "build the Foundation HTTP/3 worker").dependOn(&native_pool.step);
 
+    const native_streams, const streams_output = foundationLibrary(b, foundation, target, cross, "net/streams", "foundation-streams", &.{
+        "src/lifecycle.fn",
+    }, true);
+    const streams_archive = streams_output.path(b, "lib/libfotone_streams.a");
+    b.step("foundation-streams", "build the Foundation HTTP/3 streams").dependOn(&native_streams.step);
+
     const hooks = b.addLibrary(.{
         .name = "fotone-hooks",
         .linkage = .static,
@@ -390,6 +396,7 @@ pub fn build(b: *std.Build) void {
     const net_test_mod = netModule(b, target, quic, quic_lib);
     net_test_mod.addObjectFile(net_archive);
     net_test_mod.addObjectFile(pool_archive);
+    net_test_mod.addObjectFile(streams_archive);
     hooks.root_module.addImport("net", net_mod);
     hooks.step.dependOn(&dawn_compile.step);
     hooks.step.dependOn(&quic_build.step);
@@ -424,7 +431,9 @@ pub fn build(b: *std.Build) void {
     configure.addArg(b.fmt("-DFOTONE_HOOKS={s};{s}", .{ hooks_lib, native_hooks_lib }));
     const native_pool_lib = b.pathJoin(&.{ out, "libfotone-pool.a" });
     configure.step.dependOn(placeFile(b, pool_archive, native_pool_lib));
-    configure.addArg(b.fmt("-DFOTONE_NET_LIBS={s};{s};{s}", .{ native_pool_lib, native_net_lib, net_libs }));
+    const native_streams_lib = b.pathJoin(&.{ out, "libfotone-streams.a" });
+    configure.step.dependOn(placeFile(b, streams_archive, native_streams_lib));
+    configure.addArg(b.fmt("-DFOTONE_NET_LIBS={s};{s};{s};{s}", .{ native_pool_lib, native_streams_lib, native_net_lib, net_libs }));
     configure.step.dependOn(&fetch.step);
     configure.addArgs(&.{
         b.fmt("-DLIBEVENT_INCLUDE_DIR={s}/include", .{rtc}),
@@ -520,6 +529,7 @@ pub fn build(b: *std.Build) void {
     h3_mod.linkSystemLibrary("gnutls", .{});
     h3_mod.linkSystemLibrary("glib-2.0", .{});
     h3_mod.addObjectFile(net_archive);
+    h3_mod.addObjectFile(streams_archive);
     const h3 = b.addExecutable(.{ .name = "fotone-h3", .root_module = h3_mod });
     h3.step.dependOn(&quic_build.step);
     b.installArtifact(h3);

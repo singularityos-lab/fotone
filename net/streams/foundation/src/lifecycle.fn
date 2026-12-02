@@ -1,0 +1,86 @@
+package fotone.streams
+
+extern c fn streamReady(conn usize) bool as fotone_stream_ready
+extern c fn queueRequest(conn usize, request usize) bool as fotone_stream_queue
+extern c fn addActive(conn usize) void as fotone_stream_add_active
+extern c fn dropActive(conn usize) void as fotone_stream_drop_active
+extern c fn waitingCount(conn usize) usize as fotone_stream_waiting_count
+extern c fn waitingRequest(conn usize, index usize) usize as fotone_stream_waiting
+extern c fn removeWaiting(conn usize, index usize) void as fotone_stream_remove_waiting
+extern c fn clearWaiting(conn usize) void as fotone_stream_clear_waiting
+extern c fn openStream(conn usize, request usize) bool as fotone_stream_open
+extern c fn sendRequest(conn usize, request usize) bool as fotone_stream_send
+extern c fn finished(request usize) bool as fotone_stream_finished
+extern c fn markFinished(request usize) void as fotone_stream_mark_finished
+extern c fn detachStream(conn usize, request usize) void as fotone_stream_detach
+extern c fn shutdownStream(conn usize, request usize) void as fotone_stream_shutdown
+extern c fn notifyDone(request usize, ok bool) void as fotone_stream_notify_done
+extern c fn markBroken(conn usize) void as fotone_stream_mark_broken
+
+fn complete(conn usize, request usize) void {
+    markFinished(request)
+    dropActive(conn)
+}
+
+extern c fn FinishStream(conn usize, request usize, ok bool) void
+as fotone_foundation_stream_finish {
+    if finished(request) { return }
+    complete(conn, request)
+    detachStream(conn, request)
+    notifyDone(request, ok)
+}
+
+extern c fn SubmitWaiting(conn usize) void as fotone_foundation_stream_submit_waiting {
+    if !streamReady(conn) { return }
+    while waitingCount(conn) != 0 {
+        const request = waitingRequest(conn, 0)
+        if !openStream(conn, request) { return }
+        removeWaiting(conn, 0)
+        if !sendRequest(conn, request) { FinishStream(conn, request, false) }
+    }
+}
+
+extern c fn SubmitStream(conn usize, request usize) void as fotone_foundation_stream_submit {
+    if !queueRequest(conn, request) {
+        markFinished(request)
+        notifyDone(request, false)
+        return
+    }
+    addActive(conn)
+    SubmitWaiting(conn)
+}
+
+fn removeQueued(conn usize, request usize) bool {
+    var index usize = 0
+    const count = waitingCount(conn)
+    while index < count {
+        if waitingRequest(conn, index) == request {
+            removeWaiting(conn, index)
+            return true
+        }
+        index += 1
+    }
+    false
+}
+
+extern c fn CancelStream(conn usize, request usize) void as fotone_foundation_stream_cancel {
+    if finished(request) { return }
+    const queued = removeQueued(conn, request)
+    complete(conn, request)
+    if queued { return }
+    detachStream(conn, request)
+    shutdownStream(conn, request)
+}
+
+extern c fn FailWaiting(conn usize) void as fotone_foundation_stream_fail_waiting {
+    markBroken(conn)
+    var index usize = 0
+    const count = waitingCount(conn)
+    while index < count {
+        const request = waitingRequest(conn, index)
+        markFinished(request)
+        notifyDone(request, false)
+        index += 1
+    }
+    clearWaiting(conn)
+}

@@ -279,11 +279,7 @@ pub const Conn = struct {
     }
 
     fn finish(self: *Conn, r: *Request, ok: bool) void {
-        if (r.finished) return;
-        r.finished = true;
-        self.active -= 1;
-        if (self.h3) |h3| _ = c.nghttp3_conn_set_stream_user_data(h3, r.stream, null);
-        r.sink.done(r.sink.ctx, ok);
+        fotone_foundation_stream_finish(@intFromPtr(self), @intFromPtr(r), ok);
     }
 
     fn onEnd(_: ?*c.nghttp3_conn, _: i64, user: ?*anyopaque, stream_user: ?*anyopaque) callconv(.c) c_int {
@@ -329,24 +325,11 @@ pub const Conn = struct {
     }
 
     pub fn submit(self: *Conn, r: *Request) void {
-        self.waiting.append(self.gpa, r) catch {
-            r.finished = true;
-            return r.sink.done(r.sink.ctx, false);
-        };
-        self.active += 1;
-        if (self.h3 != null) self.submitWaiting();
+        fotone_foundation_stream_submit(@intFromPtr(self), @intFromPtr(r));
     }
 
     fn submitWaiting(self: *Conn) void {
-        const h3 = self.h3 orelse return;
-        while (self.waiting.items.len > 0) {
-            const r = self.waiting.items[0];
-            if (c.ngtcp2_conn_open_bidi_stream(self.conn, &r.stream, r) != 0) return;
-            _ = self.waiting.orderedRemove(0);
-            if (submitRequest(self, h3, r)) |_| {} else |_| {
-                self.finish(r, false);
-            }
-        }
+        fotone_foundation_stream_submit_waiting(@intFromPtr(self));
     }
 
     fn submitRequest(self: *Conn, h3: *c.nghttp3_conn, r: *Request) Error!void {
@@ -377,17 +360,7 @@ pub const Conn = struct {
     }
 
     pub fn cancel(self: *Conn, r: *Request) void {
-        if (r.finished) return;
-        for (self.waiting.items, 0..) |w, i| if (w == r) {
-            _ = self.waiting.orderedRemove(i);
-            r.finished = true;
-            self.active -= 1;
-            return;
-        };
-        r.finished = true;
-        self.active -= 1;
-        if (self.h3) |h3| _ = c.nghttp3_conn_set_stream_user_data(h3, r.stream, null);
-        _ = c.ngtcp2_conn_shutdown_stream(self.conn, 0, r.stream, c.NGHTTP3_H3_REQUEST_CANCELLED);
+        fotone_foundation_stream_cancel(@intFromPtr(self), @intFromPtr(r));
     }
 
     pub fn flush(self: *Conn) Error!void {
@@ -464,14 +437,112 @@ pub const Conn = struct {
     }
 
     pub fn failAll(self: *Conn) void {
-        self.broken = true;
-        for (self.waiting.items) |r| {
-            r.finished = true;
-            r.sink.done(r.sink.ctx, false);
-        }
-        self.waiting.clearRetainingCapacity();
+        fotone_foundation_stream_fail_waiting(@intFromPtr(self));
     }
 };
+
+extern fn fotone_foundation_stream_finish(usize, usize, bool) void;
+extern fn fotone_foundation_stream_submit_waiting(usize) void;
+extern fn fotone_foundation_stream_submit(usize, usize) void;
+extern fn fotone_foundation_stream_cancel(usize, usize) void;
+extern fn fotone_foundation_stream_fail_waiting(usize) void;
+
+comptime {
+    @export(&streamReady, .{ .name = "fotone_stream_ready", .visibility = .hidden });
+    @export(&queueRequest, .{ .name = "fotone_stream_queue", .visibility = .hidden });
+    @export(&addActive, .{ .name = "fotone_stream_add_active", .visibility = .hidden });
+    @export(&dropActive, .{ .name = "fotone_stream_drop_active", .visibility = .hidden });
+    @export(&waitingCount, .{ .name = "fotone_stream_waiting_count", .visibility = .hidden });
+    @export(&waitingRequest, .{ .name = "fotone_stream_waiting", .visibility = .hidden });
+    @export(&removeWaiting, .{ .name = "fotone_stream_remove_waiting", .visibility = .hidden });
+    @export(&clearWaiting, .{ .name = "fotone_stream_clear_waiting", .visibility = .hidden });
+    @export(&openStream, .{ .name = "fotone_stream_open", .visibility = .hidden });
+    @export(&sendRequest, .{ .name = "fotone_stream_send", .visibility = .hidden });
+    @export(&finished, .{ .name = "fotone_stream_finished", .visibility = .hidden });
+    @export(&markFinished, .{ .name = "fotone_stream_mark_finished", .visibility = .hidden });
+    @export(&detachStream, .{ .name = "fotone_stream_detach", .visibility = .hidden });
+    @export(&shutdownStream, .{ .name = "fotone_stream_shutdown", .visibility = .hidden });
+    @export(&notifyDone, .{ .name = "fotone_stream_notify_done", .visibility = .hidden });
+    @export(&markBroken, .{ .name = "fotone_stream_mark_broken", .visibility = .hidden });
+}
+
+fn connection(handle: usize) *Conn {
+    return @ptrFromInt(handle);
+}
+
+fn requestFrom(handle: usize) *Request {
+    return @ptrFromInt(handle);
+}
+
+fn streamReady(handle: usize) callconv(.c) bool {
+    return connection(handle).ready();
+}
+
+fn queueRequest(handle: usize, request: usize) callconv(.c) bool {
+    const conn = connection(handle);
+    conn.waiting.append(conn.gpa, requestFrom(request)) catch return false;
+    return true;
+}
+
+fn addActive(handle: usize) callconv(.c) void {
+    connection(handle).active += 1;
+}
+
+fn dropActive(handle: usize) callconv(.c) void {
+    connection(handle).active -= 1;
+}
+
+fn waitingCount(handle: usize) callconv(.c) usize {
+    return connection(handle).waiting.items.len;
+}
+
+fn waitingRequest(handle: usize, index: usize) callconv(.c) usize {
+    return @intFromPtr(connection(handle).waiting.items[index]);
+}
+
+fn removeWaiting(handle: usize, index: usize) callconv(.c) void {
+    _ = connection(handle).waiting.orderedRemove(index);
+}
+
+fn clearWaiting(handle: usize) callconv(.c) void {
+    connection(handle).waiting.clearRetainingCapacity();
+}
+
+fn openStream(handle: usize, request: usize) callconv(.c) bool {
+    const r = requestFrom(request);
+    return c.ngtcp2_conn_open_bidi_stream(connection(handle).conn, &r.stream, r) == 0;
+}
+
+fn sendRequest(handle: usize, request: usize) callconv(.c) bool {
+    const conn = connection(handle);
+    conn.submitRequest(conn.h3.?, requestFrom(request)) catch return false;
+    return true;
+}
+
+fn finished(request: usize) callconv(.c) bool {
+    return requestFrom(request).finished;
+}
+
+fn markFinished(request: usize) callconv(.c) void {
+    requestFrom(request).finished = true;
+}
+
+fn detachStream(handle: usize, request: usize) callconv(.c) void {
+    if (connection(handle).h3) |http3| _ = c.nghttp3_conn_set_stream_user_data(http3, requestFrom(request).stream, null);
+}
+
+fn shutdownStream(handle: usize, request: usize) callconv(.c) void {
+    _ = c.ngtcp2_conn_shutdown_stream(connection(handle).conn, 0, requestFrom(request).stream, c.NGHTTP3_H3_REQUEST_CANCELLED);
+}
+
+fn notifyDone(request: usize, ok: bool) callconv(.c) void {
+    const r = requestFrom(request);
+    r.sink.done(r.sink.ctx, ok);
+}
+
+fn markBroken(handle: usize) callconv(.c) void {
+    connection(handle).broken = true;
+}
 
 pub const Response = struct {
     status: u16 = 0,

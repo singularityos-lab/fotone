@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.streams 0.1.0
+target linux
+native c fotone_streams - sha256:039f4ad00cbe82d6ca012c7d6dee185f00bf558c5be5e9e25bd0466ba782806d
