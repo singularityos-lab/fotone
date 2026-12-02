@@ -522,17 +522,34 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_perf.step);
     b.step("perf", "install the performance benchmark").dependOn(&install_perf.step);
 
-    const h3_mod = b.createModule(.{ .root_source_file = b.path("net/main.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    h3_mod.addIncludePath(b.path("net"));
-    h3_mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ quic, "include" }) });
+    const native_cli, const cli_output = foundationLibrary(b, foundation, target, cross, "net/cli", "foundation-h3cli", &.{
+        "src/main.fn",
+    }, true);
+    const cli_archive = cli_output.path(b, "lib/libfotone_h3cli.a");
+    b.step("foundation-h3cli", "build the Foundation HTTP/3 CLI").dependOn(&native_cli.step);
+
+    const h3_native_mod = b.createModule(.{ .root_source_file = b.path("net/cli.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    h3_native_mod.addIncludePath(b.path("net"));
+    h3_native_mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ quic, "include" }) });
+    h3_native_mod.linkSystemLibrary("gnutls", .{});
+    h3_native_mod.linkSystemLibrary("glib-2.0", .{});
+    const h3_native = b.addLibrary(.{ .name = "fotone-h3-native", .root_module = h3_native_mod, .linkage = .static });
+    h3_native.step.dependOn(&quic_build.step);
+
+    const h3_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    h3_mod.linkLibrary(h3_native);
     for (net_archives) |a| h3_mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ quic_lib, a }) });
     h3_mod.linkSystemLibrary("gnutls", .{});
     h3_mod.linkSystemLibrary("glib-2.0", .{});
     h3_mod.addObjectFile(net_archive);
     h3_mod.addObjectFile(streams_archive);
+    h3_mod.addObjectFile(cli_archive);
+    h3_mod.addCSourceFile(.{ .file = b.path("net/cli/main.c"), .flags = &.{} });
     const h3 = b.addExecutable(.{ .name = "fotone-h3", .root_module = h3_mod });
     h3.step.dependOn(&quic_build.step);
-    b.installArtifact(h3);
+    const install_h3 = b.addInstallArtifact(h3, .{});
+    b.getInstallStep().dependOn(&install_h3.step);
+    b.step("h3", "install the HTTP/3 client").dependOn(&install_h3.step);
 
     const engine_mod = b.createModule(.{ .root_source_file = b.path("engine/engine.zig"), .target = target, .optimize = optimize, .pic = true, .link_libc = true });
     engine_mod.addIncludePath(b.path("engine"));
@@ -700,7 +717,15 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&perf_test.step);
     b.step("test-perf", "run the performance benchmark tests").dependOn(&perf_test.step);
     const net_test = b.step("test-net", "run the HTTP/3 tests");
-    for ([_]*std.Build.Module{ h3_mod, net_test_mod }) |m| {
+    const h3_test_mod = b.createModule(.{ .root_source_file = b.path("net/h3.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    h3_test_mod.addIncludePath(b.path("net"));
+    h3_test_mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ quic, "include" }) });
+    for (net_archives) |lib| h3_test_mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ quic_lib, lib }) });
+    h3_test_mod.linkSystemLibrary("gnutls", .{});
+    h3_test_mod.linkSystemLibrary("glib-2.0", .{});
+    h3_test_mod.addObjectFile(net_archive);
+    h3_test_mod.addObjectFile(streams_archive);
+    for ([_]*std.Build.Module{ h3_test_mod, net_test_mod }) |m| {
         const unit = b.addTest(.{ .root_module = m });
         unit.step.dependOn(&quic_build.step);
         const unit_run = b.addRunArtifact(unit);

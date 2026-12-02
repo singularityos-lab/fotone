@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.h3cli 0.1.0
+target linux
+native c fotone_h3cli - sha256:a95f600d520e57ad1ccbc31123d055c0eeb423f8efe4ffe0aca04ea2a5864f51

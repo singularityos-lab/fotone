@@ -1,0 +1,125 @@
+package fotone.h3cli
+
+import std.text as text
+
+struct UrlParts {
+    HostStart u64
+    HostEnd u64
+    PathStart u64
+    Port u16
+}
+
+extern c fn parseUrl(value String, &url UrlParts) bool as fotone_net_parse_url
+extern c fn printUsage() void as fotone_cli_usage
+extern c fn reportError(code u32) void as fotone_cli_error
+extern c fn openSession(raw String, &url UrlParts, &session usize) u32 as fotone_cli_open
+extern c fn requestAll(
+    session usize,
+    count usize,
+    limit u64,
+    verb String,
+    headers String
+) u32 as fotone_cli_fetch
+extern c fn responseStatus(session usize, index usize) u16 as fotone_cli_status
+extern c fn responseOk(session usize, index usize) bool as fotone_cli_ok
+extern c fn responseBytes(session usize, index usize) usize as fotone_cli_bytes
+extern c fn successful(ok bool, status u16) bool as fotone_net_response_success
+extern c fn handshakeTime(session usize) u64 as fotone_cli_handshake
+extern c fn clock() u64 as fotone_cli_clock
+extern c fn closeSession(session usize) void as fotone_cli_close
+extern c fn printSummary(
+    status u16,
+    ok usize,
+    count usize,
+    size usize,
+    handshake u64,
+    elapsed u64
+) void as fotone_cli_summary
+
+fn readByte(value String, index u64) u64 {
+    const byte = text.ByteAt(value, index) else { return 256 }
+    byte
+}
+
+struct Count {
+    Value u64
+    Error u32
+}
+
+fn readDigits(value String, start u64, negative bool) Count {
+    const length = text.ByteLen(value)
+    const limit u64 = 18446744073709551615
+    var i = start
+    var count u64 = 0
+    while i < length {
+        const byte = readByte(value, i)
+        if byte != 95 {
+            if byte < 48 || byte > 57 { return Count { Value = 0 Error = 8 } }
+            const digit = byte - 48
+            if (negative && digit != 0) || count > (limit - digit) / 10 {
+                return Count { Value = 0 Error = 9 }
+            }
+            count = count * 10 + digit
+        }
+        i += 1
+    }
+    Count { Value = count Error = 0 }
+}
+
+fn parseCount(value String) Count {
+    const length = text.ByteLen(value)
+    const sign = readByte(value, 0)
+    var start u64 = 0
+    if sign == 43 || sign == 45 { start = 1 }
+    if start >= length { return Count { Value = 0 Error = 8 } }
+    if readByte(value, start) == 95 || readByte(value, length - 1) == 95 {
+        return Count { Value = 0 Error = 8 }
+    }
+    readDigits(value, start, sign == 45)
+}
+
+fn report(code u32) i32 {
+    reportError(code)
+    1
+}
+
+fn fetchAndSummarize(session usize, count usize, start u64) i32 {
+    const result = requestAll(session, count, 30000000000, "GET", "user-agent\0fotone-h3\0")
+    if result != 0 { return report(result) }
+    var i usize = 0
+    var ok usize = 0
+    var bytes usize = 0
+    while i < count {
+        bytes += responseBytes(session, i)
+        if successful(responseOk(session, i), responseStatus(session, i)) { ok += 1 }
+        i += 1
+    }
+    const elapsed = clock() - start
+    printSummary(responseStatus(session, 0), ok, count, bytes, handshakeTime(session), elapsed)
+    if ok == count { return 0 }
+    1
+}
+
+extern c fn RunCli(hasUrl bool, raw String, hasCount bool, countText String) i32
+as fotone_foundation_h3_cli {
+    if !hasUrl {
+        printUsage()
+        return 2
+    }
+    var url = UrlParts { HostStart = 0 HostEnd = 0 PathStart = 0 Port = 0 }
+    if !parseUrl(raw, &url) { return 2 }
+    var count u64 = 1
+    if hasCount {
+        const parsed = parseCount(countText)
+        if parsed.Error != 0 { return report(parsed.Error) }
+        count = parsed.Value
+    }
+    if count == 0 { return report(11) }
+    const start = clock()
+    var session usize = 0
+    const opened = openSession(raw, &url, &session)
+    if opened != 0 { return report(opened) }
+    const result = fetchAndSummarize(session, usize.From(count), start)
+    closeSession(session)
+    result
+}
