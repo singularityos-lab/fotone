@@ -1,0 +1,160 @@
+package fotone.streams
+
+/// Linux addrinfo layout used for resolver input and results.
+struct AddressInfo {
+    /// Resolver flags.
+    Flags i32
+    /// Native address family.
+    Family i32
+    /// Socket type.
+    Kind i32
+    /// Socket protocol.
+    Protocol i32
+    /// Number of bytes in the socket address.
+    Length u32
+    /// Native socket address returned by the resolver.
+    Address *const void
+    /// Canonical host name when requested.
+    Canonical *const u8
+    /// Opaque link to the next resolver result.
+    Next *void
+}
+
+/// Pointer-sized output from getaddrinfo.
+struct AddressList {
+    /// First node in the resolver result list.
+    Head *void
+}
+
+/// Socket endpoint buffers and lengths owned by one connection.
+struct SocketState {
+    /// Connected UDP file descriptor, or -1 before adoption.
+    Fd i32
+    /// Length of the local socket address.
+    LocalLength u32
+    /// Length of the remote socket address.
+    RemoteLength u32
+    /// Writable native local address buffer.
+    Local *void
+    /// Writable native remote address buffer.
+    Remote *void
+    /// Peer port used for resolution.
+    Port u16
+}
+
+extern c fn connectionSocket(conn usize) *SocketState as fotone_conn_socket
+extern c fn lookupAddresses(
+    name *const u8,
+    portText *const u8,
+    &hints AddressInfo,
+    &results AddressList
+) i32 as getaddrinfo
+extern c fn freeAddresses(head *void) void as freeaddrinfo
+extern c fn openSocket(family i32, kind i32, protocol i32) i32 as socket
+extern c fn connectSocket(fd i32, address *const void, size u32) i32 as connect
+extern c fn closeSocket(fd i32) i32 as close
+extern c fn socketName(fd i32, local *void, &size u32) i32 as getsockname
+extern c fn copyAddress(target *void, source *const void, size usize) *void
+    as memcpy
+
+fn decimalPort(port u16, &portText [u8]) usize {
+    var position usize = 5
+    var remaining = port
+    // SAFETY: u16 has at most five digits and the remainder is below ten.
+    unsafe {
+        const digits = cString("0123456789")
+        while true {
+            position -= 1
+            portText[position] = *(digits + usize.From(remaining % 10))
+            remaining = remaining / 10
+            if remaining == 0 { break }
+        }
+    }
+    position
+}
+
+fn resolveAddresses(
+    name *const u8,
+    port u16,
+    &portText [u8],
+    &results AddressList
+) bool {
+    const start = decimalPort(port, &portText)
+    // SAFETY: portText is a six-byte buffer with a trailing NUL.
+    unsafe {
+        var hints = AddressInfo {
+            Flags = 0 Family = 0 Kind = 2 Protocol = 0 Length = 0
+            Address = null<*const void>() Canonical = null<*const u8>()
+            Next = null<*void>()
+        }
+        const status = lookupAddresses(
+            name, portText.pointer + start, &hints, &results
+        )
+        return status == 0
+    }
+}
+
+fn adoptSocket(&state SocketState, fd i32, candidate *const AddressInfo) bool {
+    state.Fd = fd
+    // SAFETY: getaddrinfo supplied the address; Remote holds 128 bytes.
+    unsafe {
+        const address = *candidate
+        if address.Length > 128 { return false }
+        const length = usize.From(address.Length)
+        discard copyAddress(state.Remote, address.Address, length)
+        state.RemoteLength = address.Length
+        return socketName(fd, state.Local, &state.LocalLength) == 0
+    }
+}
+
+fn openConnectedSocket(candidate *const AddressInfo) i32 {
+    // SAFETY: the resolver owns the candidate until connection resolution ends.
+    unsafe {
+        const address = *candidate
+        const flags = address.Kind | 2048 | 524288
+        const fd = openSocket(address.Family, flags, address.Protocol)
+        if fd < 0 { return fd }
+        if connectSocket(fd, address.Address, address.Length) == 0 { return fd }
+        discard closeSocket(fd)
+        return -1
+    }
+}
+
+fn connectAddresses(&state SocketState, head *void) bool {
+    // SAFETY: the resolver list remains live and the socket state is exclusive.
+    unsafe {
+        var entry = head
+        while !isNull(entry) {
+            const candidate = pointerCast<*const AddressInfo>(entry)
+            const fd = openConnectedSocket(candidate)
+            if fd >= 0 { return adoptSocket(&state, fd, candidate) }
+            entry = (*candidate).Next
+        }
+        return false
+    }
+}
+
+fn resolveConnection(conn usize) u32 {
+    // SAFETY: the worker exclusively owns the connection and resolver result.
+    unsafe {
+        const state = connectionSocket(conn)
+        const name = (*tlsState(conn)).Name
+        var portText [6]u8 = [0, 0, 0, 0, 0, 0]
+        var addresses = AddressList { Head = null<*void>() }
+        if !resolveAddresses(name, (*state).Port, &portText, &addresses) {
+            return 5
+        }
+        const connected = connectAddresses(&(*state), addresses.Head)
+        freeAddresses(addresses.Head)
+        if !connected { return 6 }
+        return 0
+    }
+}
+
+fn releaseSocket(conn usize) void {
+    // SAFETY: the worker is closing its socket and no task can still use it.
+    unsafe {
+        const fd = (*connectionSocket(conn)).Fd
+        if fd >= 0 { discard closeSocket(fd) }
+    }
+}

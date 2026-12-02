@@ -2,8 +2,11 @@ package fotone.webview
 
 import std.text as text
 
+/// Permission store table and entry for a WebKit permission.
 struct PortalEntry {
+    /// Terminated portal table name.
     Table *const u8
+    /// Terminated resource identifier.
     ID *const u8
 }
 
@@ -20,16 +23,30 @@ extern c fn portalStore(
 fn permissionEntry(kind u8) PortalEntry {
     // SAFETY: all table and ID names are terminated string literals.
     unsafe {
-        if kind == 1 { return PortalEntry { Table = cString("devices") ID = cString("camera") } }
-        if kind == 2 {
-            return PortalEntry { Table = cString("devices") ID = cString("microphone") }
+        if kind == 1 {
+            return PortalEntry {
+                Table = cString("devices") ID = cString("camera")
+            }
         }
-        if kind == 3 { return PortalEntry { Table = cString("location") ID = cString("location") } }
-        return PortalEntry { Table = cString("notifications") ID = cString("notification") }
+        if kind == 2 {
+            return PortalEntry {
+                Table = cString("devices") ID = cString("microphone")
+            }
+        }
+        if kind == 3 {
+            return PortalEntry {
+                Table = cString("location") ID = cString("location")
+            }
+        }
+        return PortalEntry {
+            Table = cString("notifications") ID = cString("notification")
+        }
     }
 }
 
-extern c fn PermissionValue(first String) i32 as fotone_webview_permission_value {
+/// Map a portal value to ask, deny or allow.
+extern c fn PermissionValue(first String) i32
+    as fotone_webview_permission_value {
     if text.IsEmpty(first) || text.Equal(first, "ask") return -1
     if text.Equal(first, "no") || text.Equal(first, "NONE") return 0
     1
@@ -38,10 +55,12 @@ extern c fn PermissionValue(first String) i32 as fotone_webview_permission_value
 fn permissionLookup(app *const u8, kind u8) i32 {
     if kind < 1 || kind > 4 return -1
     const entry = permissionEntry(kind)
-    // SAFETY: the app identifier is borrowed through the synchronous portal lookup.
+    // SAFETY: the synchronous portal lookup borrows the application ID.
     unsafe { return portalLookup(entry.Table, entry.ID, app) }
 }
 
+/// Combine portal decisions for the requested permissions.
+/// SAFETY: app is a readable NUL-terminated application ID.
 extern c fn PermissionDecision(app *const u8, first u8, second u8) i32
 as fotone_webview_permission_decision {
     if first == 0 return -1
@@ -53,11 +72,13 @@ as fotone_webview_permission_decision {
     1
 }
 
+/// Write an application permission to the portal store.
+/// SAFETY: app is a readable NUL-terminated application ID.
 extern c fn StorePermission(app *const u8, kind u8, allow bool) void
 as fotone_webview_store_permission {
     if kind < 1 || kind > 4 return
     const entry = permissionEntry(kind)
-    // SAFETY: the names are terminated and the adapter copies app into its request.
+    // SAFETY: the names are terminated and the adapter copies app.
     unsafe {
         const location = kind == 3
         var value = cString("no")

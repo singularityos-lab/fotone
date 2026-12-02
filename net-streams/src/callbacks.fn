@@ -1,0 +1,112 @@
+package fotone.streams
+
+/// Native nghttp3 byte vector returned for a header name or value.
+struct HeaderVector {
+    /// Borrowed start of the bytes.
+    Bytes *const u8
+    /// Number of bytes.
+    Length usize
+}
+
+extern c fn headerVector(buffer *const void, &out HeaderVector) void
+    as fotone_h3_header_vector
+extern c fn sinkHeader(
+    request *void,
+    name *const u8,
+    nameLength usize,
+    value *const u8,
+    valueLength usize
+) void as fotone_h3_sink_header
+extern c fn sinkData(request *void, data *const u8, size usize) void
+    as fotone_h3_sink_data
+extern c fn sinkFinish(conn *void, request *void, ok bool) void
+    as fotone_h3_sink_finish
+extern c fn consumeCredit(conn *void, stream i64, size usize) void
+    as fotone_h3_consume_credit
+
+fn headerBuffer() HeaderVector {
+    // SAFETY: the native adapter initializes the vector before it is read.
+    unsafe { return HeaderVector { Bytes = null<*const u8>() Length = 0 } }
+}
+
+/// Forward a received header while the native buffers are still live.
+/// SAFETY: nghttp3 owns both buffers until this callback returns.
+extern c fn ReceiveHeader(
+    http3 *void,
+    stream i64,
+    token i32,
+    name *const void,
+    value *const void,
+    flags u8,
+    conn *void,
+    request *void
+) i32 as fotone_h3_callback_header {
+    if isNull(request) { return 0 }
+    var key = headerBuffer()
+    var field = headerBuffer()
+    headerVector(name, &key)
+    headerVector(value, &field)
+    sinkHeader(request, key.Bytes, key.Length, field.Bytes, field.Length)
+    0
+}
+
+/// Restore credit and forward received bytes to the request sink.
+/// SAFETY: data borrows size readable bytes for this callback.
+extern c fn ReceiveBody(
+    http3 *void,
+    stream i64,
+    data *const u8,
+    size usize,
+    conn *void,
+    request *void
+) i32 as fotone_h3_callback_data {
+    consumeCredit(conn, stream, size)
+    if !isNull(request) { sinkData(request, data, size) }
+    0
+}
+
+/// Restore credit after a deferred HTTP/3 read.
+/// SAFETY: conn is the live connection supplied to nghttp3.
+extern c fn DeferredConsume(
+    http3 *void,
+    stream i64,
+    size usize,
+    conn *void,
+    request *void
+) i32 as fotone_h3_callback_deferred {
+    consumeCredit(conn, stream, size)
+    0
+}
+
+/// Finish a request when its peer ends the stream.
+/// SAFETY: a non-null request belongs to the live connection.
+extern c fn EndResponse(http3 *void, stream i64, conn *void, request *void) i32
+    as fotone_h3_callback_end {
+    if !isNull(request) { sinkFinish(conn, request, true) }
+    0
+}
+
+/// Fail any unfinished request whose HTTP/3 stream closes.
+/// SAFETY: a non-null request belongs to the live connection.
+extern c fn CloseResponse(
+    http3 *void,
+    stream i64,
+    code u64,
+    conn *void,
+    request *void
+) i32 as fotone_h3_callback_close {
+    if !isNull(request) { sinkFinish(conn, request, false) }
+    0
+}
+
+/// The client does not retain request data for HTTP/3 acknowledgments.
+/// SAFETY: the callback does not dereference its native pointer arguments.
+extern c fn AckedRequest(
+    http3 *void,
+    stream i64,
+    size u64,
+    conn *void,
+    request *void
+) i32 as fotone_h3_callback_acked {
+    0
+}

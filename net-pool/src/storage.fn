@@ -1,26 +1,35 @@
 package fotone.pool
 
+/// GLib-backed array of request or host handles.
 struct Slots {
+    /// Allocation owned by the array.
     Items *usize
+    /// Number of live slots.
     Count usize
+    /// Number of allocated slots.
     Capacity usize
 }
 
-extern c fn tryReserve(items *usize, count usize, stride usize) *usize as g_try_realloc_n
+extern c fn tryReserve(items *usize, count usize, stride usize) *usize
+    as g_try_realloc_n
 extern c fn freeItems(items *void) void as g_free
 extern c fn readAtomic(&value i32) i32 as g_atomic_int_get
 extern c fn addAtomic(&value i32) void as g_atomic_int_inc
 extern c fn dropAtomic(&value i32) i32 as g_atomic_int_dec_and_test
 
 fn reserve(&slots Slots, stride usize) bool {
-    // SAFETY: the owner holds exclusive access to slots and its GLib allocation.
+    // SAFETY: the caller owns the slots and their GLib allocation.
     unsafe {
         if slots.Count < slots.Capacity { return true }
         const maximum usize = 18446744073709551615
         if slots.Count == maximum { return false }
         var capacity usize = 8
         if slots.Count > 0 {
-            capacity = if slots.Count > maximum / 2 { slots.Count + 1 } else { slots.Count * 2 }
+            capacity = if slots.Count > maximum / 2 {
+                slots.Count + 1
+            } else {
+                slots.Count * 2
+            }
         }
         const items = tryReserve(slots.Items, capacity, stride)
         if isNull(items) { return false }
@@ -35,7 +44,9 @@ fn put(items *usize, index usize, value usize) void {
     unsafe { *(items + index) = value }
 }
 
-extern c fn Push(&slots Slots, item usize, stride usize) bool as fotone_pool_slots_push {
+/// Append a handle, preserving the array on allocation failure.
+extern c fn Push(&slots Slots, item usize, stride usize) bool
+    as fotone_pool_slots_push {
     if !reserve(&slots, stride) { return false }
     // SAFETY: reserve has made at least one free slot available.
     unsafe {
@@ -45,7 +56,9 @@ extern c fn Push(&slots Slots, item usize, stride usize) bool as fotone_pool_slo
     true
 }
 
-extern c fn SwapRemove(&slots Slots, index usize) usize as fotone_pool_slots_swap_remove {
+/// Remove a handle by filling its slot with the last handle.
+extern c fn SwapRemove(&slots Slots, index usize) usize
+    as fotone_pool_slots_swap_remove {
     // SAFETY: only live positions are read and written under exclusive access.
     unsafe {
         if index >= slots.Count { return 0 }
@@ -56,6 +69,7 @@ extern c fn SwapRemove(&slots Slots, index usize) usize as fotone_pool_slots_swa
     }
 }
 
+/// Free the array and reset its fields.
 extern c fn Dispose(&slots Slots) void as fotone_pool_slots_dispose {
     // SAFETY: the caller holds the sole reference to the allocation.
     unsafe {
@@ -66,24 +80,29 @@ extern c fn Dispose(&slots Slots) void as fotone_pool_slots_dispose {
     }
 }
 
+/// Atomically increment a reference count.
 extern c fn Retain(&count i32) void as fotone_pool_ref_inc {
     addAtomic(&count)
 }
 
+/// Drop a reference and report whether it was the last one.
 extern c fn Release(&count i32) bool as fotone_pool_ref_drop {
     dropAtomic(&count) != 0
 }
 
+/// Read a reference count or flag atomically.
 extern c fn ReadRef(&count i32) i32 as fotone_pool_ref_read {
     readAtomic(&count)
 }
 
+/// Read a live slot, or return zero when it is absent.
 extern c fn ItemAt(&slots Slots, index usize) usize as fotone_pool_slots_at {
     if index >= slots.Count { return 0 }
-    // SAFETY: index is within the live entries and the owner holds the queue lock.
+    // SAFETY: index is live and the owner holds the queue lock.
     unsafe { return *(slots.Items + index) }
 }
 
+/// Find a handle, or return the live count when absent.
 extern c fn IndexOf(&slots Slots, item usize) usize as fotone_pool_slots_find {
     var i usize = 0
     while i < slots.Count {
@@ -93,14 +112,19 @@ extern c fn IndexOf(&slots Slots, item usize) usize as fotone_pool_slots_find {
     i
 }
 
+/// Owned response bytes with spare allocation capacity.
 struct ByteBuffer {
+    /// Allocation owned by the buffer.
     Data *u8
+    /// Number of initialized bytes.
     Count usize
+    /// Allocation size in bytes.
     Capacity usize
 }
 
 extern c fn reserveBytes(data *u8, count usize) *u8 as g_try_realloc
-extern c fn copyBytes(target *void, source *const void, count usize) *void as memcpy
+extern c fn copyBytes(target *void, source *const void, count usize) *void
+    as memcpy
 extern c fn updateAtomic(&value i32, before i32, after i32) i32
     as g_atomic_int_compare_and_exchange
 
@@ -121,6 +145,8 @@ fn growBytes(&buffer ByteBuffer, needed usize) bool {
     true
 }
 
+/// Append response bytes, preserving the buffer on failure.
+/// SAFETY: source has count readable bytes and cannot alias the buffer.
 extern c fn AppendBytes(&buffer ByteBuffer, source *const u8, count usize) bool
 as fotone_pool_append_bytes {
     if count == 0 { return true }
@@ -128,12 +154,13 @@ as fotone_pool_append_bytes {
     if count > maximum - buffer.Count { return false }
     const needed = buffer.Count + count
     if !growBytes(&buffer, needed) { return false }
-    // SAFETY: there is space for the new bytes and the source is independent of the buffer.
+    // SAFETY: the target has room and source and target do not overlap.
     unsafe { discard copyBytes(buffer.Data + buffer.Count, source, count) }
     buffer.Count = needed
     true
 }
 
+/// Free the response buffer and reset its fields.
 extern c fn DisposeBytes(&buffer ByteBuffer) void as fotone_pool_dispose_bytes {
     // SAFETY: the owner holds the last reference to the GLib allocation.
     unsafe {
@@ -144,6 +171,7 @@ extern c fn DisposeBytes(&buffer ByteBuffer) void as fotone_pool_dispose_bytes {
     buffer.Capacity = 0
 }
 
+/// Set the cancellation flag and report whether it was set.
 extern c fn CancelFlag(&flag i32) bool as fotone_pool_cancel_flag {
     updateAtomic(&flag, 0, 1) == 0
 }

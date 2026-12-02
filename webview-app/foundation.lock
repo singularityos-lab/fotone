@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.webapp 0.1.0
+target linux
+native c fotone_webapp - sha256:a696582d517b9733d867136d4b1e62ed3c29776a80c6c0dbe427417380e6bc12

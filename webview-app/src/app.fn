@@ -1,0 +1,92 @@
+package fotone.webapp
+
+extern c fn parseUri(uri *const u8, flags u32, errorOut *void)
+    *void as g_uri_parse
+extern c fn uriHost(uri *void) *const u8 as g_uri_get_host
+extern c fn releaseUri(uri *void) void as g_uri_unref
+extern c fn allocate(size usize) *u8 as g_malloc
+extern c fn free(value *u8) void as g_free
+extern c fn startString(initial *const u8) *void as g_string_new
+extern c fn appendString(builder *void, text *const u8)
+    *void as g_string_append
+extern c fn finishString(builder *void, freeSegment i32)
+    *u8 as g_string_free
+
+fn slugByte(byte u8) u8 {
+    if byte >= 65 && byte <= 90 return byte + 32
+    if byte >= 97 && byte <= 122 return byte
+    if byte >= 48 && byte <= 57 return byte
+    95
+}
+
+/// Write a lowercase ASCII application slug and return its length.
+/// SAFETY: host is readable for size bytes and out is writable for capacity
+/// bytes. Both buffers are valid for the duration of the call.
+extern c fn Slug(
+    out *u8,
+    capacity usize,
+    host *const u8,
+    size usize
+) usize as fotone_webapp_slug {
+    var count = size
+    if count > capacity { count = capacity }
+    // SAFETY: both slices have at least count bytes.
+    unsafe {
+        var index usize = 0
+        while index < count {
+            *(out + index) = slugByte(*(host + index))
+            index += 1
+        }
+    }
+    count
+}
+
+/// Derive a GLib-owned application ID from a URI, or return null.
+/// SAFETY: uri points to a readable NUL-terminated string.
+extern c fn AppId(uri *const u8) *u8 as fotone_webapp_id {
+    // SAFETY: the URI owns host, and buffer fits the slug and its NUL.
+    unsafe {
+        const parsed = parseUri(uri, 0, null<*void>())
+        if isNull(parsed) return null<*u8>()
+        const host = uriHost(parsed)
+        if isNull(host) {
+            releaseUri(parsed)
+            return null<*u8>()
+        }
+        const buffer = allocate(129)
+        var count usize = 0
+        while count < 128 && *(host + count) != 0 { count += 1 }
+        Slug(buffer, 128, host, count)
+        const builder = startString(cString("dev.sinty.webapp."))
+        *(buffer + count) = 0
+        appendString(builder, buffer)
+        free(buffer)
+        releaseUri(parsed)
+        return finishString(builder, 0)
+    }
+}
+
+/// Render the desktop entry in a GLib-owned string.
+/// SAFETY: id, name and uri are readable NUL-terminated strings.
+extern c fn DesktopEntry(id *const u8, name *const u8, uri *const u8)
+    *u8 as fotone_webapp_desktop_entry {
+    // SAFETY: GLib copies each input into the builder.
+    unsafe {
+        const builder = startString(cString(
+            "[Desktop Entry]\nType=Application\nName="))
+        appendString(builder, name)
+        appendString(builder, cString("\nExec=fotone-viewer --app "))
+        appendString(builder, id)
+        appendString(builder, cString(" "))
+        appendString(builder, uri)
+        appendString(builder, cString("\nIcon="))
+        appendString(builder, id)
+        appendString(builder, cString("\nStartupWMClass="))
+        appendString(builder, id)
+        appendString(builder, cString(
+            "\nCategories=Network;WebApp;\nX-Fotone-Uri="))
+        appendString(builder, uri)
+        appendString(builder, cString("\n"))
+        return finishString(builder, 0)
+    }
+}

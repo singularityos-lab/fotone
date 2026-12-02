@@ -1,6 +1,9 @@
 package fotone.webview
 
-extern c fn AccessiblePath(plug *const u8, length usize) usize as fotone_webview_accessible_path {
+/// Return the object path offset in a bus-name and path pair.
+/// SAFETY: plug is readable for length bytes.
+extern c fn AccessiblePath(plug *const u8, length usize) usize
+    as fotone_webview_accessible_path {
     const position = plugSeparator(plug, length)
     if position == 1 return 0
     position

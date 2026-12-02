@@ -1,0 +1,111 @@
+package fotone.streams
+
+/// Connection and request count for one CLI fetch.
+struct BatchState {
+    /// Live connection handle.
+    Conn usize
+    /// Number of successfully allocated request slots.
+    Count usize
+}
+
+extern c fn createBatch() usize as fotone_h3_batch_create
+extern c fn connectBatch(
+    batch usize,
+    raw String,
+    start u64,
+    end u64,
+    port u16
+) u32 as fotone_h3_batch_connect
+extern c fn releaseBatch(batch usize) void as fotone_h3_batch_release
+extern c fn allocateResponses(batch usize, count usize) bool
+    as fotone_h3_batch_responses
+extern c fn allocateRequests(batch usize, count usize) bool
+    as fotone_h3_batch_requests
+extern c fn batchState(batch usize) *BatchState as fotone_h3_batch_state
+extern c fn batchRequest(batch usize, index usize) usize
+    as fotone_h3_batch_request
+extern c fn batchResponse(batch usize, index usize) *const ResponseState
+    as fotone_h3_batch_response
+extern c fn handshakeDuration(conn usize) u64 as fotone_h3_handshake_duration
+
+/// Open a connection and publish its batch handle only on success.
+extern c fn OpenBatch(
+    raw String,
+    start u64,
+    end u64,
+    port u16,
+    &out usize
+) u32 as fotone_h3_batch_open {
+    const batch = createBatch()
+    if batch == 0 { return 10 }
+    const result = connectBatch(batch, raw, start, end, port)
+    if result != 0 {
+        releaseBatch(batch)
+        return result
+    }
+    out = batch
+    0
+}
+
+/// Reserve both response and request slots for the batch.
+extern c fn AllocateBatch(batch usize, count usize) u32
+    as fotone_h3_batch_allocate {
+    if !allocateResponses(batch, count) || !allocateRequests(batch, count) {
+        return 10
+    }
+    // SAFETY: batch owns the state for the lifetime of the CLI invocation.
+    unsafe { (*batchState(batch)).Count = count }
+    0
+}
+
+/// Submit all bound requests in order before starting the receive loop.
+extern c fn FetchBatch(batch usize, wait u64) u32 as fotone_h3_batch_fetch {
+    // SAFETY: every reserved request slot was bound before fetch.
+    unsafe {
+        const state = *batchState(batch)
+        var i usize = 0
+        while i < state.Count {
+            SubmitStream(state.Conn, batchRequest(batch, i))
+            i += 1
+        }
+        return FetchPackets(state.Conn, wait)
+    }
+}
+
+/// Read the status of a response slot after fetch.
+extern c fn BatchStatus(batch usize, index usize) u16
+    as fotone_h3_batch_status {
+    // SAFETY: index identifies a bound response in the live batch.
+    unsafe { return (*batchResponse(batch, index)).Status }
+}
+
+/// Read the completion outcome of a response slot after fetch.
+extern c fn BatchOk(batch usize, index usize) bool as fotone_h3_batch_ok {
+    // SAFETY: index identifies a bound response in the live batch.
+    unsafe { return (*batchResponse(batch, index)).Ok }
+}
+
+/// Read the retained byte count of a response slot after fetch.
+extern c fn BatchBytes(batch usize, index usize) usize
+    as fotone_h3_batch_bytes {
+    // SAFETY: index identifies a bound response in the live batch.
+    unsafe { return (*batchResponse(batch, index)).Bytes }
+}
+
+/// Read the connection handshake duration.
+extern c fn BatchHandshake(batch usize) u64 as fotone_h3_batch_handshake {
+    // SAFETY: batch owns a live connection until it is closed.
+    unsafe { return handshakeDuration((*batchState(batch)).Conn) }
+}
+
+/// Read the monotonic clock used by the transport.
+extern c fn BatchClock() u64 as fotone_h3_batch_clock {
+    clock()
+}
+
+/// Close the connection before releasing the batch arena.
+extern c fn CloseBatch(batch usize) void as fotone_h3_batch_close {
+    // SAFETY: batch owns a live connection until it is closed.
+    unsafe { CloseConnection((*batchState(batch)).Conn) }
+    releaseBatch(batch)
+}

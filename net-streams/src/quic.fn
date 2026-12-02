@@ -1,0 +1,182 @@
+package fotone.streams
+
+/// Address view stored by ngtcp2.
+struct QuicAddress {
+    /// Borrowed native socket address.
+    Address *void
+    /// Length of the socket address.
+    Length u32
+}
+
+/// Two socket addresses and optional user data in the native path layout.
+struct QuicPath {
+    /// Local endpoint.
+    Local QuicAddress
+    /// Remote endpoint.
+    Remote QuicAddress
+    /// Optional user data associated with the path.
+    User *void
+}
+
+/// Borrowed native slots used to create a QUIC client.
+struct QuicSetup {
+    /// Handle of the owning connection.
+    Conn usize
+    /// User pointer registered with the callback table.
+    User *void
+    /// Native output slot for the new connection.
+    Output *void
+    /// Native slot for the destination connection ID.
+    Destination *void
+    /// Native slot for the source connection ID.
+    Source *void
+    /// Endpoint storage owned by the connection.
+    Path *QuicPath
+    /// Native callback table.
+    Callbacks *const void
+    /// Native settings storage.
+    Settings *void
+    /// Native transport parameter storage.
+    Parameters *void
+    /// Requested QUIC protocol.
+    ProtocolVersion u32
+    /// Native callback ABI version.
+    CallbacksVersion i32
+    /// Native settings ABI version.
+    SettingsVersion i32
+    /// Native transport parameter ABI version.
+    ParametersVersion i32
+}
+
+/// Flow control and timeout defaults for a client connection.
+struct QuicPolicy {
+    /// Permitted remote unidirectional streams.
+    UnidirectionalStreams u64
+    /// Receive credit for a bidirectional stream.
+    BidirectionalData u64
+    /// Receive credit for a unidirectional stream.
+    UnidirectionalData u64
+    /// Total connection receive credit.
+    ConnectionData u64
+    /// Idle timeout in nanoseconds.
+    IdleTimeout u64
+}
+
+extern c fn randomBytes(level i32, data *u8, size usize) i32 as gnutls_rnd
+extern c fn initializeCid(cid *void, data *const u8, size usize) void
+    as ngtcp2_cid_init
+extern c fn defaultSettings(version i32, settings *void) void
+    as ngtcp2_settings_default_versioned
+extern c fn defaultParameters(version i32, parameters *void) void
+    as ngtcp2_transport_params_default_versioned
+extern c fn applyQuicPolicy(
+    settings *void,
+    parameters *void,
+    timestamp u64,
+    &policy QuicPolicy
+) void as fotone_quic_apply_policy
+extern c fn newQuicClient(
+    output *void,
+    destination *const void,
+    source *const void,
+    path *const QuicPath,
+    protocolVersion u32,
+    callbacksVersion i32,
+    callbacks *const void,
+    settingsVersion i32,
+    settings *const void,
+    parametersVersion i32,
+    parameters *const void,
+    allocator *const void,
+    user *void
+) i32 as ngtcp2_conn_client_new_versioned
+extern c fn setNativeTls(conn *void, session *void) void
+    as ngtcp2_conn_set_tls_native_handle
+
+fn randomCid(cid *void, size usize, &data [u8]) bool {
+    // SAFETY: the caller passes a 20-byte buffer and a bounded size.
+    unsafe {
+        if randomBytes(1, data.pointer, size) != 0 { return false }
+        initializeCid(cid, data.pointer, size)
+    }
+    true
+}
+
+fn fillCid(cid *void, size usize) bool {
+    if size > 20 { return false }
+    var data [20]u8 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    randomCid(cid, size, &data)
+}
+
+/// Fill a random buffer for the QUIC stack.
+/// SAFETY: data borrows size writable bytes from ngtcp2.
+extern c fn QuicRandom(data *u8, size usize, context *const void) void
+    as fotone_quic_random {
+    discard randomBytes(1, data, size)
+}
+
+/// Generate a new connection ID and reset token.
+/// SAFETY: ngtcp2 provides writable ID storage and a 16-byte reset token.
+extern c fn QuicNewCid(
+    quic *void,
+    cid *void,
+    token *u8,
+    size usize,
+    user *void
+) i32 as fotone_quic_new_cid {
+    if !fillCid(cid, size) || randomBytes(1, token, 16) != 0 { return -502 }
+    0
+}
+
+fn prepareQuicPath(&input QuicSetup) void {
+    // SAFETY: the live connection owns the socket addresses and path storage.
+    unsafe {
+        const endpoints = *connectionSocket(input.Conn)
+        *input.Path = QuicPath {
+            Local = QuicAddress {
+                Address = endpoints.Local Length = endpoints.LocalLength
+            }
+            Remote = QuicAddress {
+                Address = endpoints.Remote Length = endpoints.RemoteLength
+            }
+            User = null<*void>()
+        }
+    }
+}
+
+fn prepareQuicPolicy(&input QuicSetup) void {
+    defaultSettings(input.SettingsVersion, input.Settings)
+    const timestamp = clock()
+    defaultParameters(input.ParametersVersion, input.Parameters)
+    var policy = QuicPolicy {
+        UnidirectionalStreams = 3 BidirectionalData = 4194304
+        UnidirectionalData = 1048576 ConnectionData = 33554432
+        IdleTimeout = 30000000000
+    }
+    applyQuicPolicy(input.Settings, input.Parameters, timestamp, &policy)
+}
+
+/// Initialize the native QUIC client and bind its existing TLS session.
+extern c fn CreateQuicClient(&input QuicSetup) bool as fotone_quic_create {
+    prepareQuicPolicy(&input)
+    if !fillCid(input.Destination, 18) || !fillCid(input.Source, 17) {
+        return false
+    }
+    prepareQuicPath(&input)
+    // SAFETY: the native constructor borrows all records during this call.
+    unsafe {
+        const result = newQuicClient(
+            input.Output, input.Destination, input.Source, input.Path,
+            input.ProtocolVersion, input.CallbacksVersion, input.Callbacks,
+            input.SettingsVersion, input.Settings,
+            input.ParametersVersion, input.Parameters, null<*const void>(),
+            input.User
+        )
+        if result != 0 { return false }
+        const session = (*tlsState(input.Conn)).Session.Value
+        setNativeTls(quicTransport(input.Conn), session)
+    }
+    true
+}

@@ -1,36 +1,53 @@
 package fotone.pool
 
+/// Owned entry in a route bucket.
 struct RouteEntry {
+    /// Cached alternative and its deadlines.
     Value Route
+    /// Link to the next entry in the bucket.
     Next *void
+    /// Hash of the hostname bytes and origin port.
     Hash u64
+    /// Hostname allocation owned by the entry.
     Name *u8
+    /// Hostname length in bytes, excluding the terminator.
     Length usize
+    /// Origin port used for lookup.
     Port u16
 }
 
+/// Bucket storage accessed under the registry lock.
 struct RouteTable {
+    /// GLib allocation holding the bucket heads.
     Buckets **void
+    /// Number of live entries.
     Count usize
+    /// Bucket count, zero before the first insertion.
     Capacity usize
+    /// Native size of a route entry.
     EntrySize usize
+    /// Native stride of a bucket slot.
     PointerSize usize
 }
 
+/// Borrowed hostname and port used for one lookup.
 struct RouteKey {
+    /// Bytes borrowed for the lookup.
     Name *const u8
+    /// Number of readable hostname bytes.
     Length usize
+    /// Precomputed bucket hash.
     Hash u64
+    /// Origin port included in the hash.
     Port u16
 }
 
 extern c fn routeTable() *RouteTable as fotone_pool_route_table
-extern c fn readHost(value String, &key RouteKey) void as fotone_pool_read_route_host
 extern c fn allocateBuckets(count usize, size usize) **void as g_try_malloc0_n
 extern c fn allocateEntry(size usize) *RouteEntry as g_try_malloc0
-extern c fn allocateName(size usize) *u8 as g_try_malloc
-extern c fn routeEntry(raw *void) *RouteEntry as fotone_pool_route_entry
-extern c fn compareNames(left *const void, right *const void, count usize) i32 as memcmp
+extern c fn tryAllocate(size usize) *u8 as g_try_malloc
+extern c fn compareNames(left *const void, right *const void, count usize) i32
+    as memcmp
 
 fn portWidth(port u16) usize {
     if port < 10 { return 1 }
@@ -53,28 +70,20 @@ fn hashName(name *const u8, length usize, port u16) u64 {
     (hash * 33 + u64.From(port)) & 4294967295
 }
 
-fn emptyRouteKey() RouteKey {
-    // SAFETY: the empty key is initialized by readHost before any access to bytes.
-    unsafe { return RouteKey { Name = null<*const u8>() Length = 0 Hash = 0 Port = 0 } }
-}
-
-fn initRouteKey(host String, port u16, &key RouteKey) bool {
-    readHost(host, &key)
-    if key.Length > 299 - portWidth(port) { return false }
-    key.Hash = hashName(key.Name, key.Length, port)
-    key.Port = port
-    true
+fn routeKey(host *const u8, length usize, port u16) RouteKey {
+    const hash = hashName(host, length, port)
+    RouteKey { Name = host Length = length Hash = hash Port = port }
 }
 
 fn bucket(buckets **void, count usize, hash u64) **void {
-    // SAFETY: count is a nonzero power of two and the table owns all bucket slots.
+    // SAFETY: count is a power of two and the table owns every slot.
     unsafe { return buckets + (usize.From(hash) & (count - 1)) }
 }
 
 fn firstEntry(slot **void) *RouteEntry {
     // SAFETY: slot is a live bucket owned by this locked registry.
     unsafe {
-        return routeEntry(*slot)
+        return pointerCast<*RouteEntry>(*slot)
     }
 }
 
@@ -101,8 +110,12 @@ fn moveEntries(entry *RouteEntry, buckets **void, count usize) void {
 fn growTable(&table RouteTable) bool {
     const maximum usize = 18446744073709551615
     if table.Capacity > maximum / 2 { return false }
-    const count usize = if table.Capacity == 0 { 16 } else { table.Capacity * 2 }
-    // SAFETY: the new bucket array is initialized and the prior array is exclusive.
+    const count usize = if table.Capacity == 0 {
+        16
+    } else {
+        table.Capacity * 2
+    }
+    // SAFETY: the new array is initialized and the prior array is exclusive.
     unsafe {
         const buckets = allocateBuckets(count, table.PointerSize)
         if isNull(buckets) { return false }
@@ -122,15 +135,18 @@ fn routeMatches(entry *const RouteEntry, &key RouteKey) bool {
     // SAFETY: the entry owns its hostname and the lookup key remains borrowed.
     unsafe {
         const value = *entry
-        return value.Hash == key.Hash && value.Port == key.Port && value.Length == key.Length &&
-            (key.Length == 0 || compareNames(value.Name, key.Name, key.Length) == 0)
+        return value.Hash == key.Hash &&
+            value.Port == key.Port &&
+            value.Length == key.Length &&
+            (key.Length == 0 ||
+                compareNames(value.Name, key.Name, key.Length) == 0)
     }
 }
 
 fn nextEntry(entry *RouteEntry) *RouteEntry {
     // SAFETY: the caller holds the lock and has checked the entry is live.
     unsafe {
-        return routeEntry((*entry).Next)
+        return pointerCast<*RouteEntry>((*entry).Next)
     }
 }
 
@@ -152,7 +168,7 @@ fn allocateRoute(&key RouteKey, size usize) *RouteEntry {
     unsafe {
         const entry = allocateEntry(size)
         if isNull(entry) { return entry }
-        const name = allocateName(key.Length + 1)
+        const name = tryAllocate(key.Length + 1)
         if isNull(name) {
             freeItems(entry)
             return null<*RouteEntry>()
@@ -179,7 +195,9 @@ fn findRouteEntry(&table RouteTable, &key RouteKey) *RouteEntry {
 }
 
 fn insertRoute(&table RouteTable, &key RouteKey) *RouteEntry {
-    if table.Count == table.Capacity && !growTable(&table) { return noRouteEntry() }
+    if table.Count == table.Capacity && !growTable(&table) {
+        return noRouteEntry()
+    }
     // SAFETY: the registry lock serializes entry insertion and mutation.
     unsafe {
         const entry = allocateRoute(&key, table.EntrySize)
@@ -191,11 +209,16 @@ fn insertRoute(&table RouteTable, &key RouteKey) *RouteEntry {
     }
 }
 
-fn routeSlot(host String, port u16, create bool) *RouteEntry {
-    var key = emptyRouteKey()
+fn routeSlot(
+    host *const u8,
+    length usize,
+    port u16,
+    create bool
+) *RouteEntry {
+    if length > 299 - portWidth(port) { return noRouteEntry() }
+    var key = routeKey(host, length, port)
     // SAFETY: the registry lock covers all accesses to the native table slot.
     unsafe {
-        if !initRouteKey(host, port, &key) { return noRouteEntry() }
         const table = routeTable()
         const route = findRouteEntry(&(*table), &key)
         if !isNull(route) || !create { return route }
@@ -204,7 +227,7 @@ fn routeSlot(host String, port u16, create bool) *RouteEntry {
 }
 
 fn unlinkEntry(slot **void, previous *RouteEntry, entry *RouteEntry) void {
-    // SAFETY: the predecessor and the current entry are live under the registry lock.
+    // SAFETY: both entries are live under the registry lock.
     unsafe {
         const next = nextEntry(entry)
         if isNull(previous) {
@@ -234,9 +257,9 @@ fn removeFromBucket(slot **void, &key RouteKey) bool {
     false
 }
 
-fn removeRoute(host String, port u16) void {
-    var key = emptyRouteKey()
-    if !initRouteKey(host, port, &key) { return }
+fn removeRoute(host *const u8, length usize, port u16) void {
+    if length > 299 - portWidth(port) { return }
+    var key = routeKey(host, length, port)
     // SAFETY: the caller holds the registry lock while unlinking an entry.
     unsafe {
         const table = routeTable()

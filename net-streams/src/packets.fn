@@ -1,63 +1,255 @@
 package fotone.streams
 
-extern c fn preparePacket(writer usize) bool as fotone_packet_prepare
-extern c fn writePacket(writer usize) i64 as fotone_packet_write
-extern c fn blockStream(writer usize) void as fotone_packet_block
-extern c fn shutStream(writer usize) void as fotone_packet_shut
-extern c fn hasOffset(writer usize) bool as fotone_packet_has_offset
-extern c fn advanceOffset(writer usize) bool as fotone_packet_advance_offset
-extern c fn sendPacket(writer usize, size i64) void as fotone_packet_send
-extern c fn receivePacket(reader usize) i64 as fotone_packet_receive
-extern c fn ingestPacket(reader usize, size i64) i32 as fotone_packet_ingest
-extern c fn flushConnection(conn usize) u32 as fotone_packet_flush_connection
-extern c fn receiveConnection(conn usize) u32 as fotone_packet_receive_connection
-extern c fn connectionExpiry(conn usize) u64 as fotone_packet_connection_expiry
-extern c fn clock() u64 as fotone_packet_clock
-extern c fn deadlineReached(expiry u64, now u64) bool as fotone_net_deadline_reached
-extern c fn waitExceeded(start u64, now u64, limit u64) bool as fotone_net_wait_exceeded
-extern c fn handleExpiry(conn usize, now u64) bool as fotone_packet_handle_expiry
-extern c fn hasRequests(conn usize) bool as fotone_packet_has_requests
-extern c fn pollConnection(conn usize) bool as fotone_packet_poll_connection
+/// Mid-flush state and borrowed native buffers for one packet writer.
+struct PacketWriter {
+    /// QUIC connection writing packets.
+    Quic *void
+    /// HTTP/3 connection, null until the handshake completes.
+    Http3 *void
+    /// Native path output from ngtcp2.
+    Path *void
+    /// Native packet metadata output from ngtcp2.
+    Info *void
+    /// Pinned packet metadata version.
+    Version i32
+    /// Buffer receiving one datagram.
+    Data *u8
+    /// Writable byte capacity of Data.
+    Capacity usize
+    /// Native vector storage receiving HTTP/3 stream data.
+    Vectors *void
+    /// Number of vector slots.
+    VectorCapacity usize
+    /// Monotonic time for this flush.
+    Timestamp u64
+    /// Native flag allowing another stream write.
+    MoreFlag u32
+    /// Native flag marking the end of the stream.
+    FinFlag u32
+    /// Stream selected for the current write.
+    Stream i64
+    /// Whether this write ends the stream.
+    Fin i32
+    /// Number of populated vectors.
+    Count usize
+    /// Bytes accepted by ngtcp2, or -1 when none were selected.
+    Written isize
+}
 
-fn retryWrite(writer usize, result i64, blocked i64, shut i64, more i64) u32 {
+/// Borrowed native packet records for receive processing.
+struct PacketReader {
+    /// QUIC connection receiving datagrams.
+    Quic *void
+    /// Path of the received datagrams.
+    Path *const void
+    /// Zeroed native receive metadata.
+    Info *const void
+    /// Pinned packet metadata version.
+    Version i32
+}
+
+extern c fn dataLeft(quic *void) u64 as ngtcp2_conn_get_max_data_left
+extern c fn writeVectors(
+    http3 *void,
+    &stream i64,
+    &fin i32,
+    vectors *void,
+    capacity usize
+) isize as nghttp3_conn_writev_stream
+extern c fn writeNativePacket(
+    quic *void,
+    path *void,
+    version i32,
+    info *void,
+    data *u8,
+    capacity usize,
+    &written isize,
+    flags u32,
+    stream i64,
+    vectors *const void,
+    count usize,
+    timestamp u64
+) isize as ngtcp2_conn_writev_stream_versioned
+extern c fn readNativePacket(
+    quic *void,
+    path *const void,
+    version i32,
+    info *const void,
+    data *const u8,
+    size usize,
+    timestamp u64
+) i32 as ngtcp2_conn_read_pkt_versioned
+extern c fn blockStream(http3 *void, stream i64) void
+    as nghttp3_conn_block_stream
+extern c fn shutStream(http3 *void, stream i64) void
+    as nghttp3_conn_shutdown_stream_write
+extern c fn commitOffset(http3 *void, stream i64, size usize) i32
+    as nghttp3_conn_add_write_offset
+extern c fn sendPacket(fd i32, data *const u8, size usize, flags i32) isize
+    as send
+extern c fn receivePacket(fd i32, data *u8, size usize, flags i32) isize
+    as recv
+extern c fn flushConnection(conn usize) u32 as fotone_packet_flush_connection
+extern c fn receiveConnection(conn usize) u32
+    as fotone_packet_receive_connection
+extern c fn connectionExpiry(quic *void) u64 as ngtcp2_conn_get_expiry
+extern c fn handleExpiry(quic *void, timestamp u64) i32
+    as ngtcp2_conn_handle_expiry
+extern c fn packetTimeout(expiry u64, now u64, cap u64) u64
+    as fotone_net_poll_timeout
+extern c fn deadlineReached(expiry u64, now u64) bool
+    as fotone_net_deadline_reached
+extern c fn waitExceeded(start u64, now u64, limit u64) bool
+    as fotone_net_wait_exceeded
+
+
+/// Linux timespec used to obtain monotonic packet timestamps.
+struct PacketTime {
+    /// Seconds since the monotonic clock's origin.
+    Seconds i64
+    /// Nanosecond remainder.
+    Nanoseconds i64
+}
+
+/// Native poll descriptor for the connected UDP socket.
+struct PacketPoll {
+    /// Connected socket to check.
+    Fd i32
+    /// Requested poll mask.
+    Events i16
+    /// Poll result mask.
+    Returned i16
+}
+
+extern c fn monotonicTime(clockId i32, &time PacketTime) i32
+    as clock_gettime
+extern c fn pollSocket(&descriptor PacketPoll, count usize, waitMs i32) i32
+    as poll
+
+extern c fn clock() u64 as fotone_transport_clock {
+    var time = PacketTime { Seconds = 0 Nanoseconds = 0 }
+    discard monotonicTime(1, &time)
+    const seconds = u64.From(time.Seconds) else { return 0 }
+    const nanos = u64.From(time.Nanoseconds) else { return 0 }
+    seconds * 1000000000 + nanos
+}
+
+fn pollConnection(conn usize) bool {
+    // SAFETY: the worker holds the connected socket during this call.
+    unsafe {
+        const fd = (*connectionSocket(conn)).Fd
+        var descriptor = PacketPoll { Fd = fd Events = 1 Returned = 0 }
+        const expiry = connectionExpiry(quicTransport(conn))
+        const wait = i32.From(packetTimeout(expiry, clock(), 200)) else {
+            return false
+        }
+        return pollSocket(&descriptor, 1, wait) > 0
+    }
+}
+
+fn preparePacket(&writer PacketWriter) bool {
+    writer.Stream = -1
+    writer.Fin = 0
+    writer.Count = 0
+    if isNull(writer.Http3) || dataLeft(writer.Quic) == 0 { return true }
+    var stream i64 = -1
+    var fin i32 = 0
+    const count = writeVectors(
+        writer.Http3, &stream, &fin, writer.Vectors, writer.VectorCapacity
+    )
+    const length = usize.From(count) else { return false }
+    writer.Stream = stream
+    writer.Fin = fin
+    writer.Count = length
+    true
+}
+
+fn writePacket(&writer PacketWriter) isize {
+    const finalFlag u32 = if writer.Fin != 0 { writer.FinFlag } else { 0 }
+    var written isize = -1
+    const result = writeNativePacket(
+        writer.Quic, writer.Path, writer.Version, writer.Info,
+        writer.Data, writer.Capacity, &written, writer.MoreFlag | finalFlag,
+        writer.Stream, writer.Vectors, writer.Count, writer.Timestamp
+    )
+    writer.Written = written
+    result
+}
+
+fn advanceOffset(&writer PacketWriter) bool {
+    const written = usize.From(writer.Written) else { return false }
+    commitOffset(writer.Http3, writer.Stream, written) == 0
+}
+
+fn retryWrite(
+    &writer PacketWriter,
+    result i64,
+    blocked i64,
+    shut i64,
+    more i64
+) u32 {
     if result == blocked {
-        blockStream(writer)
+        blockStream(writer.Http3, writer.Stream)
         return 0
     }
     if result == shut {
-        shutStream(writer)
+        shutStream(writer.Http3, writer.Stream)
         return 0
     }
     if result == more {
-        if advanceOffset(writer) { return 0 }
+        if advanceOffset(&writer) { return 0 }
         return 2
     }
     1
 }
 
-extern c fn FlushPackets(writer usize, blocked i64, shut i64, more i64) u32
-as fotone_foundation_flush_packets {
+/// Send packets until the transport has no writable data.
+/// SAFETY: the writer's native buffers are live for the complete flush.
+extern c fn FlushPackets(
+    &writer PacketWriter,
+    fd i32,
+    blocked i64,
+    shut i64,
+    more i64
+) u32 as fotone_foundation_flush_packets {
     while true {
-        if !preparePacket(writer) { return 2 }
-        const size = writePacket(writer)
+        if !preparePacket(&writer) { return 2 }
+        const size = writePacket(&writer)
         if size < 0 {
-            const result = retryWrite(writer, size, blocked, shut, more)
+            const result = retryWrite(
+                &writer, i64.From(size), blocked, shut, more
+            )
             if result != 0 { return result }
             continue
         }
-        if hasOffset(writer) && !advanceOffset(writer) { return 2 }
+        if writer.Written >= 0 && !isNull(writer.Http3) {
+            if !advanceOffset(&writer) { return 2 }
+        }
         if size == 0 { return 0 }
-        sendPacket(writer, size)
+        const length = usize.From(size) else { return 1 }
+        discard sendPacket(fd, writer.Data, length, 0)
     }
     0
 }
 
-extern c fn ReceivePackets(reader usize, draining i32, closing i32) u32
-as fotone_foundation_receive_packets {
+/// Read available datagrams and pass them to the QUIC connection.
+/// SAFETY: data borrows capacity writable bytes in the reader.
+extern c fn ReceivePackets(
+    &reader PacketReader,
+    fd i32,
+    data *u8,
+    capacity usize,
+    draining i32,
+    closing i32
+) u32 as fotone_foundation_receive_packets {
     while true {
-        const size = receivePacket(reader)
+        const size = receivePacket(fd, data, capacity, 0)
         if size <= 0 { return 0 }
-        const result = ingestPacket(reader, size)
+        const length = usize.From(size) else { return 1 }
+        const result = readNativePacket(
+            reader.Quic, reader.Path, reader.Version, reader.Info, data, length,
+            clock()
+        )
         if result == draining || result == closing { return 3 }
         if result != 0 { return 1 }
     }
@@ -65,12 +257,15 @@ as fotone_foundation_receive_packets {
 }
 
 fn expireConnection(conn usize) bool {
-    const expiry = connectionExpiry(conn)
+    const quic = quicTransport(conn)
+    const expiry = connectionExpiry(quic)
     if !deadlineReached(expiry, clock()) { return true }
-    handleExpiry(conn, clock())
+    handleExpiry(quic, clock()) == 0
 }
 
-extern c fn TickPackets(conn usize, readable bool) u32 as fotone_foundation_tick_packets {
+/// Process expiry and input, then send any pending packets.
+extern c fn TickPackets(conn usize, readable bool) u32
+    as fotone_foundation_tick_packets {
     if readable {
         const received = receiveConnection(conn)
         if received != 0 { return received }
@@ -81,7 +276,9 @@ extern c fn TickPackets(conn usize, readable bool) u32 as fotone_foundation_tick
     flushConnection(conn)
 }
 
-extern c fn FetchPackets(conn usize, limit u64) u32 as fotone_foundation_fetch_packets {
+/// Drive the connection until requests finish or time runs out.
+extern c fn FetchPackets(conn usize, limit u64) u32
+    as fotone_foundation_fetch_packets {
     const flushed = flushConnection(conn)
     if flushed != 0 { return flushed }
     const start = clock()

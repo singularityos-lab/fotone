@@ -374,13 +374,13 @@ pub fn build(b: *std.Build) void {
     b.step("foundation-net", "build the Foundation HTTP/3 route policy").dependOn(&native_net.step);
 
     const native_pool, const pool_output = foundationLibrary(b, foundation, target, cross, "net-pool", "foundation-pool", &.{
-        "src/events.fn", "src/registry.fn", "src/route-table.fn", "src/routes.fn", "src/storage.fn", "src/tasks.fn", "src/worker.fn",
+        "src/events.fn", "src/host.fn", "src/registry.fn", "src/route-table.fn", "src/routes.fn", "src/storage.fn", "src/tasks.fn", "src/worker.fn",
     }, true);
     const pool_archive = pool_output.path(b, "lib/libfotone_pool.a");
     b.step("foundation-pool", "build the Foundation HTTP/3 worker").dependOn(&native_pool.step);
 
     const native_streams, const streams_output = foundationLibrary(b, foundation, target, cross, "net-streams", "foundation-streams", &.{
-        "src/connection.fn", "src/http3.fn", "src/lifecycle.fn", "src/packets.fn",
+        "src/batch.fn", "src/callbacks.fn", "src/connection.fn", "src/http3.fn", "src/lifecycle.fn", "src/packets.fn", "src/quic-events.fn", "src/quic.fn", "src/response.fn", "src/socket.fn", "src/submission.fn",
     }, true);
     const streams_archive = streams_output.path(b, "lib/libfotone_streams.a");
     b.step("foundation-streams", "build the Foundation HTTP/3 streams").dependOn(&native_streams.step);
@@ -469,6 +469,9 @@ pub fn build(b: *std.Build) void {
     stage_ocdm.step.dependOn(&stage.step);
     b.step("engine", "fetch, patch and build WPE WebKit").dependOn(&stage_ocdm.step);
 
+    const native_platform, const platform_output = foundationLibrary(b, foundation, target, cross, "platform", "foundation-platform", &.{ "src/display-drm.fn", "src/display-egl.fn", "src/display.fn", "src/screen.fn", "src/toplevel.fn", "src/view-accessible.fn", "src/view-cursor.fn", "src/view.fn" }, true);
+    const platform_archive = platform_output.path(b, "lib/libfotone_platform.a");
+    b.step("foundation-platform", "build the Foundation platform archive").dependOn(&native_platform.step);
     const platform = b.addLibrary(.{
         .name = "fotone",
         .linkage = .dynamic,
@@ -476,6 +479,7 @@ pub fn build(b: *std.Build) void {
         .root_module = platformModule(b, "platform/fotone.zig", target, optimize, src, out, ocdm),
         .use_llvm = true,
     });
+    platform.root_module.addObjectFile(platform_archive);
     platform.installHeader(b.path("platform/fotone.h"), "fotone/fotone.h");
     b.installArtifact(platform);
 
@@ -488,8 +492,18 @@ pub fn build(b: *std.Build) void {
     const webview_archive = webview_output.path(b, "lib/libfotone_webview.a");
     b.step("foundation-webview", "build the Foundation webview archive").dependOn(&native_webview.step);
 
+    const native_webapp, const webapp_output = foundationLibrary(b, foundation, target, cross, "webview-app", "foundation-webapp", &.{ "src/app.fn", "src/icon.fn", "src/install.fn" }, true);
+    const webapp_archive = webapp_output.path(b, "lib/libfotone_webapp.a");
+    b.step("foundation-webapp", "build the Foundation web app archive").dependOn(&native_webapp.step);
+
+    const native_print, const print_output = foundationLibrary(b, foundation, target, cross, "webview-print", "foundation-print", &.{ "src/job.fn", "src/print.fn" }, true);
+    const print_archive = print_output.path(b, "lib/libfotone_print.a");
+    b.step("foundation-print", "build the Foundation print archive").dependOn(&native_print.step);
+
     const webview_mod = webviewModule(b, "webview/sitwebview.zig", target, optimize, src, out, ocdm);
     linkWebviewFoundation(b, webview_mod, webview_archive);
+    webview_mod.addObjectFile(webapp_archive);
+    webview_mod.addObjectFile(print_archive);
     webview_mod.linkLibrary(platform);
     const webview = b.addLibrary(.{
         .name = "sitwebview",
@@ -642,8 +656,11 @@ pub fn build(b: *std.Build) void {
     b.step("bump", "move the upstream pin to the newest stable WPE WebKit release").dependOn(&bump.step);
 
     const t = b.addTest(.{ .root_module = platformModule(b, "platform/fotone.zig", target, optimize, src, out, ocdm), .use_llvm = true });
+    t.root_module.addObjectFile(platform_archive);
     const wt_mod = webviewModule(b, "webview/sitwebview.zig", target, optimize, src, out, ocdm);
     linkWebviewFoundation(b, wt_mod, webview_archive);
+    wt_mod.addObjectFile(webapp_archive);
+    wt_mod.addObjectFile(print_archive);
     wt_mod.linkLibrary(platform);
     const wt = b.addTest(.{ .root_module = wt_mod, .use_llvm = true });
     const pt_mod = webviewModule(b, "proxy/proxy.zig", target, optimize, src, out, ocdm);

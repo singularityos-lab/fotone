@@ -4,16 +4,22 @@ import std.format as format
 import std.json as json
 import std.text as text
 
+/// Progress through a page's extracted text.
 struct Translation {
+    /// Index of the first untranslated string.
     Next u64
+    /// Exclusive end of the current request.
     End u64
+    /// Exclusive end of the range retried one string at a time.
     SingleUntil u64
 }
 
 extern c fn addText(job usize, value String) void as fotone_translate_add_text
 extern c fn textCount(job usize) u64 as fotone_translate_text_count
-extern c fn sourceText(job usize, index u64) String as fotone_translate_source_text
-extern c fn requestText(job usize, value String) void as fotone_translate_request
+extern c fn sourceText(job usize, index u64) String
+    as fotone_translate_source_text
+extern c fn requestText(job usize, value String) void
+    as fotone_translate_request
 extern c fn applyText(job usize, value String) void as fotone_translate_apply
 extern c fn dropTranslation(job usize) void as fotone_translate_drop
 
@@ -30,7 +36,9 @@ fn appendTranslations(job usize, &items json.Array) bool {
     true
 }
 
-extern c fn LoadTranslation(job usize, raw String) bool as fotone_webview_load_translation {
+/// Load the page's extracted text from a JSON string array.
+extern c fn LoadTranslation(job usize, raw String) bool
+    as fotone_webview_load_translation {
     const value = json.Parse(raw) else { return false }
     match value {
         Array(items): {
@@ -72,7 +80,9 @@ fn buildRequest(job usize, from u64, end u64) Option<String> {
     .Some(value)
 }
 
-extern c fn TranslateNext(job usize, &state Translation) void as fotone_webview_translate_next {
+/// Send the next request or release a finished job.
+extern c fn TranslateNext(job usize, &state Translation) void
+    as fotone_webview_translate_next {
     const count = textCount(job)
     if state.Next >= count {
         dropTranslation(job)
@@ -137,7 +147,12 @@ fn replacement(job usize, index u64, translated String) Option<String> {
     .Some(encoded)
 }
 
-fn writeReplacement(&builder text.Builder, job usize, index u64, translated String) bool {
+fn writeReplacement(
+    &builder text.Builder,
+    job usize,
+    index u64,
+    translated String
+) bool {
     match replacement(job, index, translated) {
         Some(encoded): {
             return writeTranslation(&builder, encoded)
@@ -147,12 +162,19 @@ fn writeReplacement(&builder text.Builder, job usize, index u64, translated Stri
     false
 }
 
-fn writeBatchReplacements(&builder text.Builder, job usize, &state Translation, value String) bool {
+fn writeBatchReplacements(
+    &builder text.Builder,
+    job usize,
+    &state Translation,
+    value String
+) bool {
     const bytes = text.ByteLen(value)
     var start u64 = 0
     var index = state.Next
     while index < state.End {
-        if index > state.Next && !writeTranslation(&builder, ",") { return false }
+        if index > state.Next && !writeTranslation(&builder, ",") {
+            return false
+        }
         const end = lineEnd(value, start, bytes)
         const translated = trimLine(value, start, end)
         if !writeReplacement(&builder, job, index, translated) { return false }
@@ -162,21 +184,32 @@ fn writeBatchReplacements(&builder text.Builder, job usize, &state Translation, 
     true
 }
 
-fn renderReplacements(job usize, &state Translation, value String) Option<String> {
+fn renderReplacements(
+    job usize,
+    &state Translation,
+    value String
+) Option<String> {
     var builder = text.NewBuilder()
     if !writeTranslation(&builder, "[") { return .None }
     if state.End - state.Next == 1 {
         if !writeReplacement(&builder, job, state.Next, value) { return .None }
     } else {
-        if !writeBatchReplacements(&builder, job, &state, value) { return .None }
+        if !writeBatchReplacements(&builder, job, &state, value) {
+            return .None
+        }
     }
     if !writeTranslation(&builder, "]") { return .None }
     const encoded = builder.Finish() else { return .None }
     .Some(encoded)
 }
 
-extern c fn Translated(job usize, &state Translation, value String, ok bool) void
-as fotone_webview_translated {
+/// Apply a translation result or retry a mismatched batch individually.
+extern c fn Translated(
+    job usize,
+    &state Translation,
+    value String,
+    ok bool
+) void as fotone_webview_translated {
     const count = state.End - state.Next
     var apply = ok
     if count > 1 && translationLines(value) != count { apply = false }

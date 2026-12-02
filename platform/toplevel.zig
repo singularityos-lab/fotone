@@ -5,11 +5,15 @@ const display = @import("display.zig");
 
 pub const FullscreenFunc = ?*const fn (?*c.WPEToplevel, c.gboolean, c.gpointer) callconv(.c) c.gboolean;
 
-pub const Toplevel = extern struct {
-    parent: c.WPEToplevel,
-    fullscreen: FullscreenFunc,
+const Fullscreen = extern struct {
+    callback: FullscreenFunc,
     data: c.gpointer,
     destroy: c.GDestroyNotify,
+};
+
+pub const Toplevel = extern struct {
+    parent: c.WPEToplevel,
+    fullscreen: Fullscreen,
 };
 
 const Class = extern struct {
@@ -35,9 +39,7 @@ fn of(p: anytype) *Toplevel {
 }
 
 fn setFullscreen(toplevel: [*c]c.WPEToplevel, on: c.gboolean) callconv(.c) c.gboolean {
-    const t = of(toplevel);
-    const f = t.fullscreen orelse return 0;
-    return f(toplevel, on, t.data);
+    return fotone_platform_request_fullscreen(&of(toplevel).fullscreen, toplevel, on);
 }
 
 fn getScreen(toplevel: [*c]c.WPEToplevel) callconv(.c) [*c]c.WPEScreen {
@@ -45,17 +47,10 @@ fn getScreen(toplevel: [*c]c.WPEToplevel) callconv(.c) [*c]c.WPEScreen {
     return &s.parent;
 }
 
-fn clearFunc(t: *Toplevel) void {
-    if (t.destroy) |d| d(t.data);
-    t.fullscreen = null;
-    t.data = null;
-    t.destroy = null;
-}
-
 var parent_class: ?*c.GObjectClass = null;
 
 fn dispose(o: [*c]c.GObject) callconv(.c) void {
-    clearFunc(of(o));
+    fotone_platform_clear_handler(&of(o).fullscreen);
     parent_class.?.dispose.?(o);
 }
 
@@ -68,12 +63,35 @@ fn classInit(klass: c.gpointer, _: c.gpointer) callconv(.c) void {
     tc.get_screen = getScreen;
 }
 
-const Size = struct { w: c_int, h: c_int };
+const Size = extern struct { w: c_int, h: c_int };
 
-fn resizeView(_: ?*c.WPEToplevel, v: ?*c.WPEView, data: c.gpointer) callconv(.c) c.gboolean {
-    const s: *const Size = @ptrCast(@alignCast(data));
-    c.wpe_view_resized(v, s.w, s.h);
-    return 0;
+extern fn fotone_platform_configure([*c]c.WPEToplevel, c_int, c_int, f64) void;
+extern fn fotone_platform_resize_view(?*c.WPEToplevel, ?*c.WPEView, c.gpointer) c.gboolean;
+extern fn fotone_platform_request_fullscreen(*const Fullscreen, [*c]c.WPEToplevel, c.gboolean) c.gboolean;
+extern fn fotone_platform_clear_handler(*Fullscreen) void;
+extern fn fotone_platform_set_handler(*Fullscreen, FullscreenFunc, c.gpointer, c.GDestroyNotify) void;
+extern fn fotone_platform_set_fullscreened([*c]c.WPEToplevel, c.gboolean) void;
+
+fn resizeViews(toplevel: [*c]c.WPEToplevel, size: *Size) callconv(.c) void {
+    c.wpe_toplevel_foreach_view(toplevel, @ptrCast(&fotone_platform_resize_view), size);
+}
+
+fn callFullscreen(func: FullscreenFunc, toplevel: [*c]c.WPEToplevel, on: c.gboolean, data: c.gpointer) callconv(.c) c.gboolean {
+    return func.?(toplevel, on, data);
+}
+
+fn destroyFullscreen(destroy: c.GDestroyNotify, data: c.gpointer) callconv(.c) void {
+    destroy.?(data);
+}
+
+comptime {
+    std.debug.assert(c.WPE_TOPLEVEL_STATE_FULLSCREEN == 1);
+    std.debug.assert(@sizeOf(Fullscreen) == 24);
+    std.debug.assert(@offsetOf(Fullscreen, "data") == 8);
+    std.debug.assert(@offsetOf(Fullscreen, "destroy") == 16);
+    @export(&resizeViews, .{ .name = "fotone_platform_resize_views", .visibility = .hidden });
+    @export(&callFullscreen, .{ .name = "fotone_platform_call_fullscreen", .visibility = .hidden });
+    @export(&destroyFullscreen, .{ .name = "fotone_platform_destroy_handler", .visibility = .hidden });
 }
 
 pub export fn fotone_toplevel_get_type() c.GType {
@@ -81,24 +99,15 @@ pub export fn fotone_toplevel_get_type() c.GType {
 }
 
 pub export fn fotone_toplevel_configure(toplevel: [*c]c.WPEToplevel, width: c_int, height: c_int, scale: f64) void {
-    c.wpe_toplevel_resized(toplevel, width, height);
-    if (scale > 0 and scale != c.wpe_toplevel_get_scale(toplevel)) c.wpe_toplevel_scale_changed(toplevel, scale);
-    var s: Size = .{ .w = width, .h = height };
-    c.wpe_toplevel_foreach_view(toplevel, @ptrCast(&resizeView), &s);
+    fotone_platform_configure(toplevel, width, height, scale);
 }
 
 pub export fn fotone_toplevel_set_fullscreen_func(toplevel: [*c]c.WPEToplevel, func: FullscreenFunc, data: c.gpointer, destroy: c.GDestroyNotify) void {
-    const t = of(toplevel);
-    clearFunc(t);
-    t.fullscreen = func;
-    t.data = data;
-    t.destroy = destroy;
+    fotone_platform_set_handler(&of(toplevel).fullscreen, func, data, destroy);
 }
 
 pub export fn fotone_toplevel_set_fullscreened(toplevel: [*c]c.WPEToplevel, on: c.gboolean) void {
-    const state = c.wpe_toplevel_get_state(toplevel);
-    const next = if (on != 0) state | c.WPE_TOPLEVEL_STATE_FULLSCREEN else state & ~@as(c.WPEToplevelState, c.WPE_TOPLEVEL_STATE_FULLSCREEN);
-    if (next != state) c.wpe_toplevel_state_changed(toplevel, next);
+    fotone_platform_set_fullscreened(toplevel, on);
 }
 
 fn grant(_: ?*c.WPEToplevel, on: c.gboolean, data: c.gpointer) callconv(.c) c.gboolean {

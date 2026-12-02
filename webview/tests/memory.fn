@@ -47,14 +47,22 @@ test "web processes share a quarter of the memory within bounds" {
 }
 
 test "only web processes of this app count" {
-    if !parseChild("4242 (WPEWebProcess) S 100 4242 4242 0 -1", 100) { fail("own child") }
-    if parseChild("4242 (WPEWebProcess) S 101 4242 4242 0 -1", 100) { fail("foreign child") }
-    if parseChild("4242 (WPENetworkProce) S 100 4242 4242 0 -1", 100) { fail("network process") }
+    if !parseChild("4242 (WPEWebProcess) S 100 4242 4242 0 -1", 100) {
+        fail("own child")
+    }
+    if parseChild("4242 (WPEWebProcess) S 101 4242 4242 0 -1", 100) {
+        fail("foreign child")
+    }
+    if parseChild("4242 (WPENetworkProce) S 100 4242 4242 0 -1", 100) {
+        fail("network process")
+    }
     if parseChild("4242 (a) b) S 100", 100) { fail("other process") }
 }
 
 test "pss is read from smaps_rollup" {
-    match parsePss("55d0-7ffd ---p 00000000 00:00 0 [rollup]\nRss: 201000 kB\nPss: 183412 kB\n") {
+    const input = "55d0-7ffd ---p 00000000 00:00 0 [rollup]\n" +
+        "Rss: 201000 kB\nPss: 183412 kB\n"
+    match parsePss(input) {
         Some(value): { if value != 183412 { fail("PSS value") } }
         None: { fail("missing PSS value") }
     }
@@ -66,7 +74,11 @@ test "pss is read from smaps_rollup" {
 
 test "budget overrides preserve the unsigned decimal syntax" {
     if overrideNumber("+1_024") != 1024 { fail("positive separated number") }
-    if overrideNumber("18446744073709551615") != 18446744073709551615 { fail("maximum value") }
+    if overrideNumber("18446744073709551615") != 18446744073709551615 {
+        fail("maximum value")
+    }
     if overrideNumber("18446744073709551616") != 0 { fail("overflow accepted") }
-    if overrideNumber("_12") != 0 || overrideNumber("12_") != 0 { fail("edge underscore") }
+    if overrideNumber("_12") != 0 || overrideNumber("12_") != 0 {
+        fail("edge underscore")
+    }
 }

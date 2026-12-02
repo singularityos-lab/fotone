@@ -1,0 +1,119 @@
+package fotone.streams
+
+/// Borrowed inputs for one submission to the HTTP/3 library.
+struct Submission {
+    /// Native HTTP/3 connection.
+    Http3 *void
+    /// Native request object passed back by stream callbacks.
+    Request *void
+    /// Stream ID assigned by the QUIC connection.
+    Id i64
+    /// Method bytes.
+    Method *const u8
+    /// Number of method bytes.
+    MethodLength usize
+    /// Authority bytes.
+    Authority *const u8
+    /// Number of authority bytes.
+    AuthorityLength usize
+    /// Request target bytes.
+    Path *const u8
+    /// Number of path bytes.
+    PathLength usize
+    /// Raw request header bytes.
+    Headers *const u8
+}
+
+/// ABI layout of an nghttp3 name-value entry.
+struct NativeHeader {
+    /// Borrowed header name.
+    Name *const u8
+    /// Borrowed header value.
+    Value *const u8
+    /// Number of name bytes.
+    NameLength usize
+    /// Number of value bytes.
+    ValueLength usize
+    /// nghttp3 name-value flags.
+    Flags u8
+}
+
+extern c fn requestHeaderSpans(request *void, offsets *u64, count u64) u64
+    as fotone_stream_request_header_spans
+extern c fn submitHttp3(
+    http3 *void,
+    id i64,
+    fields *const NativeHeader,
+    count usize,
+    reader *const void,
+    request *void
+) i32 as nghttp3_conn_submit_request
+
+fn header(
+    name *const u8,
+    nameLength usize,
+    value *const u8,
+    valueLength usize
+) NativeHeader {
+    NativeHeader {
+        Name = name Value = value NameLength = nameLength
+        ValueLength = valueLength Flags = 0
+    }
+}
+
+fn pseudoHeaders(input *const Submission, fields *NativeHeader) void {
+    // SAFETY: four entries are reserved and the input ranges stay live.
+    unsafe {
+        const info = *input
+        *fields = header(cString(":method"), len(":method"),
+            info.Method, info.MethodLength)
+        *(fields + 1) = header(cString(":scheme"), len(":scheme"),
+            cString("https"), len("https"))
+        *(fields + 2) = header(cString(":authority"), len(":authority"),
+            info.Authority, info.AuthorityLength)
+        *(fields + 3) = header(cString(":path"), len(":path"),
+            info.Path, info.PathLength)
+    }
+}
+
+fn writeHeaders(
+    source *const u8,
+    spans *const u64,
+    count usize,
+    fields *NativeHeader
+) void {
+    // SAFETY: the parser produced four ordered offsets for every header.
+    unsafe {
+        var index usize = 0
+        while index < count {
+            const span = spans + index * 4
+            const name = usize.From(*span)
+            const nameEnd = usize.From(*(span + 1))
+            const value = usize.From(*(span + 2))
+            const valueEnd = usize.From(*(span + 3))
+            *(fields + index) = header(
+                source + name, nameEnd - name,
+                source + value, valueEnd - value
+            )
+            index += 1
+        }
+    }
+}
+
+extern c fn submitHeaders(
+    input *const Submission,
+    fields *NativeHeader,
+    spans *u64
+) bool as fotone_stream_submit_headers {
+    // SAFETY: caller provides 48 entries and 44 spans for a synchronous call.
+    unsafe {
+        const info = *input
+        pseudoHeaders(input, fields)
+        const count = usize.From(requestHeaderSpans(info.Request, spans, 44))
+        writeHeaders(info.Headers, spans, count, fields + 4)
+        return submitHttp3(
+            info.Http3, info.Id, fields, count + 4,
+            null<*const void>(), info.Request
+        ) == 0
+    }
+}

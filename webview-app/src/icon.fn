@@ -1,0 +1,46 @@
+package fotone.webapp
+
+extern c fn pageIcons(web *void) *void as webkit_web_view_get_page_icons
+extern c fn iconCount(list *void) u32 as webkit_image_list_get_length
+extern c fn iconAt(list *void, i u32) *void as webkit_image_list_get
+extern c fn iconWidth(image *void) i32 as webkit_image_get_width
+extern c fn iconHeight(image *void) i32 as webkit_image_get_height
+extern c fn iconStride(image *void) u32 as webkit_image_get_stride
+extern c fn iconBytes(image *void) *void as webkit_image_as_bytes
+extern c fn createTexture(w i32, h i32, format i32, bytes *void, stride usize)
+    *void as gdk_memory_texture_new
+
+fn widestIcon(list *void) *void {
+    // SAFETY: the live WebKit list owns its images.
+    unsafe {
+        var best = null<*void>()
+        var width i32 = 0
+        var i u32 = 0
+        while i < iconCount(list) {
+            const image = iconAt(list, i)
+            const size = iconWidth(image)
+            if size > width {
+                width = size
+                best = image
+            }
+            i += 1
+        }
+        return best
+    }
+}
+
+/// Return an owned texture for the widest available page icon, or null.
+/// SAFETY: web is a live WebKitWebView on the owning thread.
+extern c fn PageIcon(web *void) *void as fotone_webapp_page_icon {
+    // SAFETY: the page owns the list and GDK retains the selected bytes.
+    unsafe {
+        const list = pageIcons(web)
+        if isNull(list) return null<*void>()
+        const image = widestIcon(list)
+        if isNull(image) return null<*void>()
+        const bytes = iconBytes(image)
+        if isNull(bytes) return null<*void>()
+        return createTexture(iconWidth(image), iconHeight(image), 0, bytes,
+            usize.From(iconStride(image)))
+    }
+}

@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.platform 0.1.0
+target linux
+native c fotone_platform - sha256:1920d4ea2d62fc67b1947dae2ecf944a19f4cd2e2b57281eb5dc776b3517cd09

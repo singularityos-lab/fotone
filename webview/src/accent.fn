@@ -33,7 +33,10 @@ fn accentRange(value f64) bool {
     value >= 0.0 && value <= 1.0
 }
 
-extern c fn AccentHex(r f64, g f64, b f64, out *u8) bool as fotone_webview_accent_hex {
+/// Write an RGB portal color as a lowercase hexadecimal string.
+/// SAFETY: out points to eight writable bytes.
+extern c fn AccentHex(r f64, g f64, b f64, out *u8) bool
+    as fotone_webview_accent_hex {
     if !accentRange(r) || !accentRange(g) || !accentRange(b) return false
     // SAFETY: the portal bridge supplies eight bytes for the terminated color.
     unsafe {

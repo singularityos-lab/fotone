@@ -1,0 +1,80 @@
+package fotone.platform
+
+/// Accessible object, current plug and optional host notification handler.
+struct AccessibleState {
+    /// Lazily created WPE accessible object.
+    Object *void
+    /// Owned NUL-terminated plug identifier.
+    Plug *u8
+    /// Host notification callback and its context.
+    Handler HostHandler
+}
+
+extern c fn newAccessible(target *void) *void
+    as fotone_platform_new_accessible
+extern c fn detachAccessible(object *void) void
+    as fotone_platform_detach_accessible
+extern c fn freeString(plug *void) void as g_free
+extern c fn duplicateString(plug *const u8) *u8 as g_strdup
+extern c fn callAccessible(
+    callback *const void,
+    target *void,
+    plug *const u8,
+    data *void
+) void as fotone_platform_call_accessible
+
+fn notifyAccessible(&state AccessibleState, target *void) void {
+    if !isNull(state.Handler.Callback) {
+        callAccessible(state.Handler.Callback, target, state.Plug,
+            state.Handler.Data)
+    }
+}
+
+/// Return the accessible object associated with the view.
+/// SAFETY: target owns this state on the UI thread.
+extern c fn GetAccessible(&state AccessibleState, target *void) *void
+    as fotone_platform_get_accessible {
+    if isNull(state.Object) { state.Object = newAccessible(target) }
+    state.Object
+}
+
+/// Replace the plug and notify the current host callback.
+/// SAFETY: plug is a native NUL-terminated string borrowed for this call.
+extern c fn BindAccessible(
+    &state AccessibleState,
+    target *void,
+    plug *const u8
+) void as fotone_platform_bind_accessible {
+    freeString(state.Plug)
+    state.Plug = duplicateString(plug)
+    notifyAccessible(&state, target)
+}
+
+/// Replace the host callback and deliver an already bound plug.
+/// SAFETY: callbacks have their native signatures and are live until cleared.
+extern c fn SetAccessible(
+    &state AccessibleState,
+    target *void,
+    callback *const void,
+    data *void,
+    destroy *const void
+) void as fotone_platform_set_accessible {
+    SetHostHandler(&state.Handler, callback, data, destroy)
+    if !isNull(state.Plug) { notifyAccessible(&state, target) }
+}
+
+/// Detach the object and release the owned plug and host callback.
+extern c fn ReleaseAccessible(&state AccessibleState) void
+    as fotone_platform_release_accessible {
+    ClearHostHandler(&state.Handler)
+    // SAFETY: cleared pointers no longer own a resource.
+    unsafe {
+        if !isNull(state.Object) {
+            detachAccessible(state.Object)
+            unrefObject(state.Object)
+            state.Object = null<*void>()
+        }
+        freeString(state.Plug)
+        state.Plug = null<*u8>()
+    }
+}

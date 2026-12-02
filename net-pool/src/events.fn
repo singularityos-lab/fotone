@@ -1,34 +1,356 @@
 package fotone.pool
 
-extern c fn appendTaskHeader(handle usize, value String) bool as fotone_pool_append_header
-extern c fn appendHeaderEnd(handle usize) bool as fotone_pool_append_header_end
-extern c fn taskResponded(handle usize) bool as fotone_pool_task_responded
-extern c fn markTaskResponded(handle usize) void as fotone_pool_task_mark_responded
-extern c fn taskHeaderLength(handle usize) usize as fotone_pool_task_header_length
-extern c fn postTaskResponse(handle usize) void as fotone_pool_task_post_response
-extern c fn postTaskData(handle usize, value String) void as fotone_pool_task_post_data
-extern c fn postTaskDone(handle usize, ok bool) void as fotone_pool_task_post_done
-
-extern c fn AppendHeader(handle usize, name String, value String) void
-as fotone_foundation_pool_header {
-    if !appendTaskHeader(handle, name) { return }
-    if !appendHeaderEnd(handle) { return }
-    if !appendTaskHeader(handle, value) { return }
-    discard appendHeaderEnd(handle)
+/// Request state shared with the host worker.
+struct PoolTask {
+    /// Atomic reference count.
+    Refs i32
+    /// Atomic cancellation flag.
+    Cancelled i32
+    /// GLib context that owns callback delivery.
+    Main *void
+    /// Receives the complete response headers.
+    Response extern c fn(*void, *const u8, usize) void
+    /// Receives one data chunk.
+    Data extern c fn(*void, *const u8, usize) void
+    /// Receives the completion status.
+    Done extern c fn(*void, i32) void
+    /// Caller data passed to each callback.
+    Context *void
+    /// Opaque transport request.
+    Request usize
+    /// Headers accumulated by the host worker.
+    Headers ByteBuffer
+    /// Whether header processing has ended.
+    Responded bool
 }
 
-fn respond(handle usize) void {
-    if taskResponded(handle) { return }
-    markTaskResponded(handle)
-    if taskHeaderLength(handle) > 0 { postTaskResponse(handle) }
+/// Callback destination borrowed while starting the request.
+struct TaskTarget {
+    /// GLib context that owns callback delivery.
+    Main *void
+    /// Receives the complete response headers.
+    Response extern c fn(*void, *const u8, usize) void
+    /// Receives one data chunk.
+    Data extern c fn(*void, *const u8, usize) void
+    /// Receives the completion status.
+    Done extern c fn(*void, i32) void
+    /// Caller data passed to each callback.
+    Context *void
 }
 
-extern c fn DeliverData(handle usize, value String) void as fotone_foundation_pool_data {
-    respond(handle)
-    postTaskData(handle, value)
+/// Length-delimited request data borrowed across the native boundary.
+struct RequestBytes {
+    /// HTTP method bytes.
+    Method *const u8
+    /// Size of the method.
+    MethodLength usize
+    /// Request target bytes.
+    Path *const u8
+    /// Size of the request target.
+    PathLength usize
+    /// NUL-delimited request headers.
+    Headers *const u8
+    /// Size of the headers, including field separators.
+    HeadersLength usize
 }
 
-extern c fn FinishDelivery(handle usize, ok bool) void as fotone_foundation_pool_done {
-    if ok { respond(handle) }
-    postTaskDone(handle, ok && taskResponded(handle))
+/// Callbacks supplied to the transport for this request.
+struct TransportSink {
+    /// Receives a borrowed header name and value.
+    Header extern c fn(usize, *const u8, usize, *const u8, usize) void
+    /// Receives borrowed body data.
+    Data extern c fn(usize, *const u8, usize) void
+    /// Receives the final transport status.
+    Done extern c fn(usize, bool) void
+}
+
+/// Callback scheduled on the caller's GLib context.
+struct PoolEvent {
+    /// Reference to the originating task.
+    Task *void
+    /// Response, data, or completion.
+    Kind u8
+    /// Bytes owned until GLib destroys the event.
+    Bytes ByteBuffer
+    /// Completion status.
+    Ok bool
+}
+
+extern c fn poolAddress(handle usize) *void as fotone_pool_address
+extern c fn poolHandle(raw *void) usize as fotone_pool_handle
+extern c fn requestTransport(
+    &bytes RequestBytes,
+    handle usize,
+    &sink TransportSink
+) usize as fotone_transport_request
+extern c fn freeTransport(handle usize) void as fotone_transport_request_free
+extern c fn submitTransport(connection usize, handle usize) void
+    as fotone_transport_submit
+extern c fn cancelTransport(connection usize, handle usize) void
+    as fotone_transport_cancel
+extern c fn transportFinished(handle usize) bool as fotone_transport_finished
+extern c fn invokeEvent(
+    context *void,
+    priority i32,
+    callback extern c fn(*void) i32,
+    data *void,
+    release extern c fn(*void) void
+) void as g_main_context_invoke_full
+
+fn appendHeaderEnd(&headers ByteBuffer) bool {
+    const maximum usize = 18446744073709551615
+    if headers.Count == maximum { return false }
+    const needed = headers.Count + 1
+    if !growBytes(&headers, needed) { return false }
+    // SAFETY: growth reserved the next byte in the caller's header buffer.
+    unsafe { *(headers.Data + headers.Count) = 0 }
+    headers.Count = needed
+    true
+}
+
+extern c fn deliverEvent(raw *void) i32 as fotone_pool_deliver_event {
+    // SAFETY: GLib holds the event and its task reference during delivery.
+    unsafe {
+        const event = pointerCast<*PoolEvent>(raw)
+        const request = pointerCast<*PoolTask>((*event).Task)
+        if ReadRef(&(*request).Cancelled) != 0 { return 0 }
+        const context = (*request).Context
+        const bytes = (*event).Bytes
+        const data = if isNull(bytes.Data) {
+            pointerCast<*const u8>(raw)
+        } else {
+            pointerCast<*const u8>(bytes.Data)
+        }
+        if (*event).Kind == 0 {
+            const response = (*request).Response
+            response(context, data, bytes.Count)
+            return 0
+        }
+        if (*event).Kind == 1 {
+            const chunk = (*request).Data
+            chunk(context, data, bytes.Count)
+            return 0
+        }
+        const done = (*request).Done
+        done(context, if (*event).Ok { 1 } else { 0 })
+        return 0
+    }
+}
+
+extern c fn releaseEvent(raw *void) void as fotone_pool_release_event {
+    // SAFETY: this GLib destroy callback owns the event and its reference.
+    unsafe {
+        const event = pointerCast<*PoolEvent>(raw)
+        DisposeBytes(&(*event).Bytes)
+        const request = pointerCast<*PoolTask>((*event).Task)
+        if Release(&(*request).Refs) { destroyPoolTask(request) }
+        freeItems(event)
+    }
+}
+
+fn destroyPoolTask(request *PoolTask) void {
+    // SAFETY: the caller holds the last reference or has not queued the task.
+    unsafe {
+        DisposeBytes(&(*request).Headers)
+        freeTransport((*request).Request)
+        freeItems(request)
+    }
+}
+
+fn allocateRequest(bytes *const RequestBytes, &owned RequestBytes) *u8 {
+    // SAFETY: bytes is readable and the new task owns its trailing bytes.
+    unsafe {
+        const input = *bytes
+        const maximum usize = 18446744073709551615
+        const start = sizeOf<PoolTask>()
+        if input.MethodLength > maximum - start { return null<*u8>() }
+        const pathOffset = start + input.MethodLength
+        if input.PathLength > maximum - pathOffset { return null<*u8>() }
+        const headersOffset = pathOffset + input.PathLength
+        if input.HeadersLength > maximum - headersOffset { return null<*u8>() }
+        const allocation = tryAllocate(headersOffset + input.HeadersLength)
+        if isNull(allocation) { return allocation }
+        const method = allocation + start
+        const path = allocation + pathOffset
+        const headers = allocation + headersOffset
+        if input.MethodLength != 0 {
+            discard copyBytes(method, input.Method, input.MethodLength)
+        }
+        if input.PathLength != 0 {
+            discard copyBytes(path, input.Path, input.PathLength)
+        }
+        if input.HeadersLength != 0 {
+            discard copyBytes(headers, input.Headers, input.HeadersLength)
+        }
+        owned.Method = method
+        owned.Path = path
+        owned.Headers = headers
+        return allocation
+    }
+}
+
+extern c fn newRequest(
+    bytes *const RequestBytes,
+    target *const TaskTarget
+) usize as fotone_pool_new_request {
+    // SAFETY: the allocation is private until the complete task is queued.
+    unsafe {
+        var owned = *bytes
+        const allocation = allocateRequest(bytes, &owned)
+        if isNull(allocation) { return 0 }
+        const handle = poolHandle(allocation)
+        var sink = TransportSink {
+            Header = AppendHeader Data = DeliverData Done = FinishDelivery
+        }
+        const transport = requestTransport(&owned, handle, &sink)
+        if transport == 0 {
+            freeItems(allocation)
+            return 0
+        }
+        const request = pointerCast<*PoolTask>(allocation)
+        const callbacks = *target
+        *request = PoolTask {
+            Refs = 2
+            Cancelled = 0
+            Main = callbacks.Main
+            Response = callbacks.Response
+            Data = callbacks.Data
+            Done = callbacks.Done
+            Context = callbacks.Context
+            Request = transport
+            Headers = ByteBuffer { Data = null<*u8>() Count = 0 Capacity = 0 }
+            Responded = false
+        }
+        return handle
+    }
+}
+
+fn requestAt(handle usize) *PoolTask {
+    // SAFETY: pool handles are created from live PoolTask allocations.
+    unsafe { return pointerCast<*PoolTask>(poolAddress(handle)) }
+}
+
+fn destroyRequest(handle usize) void {
+    destroyPoolTask(requestAt(handle))
+}
+
+fn retainRequest(handle usize) void {
+    // SAFETY: the caller holds a reference until the new reference is taken.
+    unsafe {
+        const request = requestAt(handle)
+        Retain(&(*request).Refs)
+    }
+}
+
+extern c fn dropTask(handle usize) void as fotone_pool_drop_task {
+    // SAFETY: the caller transfers a reference to the task.
+    unsafe {
+        const request = requestAt(handle)
+        if Release(&(*request).Refs) { destroyPoolTask(request) }
+    }
+}
+
+fn markCancelled(handle usize) bool {
+    // SAFETY: the caller holds a reference while setting the flag.
+    unsafe {
+        const request = requestAt(handle)
+        return CancelFlag(&(*request).Cancelled)
+    }
+}
+
+fn transportOf(handle usize) usize {
+    // SAFETY: the caller holds a reference to the task and its transport.
+    unsafe { return (*requestAt(handle)).Request }
+}
+
+fn submitTask(connection usize, request usize) void {
+    submitTransport(connection, transportOf(request))
+}
+
+fn cancelTask(connection usize, request usize) void {
+    cancelTransport(connection, transportOf(request))
+}
+
+fn taskFinished(request usize) bool {
+    transportFinished(transportOf(request))
+}
+
+extern c fn failTask(request usize) void as fotone_pool_fail_task {
+    cancelTransport(0, transportOf(request))
+    FinishDelivery(request, false)
+}
+
+fn postEvent(
+    request *PoolTask,
+    kind u8,
+    data *const u8,
+    length usize,
+    ok bool
+) void {
+    // SAFETY: the worker holds a task reference while scheduling the callback.
+    unsafe {
+        const allocation = tryAllocate(sizeOf<PoolEvent>())
+        if isNull(allocation) { return }
+        const event = pointerCast<*PoolEvent>(allocation)
+        *event = PoolEvent {
+            Task = request
+            Kind = kind
+            Bytes = ByteBuffer { Data = null<*u8>() Count = 0 Capacity = 0 }
+            Ok = ok
+        }
+        discard AppendBytes(&(*event).Bytes, data, length)
+        Retain(&(*request).Refs)
+        invokeEvent((*request).Main, 0, deliverEvent, event, releaseEvent)
+    }
+}
+
+/// Append a response header to the pending callback buffer.
+/// SAFETY: name and value point to readable bytes of the given lengths.
+extern c fn AppendHeader(
+    handle usize,
+    name *const u8,
+    nameLength usize,
+    value *const u8,
+    valueLength usize
+) void as fotone_foundation_pool_header {
+    // SAFETY: the transport worker owns the live task and its header buffer.
+    unsafe {
+        const request = requestAt(handle)
+        if !AppendBytes(&(*request).Headers, name, nameLength) { return }
+        if !appendHeaderEnd(&(*request).Headers) { return }
+        if !AppendBytes(&(*request).Headers, value, valueLength) { return }
+        discard appendHeaderEnd(&(*request).Headers)
+    }
+}
+
+fn respond(request *PoolTask) void {
+    // SAFETY: the worker owns the header buffer and response state.
+    unsafe {
+        if (*request).Responded { return }
+        (*request).Responded = true
+        const headers = (*request).Headers
+        if headers.Count > 0 {
+            postEvent(request, 0, headers.Data, headers.Count, false)
+        }
+    }
+}
+
+/// Post response headers before the first data callback.
+/// SAFETY: value points to length readable bytes for this call.
+extern c fn DeliverData(handle usize, value *const u8, length usize) void
+    as fotone_foundation_pool_data {
+    const request = requestAt(handle)
+    respond(request)
+    postEvent(request, 1, value, length, false)
+}
+
+/// Post the completion callback after any pending headers.
+extern c fn FinishDelivery(handle usize, ok bool) void
+    as fotone_foundation_pool_done {
+    // SAFETY: the transport still owns a reference to the task.
+    unsafe {
+        const request = requestAt(handle)
+        if ok { respond(request) }
+        postEvent(request, 2, null<*const u8>(), 0, ok && (*request).Responded)
+    }
 }

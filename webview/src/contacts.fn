@@ -2,19 +2,29 @@ package fotone.webview
 
 import std.text as text
 
+/// Location of one value in the decoded contact buffer.
 struct ContactRange {
+    /// Byte offset of the value.
     Start u16
+    /// Byte length of the value.
     Count u16
 }
 
+/// Borrowed buffers and write position for one decoded contact.
 struct ContactCard {
+    /// Table of offset and length pairs.
     At *u16
+    /// Output bytes shared by the decoded fields.
     Buffer *u8
+    /// Bytes already written to the output buffer.
     Used usize
 }
 
+/// Borrowed bytes of a vCard or unfolded property.
 struct VCardSpan {
+    /// Start of the borrowed input.
     Bytes *const u8
+    /// Readable length in bytes.
     Count usize
 }
 
@@ -33,7 +43,10 @@ fn cardSpan(value VCardSpan, start usize, end usize) VCardSpan {
 fn contactRange(at *u16, field usize) ContactRange {
     // SAFETY: each of the ten fields has two consecutive offsets.
     unsafe {
-        return ContactRange { Start = *(at + field * 2) Count = *(at + field * 2 + 1) }
+        return ContactRange {
+            Start = *(at + field * 2)
+            Count = *(at + field * 2 + 1)
+        }
     }
 }
 
@@ -64,7 +77,7 @@ fn putContact(&card ContactCard, field usize, value VCardSpan) void {
     var start = card.Used
     writeContact(&card, value)
     var end = card.Used
-    // SAFETY: the initialized range is within Buffer and the field is one of ten offsets.
+    // SAFETY: the range is within Buffer and field is below ten.
     unsafe {
         while start < end && *(card.Buffer + start) == 32 { start += 1 }
         while end > start && *(card.Buffer + end - 1) == 32 { end -= 1 }
@@ -119,6 +132,10 @@ fn contactProperty(&card ContactCard, line VCardSpan) void {
     }
     const key = cardSpan(line, start, end)
     const value = cardSpan(line, colon + 1, line.Count)
+    storeProperty(&card, key, value)
+}
+
+fn storeProperty(&card ContactCard, key VCardSpan, value VCardSpan) void {
     if vcardKey(key, "fn") {
         putContact(&card, 0, value)
     }
@@ -149,8 +166,10 @@ fn contactFullName(&card ContactCard, line *u8) void {
     const first = usize.From(given.Count)
     const last = usize.From(family.Count)
     const total = first + last + 1
-    if contactRange(card.At, 0).Count != 0 || total < 2 || total > 256 { return }
-    // SAFETY: both ranges refer to the initialized card buffer and the name fits in scratch.
+    if contactRange(card.At, 0).Count != 0 || total < 2 || total > 256 {
+        return
+    }
+    // SAFETY: both ranges are initialized and the name fits in scratch.
     unsafe {
         var i usize = 0
         while i < first {
@@ -160,13 +179,18 @@ fn contactFullName(&card ContactCard, line *u8) void {
         *(line + first) = 32
         i = 0
         while i < last {
-            *(line + first + 1 + i) = *(card.Buffer + usize.From(family.Start) + i)
+            const at = usize.From(family.Start) + i
+            *(line + first + 1 + i) = *(card.Buffer + at)
             i += 1
         }
         putContact(&card, 0, VCardSpan { Bytes = line Count = total })
     }
 }
 
+/// Decode a vCard into the caller's field table and return bytes used.
+/// SAFETY: at holds ten offset-length pairs, buffer holds 2048 bytes
+/// with used initialized bytes, data is readable for size bytes, and
+/// scratch holds 1024 writable bytes. Buffers must not overlap.
 extern c fn ParseVCard(
     at *u16,
     buffer *u8,
@@ -185,10 +209,12 @@ extern c fn ParseVCard(
         var end = next
         while end > start && cardByte(input, end - 1) == 13 { end -= 1 }
         var from = start
-        if start < end && (cardByte(input, start) == 32 || cardByte(input, start) == 9) {
+        if start < end &&
+            (cardByte(input, start) == 32 || cardByte(input, start) == 9) {
             from += 1
         } else {
-            contactProperty(&card, VCardSpan { Bytes = scratch Count = written })
+            const line = VCardSpan { Bytes = scratch Count = written }
+            contactProperty(&card, line)
             written = 0
         }
         // SAFETY: the incoming scratch buffer holds 1024 bytes.

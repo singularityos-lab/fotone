@@ -1,0 +1,130 @@
+package fotone.platform
+
+/// Entry in the native DRM node path array.
+struct DrmNode {
+    /// Borrowed native path.
+    Path *const u8
+}
+
+/// Prefix of the native DRM device record used for node selection.
+struct DrmDevice {
+    /// Native node paths indexed by DRM node type.
+    Nodes *const DrmNode
+    /// Mask of available node types.
+    Available i32
+}
+
+/// Slot returned in the DRM device array.
+struct DrmEntry {
+    /// Borrowed device owned by the enumeration.
+    Device *const DrmDevice
+}
+
+extern c fn drmDevices(flags u32, entries *DrmEntry, capacity i32) i32
+    as drmGetDevices2
+extern c fn freeDrmDevices(entries *DrmEntry, count i32) void
+    as drmFreeDevices
+extern c fn compareNodes(left *const u8, right *const u8) i32 as g_strcmp0
+extern c fn newDrmDevice(primary *const u8, render *const u8) *void
+    as wpe_drm_device_new
+extern c fn hasEglExtension(display *void, name *const u8) bool
+    as epoxy_has_egl_extension
+extern c fn openDisplayNode(node *const u8) i32 as fotone_platform_open_node
+extern c fn newGbmDevice(fd i32) *void as gbm_create_device
+extern c fn eglPlatformDisplay(platform u32, native *void) *void
+    as fotone_platform_egl_display
+extern c fn eglErrorDomain() u32 as wpe_egl_error_quark
+extern c fn setEglError(out *void, domain u32, code i32, message *const u8)
+    void as g_set_error_literal
+
+fn adoptDrmNode(&display DisplayState, device *const DrmDevice) bool {
+    // SAFETY: libdrm supplies the node array for this borrowed device.
+    unsafe {
+        const mask = (*device).Available
+        if (mask & 4) == 0 { return false }
+        const paths = (*device).Nodes
+        const render = (*(paths + 2)).Path
+        if !isNull(display.Node) && compareNodes(display.Node, render) != 0 {
+            return false
+        }
+        const primary = if (mask & 1) != 0 {
+            (*paths).Path
+        } else {
+            null<*const u8>()
+        }
+        display.Drm = newDrmDevice(primary, render)
+        if isNull(display.Node) { display.Node = duplicateString(render) }
+        return true
+    }
+}
+
+/// Discover a render node if a device has not already been selected.
+/// SAFETY: entries holds capacity writable native device slots.
+extern c fn ConnectDisplay(
+    &display DisplayState,
+    entries *DrmEntry,
+    capacity i32
+) i32 as fotone_platform_display_connect {
+    if !isNull(display.Drm) { return 1 }
+    const count = drmDevices(0, entries, capacity)
+    if count <= 0 { return 1 }
+    // SAFETY: libdrm initialized count entries within the supplied capacity.
+    unsafe {
+        const length = usize.From(count) else {
+            freeDrmDevices(entries, count)
+            return 1
+        }
+        var index usize = 0
+        while index < length {
+            if adoptDrmNode(&display, (*(entries + index)).Device) { break }
+            index += 1
+        }
+    }
+    freeDrmDevices(entries, count)
+    1
+}
+
+fn startGbm(&display DisplayState) bool {
+    if !isNull(display.Gbm) { return true }
+    const fd = openDisplayNode(display.Node)
+    if fd < 0 { return false }
+    const device = newGbmDevice(fd)
+    if isNull(device) {
+        discard closeDisplayFd(fd)
+        return false
+    }
+    display.Fd = fd
+    display.Gbm = device
+    true
+}
+
+fn eglGbm(&display DisplayState) *void {
+    // SAFETY: EGL_NO_DISPLAY is null and extension name is static.
+    unsafe {
+        if !isNull(display.Node) &&
+            hasEglExtension(null<*void>(), cString("EGL_KHR_platform_gbm")) &&
+            startGbm(&display) {
+            return eglPlatformDisplay(12759, display.Gbm)
+        }
+        return null<*void>()
+    }
+}
+
+/// Prefer GBM and fall back to a surfaceless EGL display.
+/// SAFETY: out is a writable native GError slot or null.
+extern c fn GetEglDisplay(&display DisplayState, out *void) *void
+    as fotone_platform_display_egl {
+    const device = eglGbm(&display)
+    if !isNull(device) { return device }
+    // SAFETY: EGL_NO_DISPLAY and the surfaceless native handle are null.
+    unsafe {
+        const name = cString("EGL_MESA_platform_surfaceless")
+        if hasEglExtension(null<*void>(), name) {
+            const fallback = eglPlatformDisplay(12765, null<*void>())
+            if !isNull(fallback) { return fallback }
+        }
+        setEglError(out, eglErrorDomain(), 0,
+            cString("no EGL display for the Sinty platform"))
+        return null<*void>()
+    }
+}

@@ -1,0 +1,135 @@
+package fotone.webapp
+
+/// NUL-terminated vector of up to five native path components.
+struct PathParts {
+    /// Base directory.
+    Base *const u8
+    /// First relative component.
+    First *const u8
+    /// Optional second component.
+    Second *const u8
+    /// Optional third component.
+    Third *const u8
+    /// Optional fourth component.
+    Fourth *const u8
+    /// Vector terminator.
+    End *const u8
+}
+
+extern c fn userData() *const u8 as g_get_user_data_dir
+extern c fn userCache() *const u8 as g_get_user_cache_dir
+extern c fn buildFilename(&parts PathParts) *u8 as g_build_filenamev
+extern c fn createDirectories(path *const u8, mode i32)
+    i32 as g_mkdir_with_parents
+extern c fn writeFile(path *const u8, text *const u8, size isize, error *void)
+    i32 as g_file_set_contents
+extern c fn savePng(icon *void, path *const u8)
+    i32 as gdk_texture_save_to_png
+extern c fn createSession(data *const u8, cache *const u8)
+    *void as webkit_network_session_new
+extern c fn cookieManager(session *void)
+    *void as webkit_network_session_get_cookie_manager
+extern c fn storeCookies(manager *void, filename *const u8, storage i32)
+    void as webkit_cookie_manager_set_persistent_storage
+
+fn pathWithSuffix(dir *const u8, id *const u8, suffix *const u8) *u8 {
+    // SAFETY: all inputs are terminated and GLib copies them.
+    unsafe {
+        const builder = startString(dir)
+        appendString(builder, cString("/"))
+        appendString(builder, id)
+        appendString(builder, suffix)
+        return finishString(builder, 0)
+    }
+}
+
+fn saveIcon(icon *void, id *const u8) void {
+    // SAFETY: icon is borrowed; the component list holds terminated strings.
+    unsafe {
+        var parts = PathParts {
+            Base = userData()
+            First = cString("icons")
+            Second = cString("hicolor")
+            Third = cString("256x256")
+            Fourth = cString("apps")
+            End = null<*const u8>()
+        }
+        const dir = buildFilename(&parts)
+        createDirectories(dir, 493)
+        const png = pathWithSuffix(dir, id, cString(".png"))
+        savePng(icon, png)
+        free(png)
+        free(dir)
+    }
+}
+
+/// Install a desktop entry and optional icon, returning its GLib-owned path.
+/// SAFETY: id, name and uri are terminated; icon is null or a live GdkTexture.
+/// error is null or points to a null-initialized GError pointer.
+extern c fn Install(
+    id *const u8,
+    name *const u8,
+    uri *const u8,
+    icon *void,
+    error *void
+) *u8 as fotone_webapp_install {
+    // SAFETY: the inputs are borrowed; each constructed path is owned.
+    unsafe {
+        var parts = PathParts {
+            Base = userData()
+            First = cString("applications")
+            Second = null<*const u8>()
+            Third = null<*const u8>()
+            Fourth = null<*const u8>()
+            End = null<*const u8>()
+        }
+        const dir = buildFilename(&parts)
+        createDirectories(dir, 493)
+        const file = pathWithSuffix(dir, id, cString(".desktop"))
+        const entry = DesktopEntry(id, name, uri)
+        const ok = writeFile(file, entry, -1, error)
+        free(entry)
+        free(dir)
+        if ok == 0 {
+            free(file)
+            return null<*u8>()
+        }
+        if !isNull(icon) { saveIcon(icon, id) }
+        return file
+    }
+}
+
+fn appDirectory(base *const u8, id *const u8) *u8 {
+    // SAFETY: the directory and app ID are terminated strings.
+    unsafe {
+        var parts = PathParts {
+            Base = base First = cString("fotone") Second = cString("apps")
+            Third = id Fourth = null<*const u8>() End = null<*const u8>()
+        }
+        return buildFilename(&parts)
+    }
+}
+
+/// Open an owned WebKit network session with persistent app-local cookies.
+/// SAFETY: id points to a readable NUL-terminated string.
+extern c fn Session(id *const u8) *void as fotone_webapp_session {
+    // SAFETY: WebKit copies the directory and cookie paths.
+    unsafe {
+        const data = appDirectory(userData(), id)
+        const cache = appDirectory(userCache(), id)
+        const session = createSession(data, cache)
+        if !isNull(session) {
+            var parts = PathParts {
+                Base = data First = cString("cookies.sqlite")
+                Second = null<*const u8>() Third = null<*const u8>()
+                Fourth = null<*const u8>() End = null<*const u8>()
+            }
+            const cookies = buildFilename(&parts)
+            storeCookies(cookieManager(session), cookies, 1)
+            free(cookies)
+        }
+        free(cache)
+        free(data)
+        return session
+    }
+}

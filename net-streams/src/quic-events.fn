@@ -1,0 +1,118 @@
+package fotone.streams
+
+/// Native reference that GnuTLS gives back to the QUIC crypto adapter.
+struct QuicCryptoRef {
+    /// Callback pointer owned by ngtcp2.
+    GetConnection *void
+    /// Owning Fotone connection pointer.
+    User *void
+}
+
+extern c fn quicUserHandle(user *void) usize as fotone_quic_user_handle
+
+fn quicStatus(ok bool) i32 {
+    if ok { return 0 }
+    -502
+}
+
+/// Return the QUIC connection registered with the TLS session.
+/// SAFETY: reference is the live native record installed during TLS setup.
+extern c fn CryptoConnection(ref *const QuicCryptoRef) *void
+    as fotone_quic_crypto_connection {
+    // SAFETY: ngtcp2 preserves the reference and user pointer during TLS.
+    unsafe { return quicTransport(quicUserHandle((*ref).User)) }
+}
+
+/// Start HTTP/3 after QUIC completes its handshake.
+/// SAFETY: user points to the live connection registered with ngtcp2.
+extern c fn QuicHandshake(quic *void, user *void) i32
+    as fotone_quic_handshake {
+    quicStatus(Handshake(quicUserHandle(user)))
+}
+
+/// Submit waiting requests when the peer permits more streams.
+/// SAFETY: user points to the live connection registered with ngtcp2.
+extern c fn QuicMoreStreams(quic *void, limit u64, user *void) i32
+    as fotone_quic_more_streams {
+    SubmitWaiting(quicUserHandle(user))
+    0
+}
+
+/// Forward stream data to the HTTP/3 connection.
+/// SAFETY: data borrows size readable bytes; user is the live connection.
+extern c fn QuicStreamData(
+    quic *void,
+    flags u32,
+    stream i64,
+    offset u64,
+    data *const u8,
+    size usize,
+    user *void,
+    request *void
+) i32 as fotone_quic_stream_data {
+    quicStatus(StreamData(quicUserHandle(user), stream, data, size, flags, 1))
+}
+
+/// Report acknowledged stream bytes to HTTP/3.
+/// SAFETY: user points to the live connection registered with ngtcp2.
+extern c fn QuicAcked(
+    quic *void,
+    stream i64,
+    offset u64,
+    size u64,
+    user *void,
+    request *void
+) i32 as fotone_quic_acked {
+    quicStatus(AcknowledgeStream(quicUserHandle(user), stream, size))
+}
+
+/// Forward the stream close and its HTTP/3 error code.
+/// SAFETY: user points to the live connection registered with ngtcp2.
+extern c fn QuicStreamClose(
+    quic *void,
+    flags u32,
+    stream i64,
+    code u64,
+    user *void,
+    request *void
+) i32 as fotone_quic_stream_close {
+    quicStatus(CloseStream(quicUserHandle(user), stream, code, flags,
+        1, 256, -110))
+}
+
+/// Stop reading a stream reset by the peer.
+/// SAFETY: user points to the live connection registered with ngtcp2.
+extern c fn QuicStreamReset(
+    quic *void,
+    stream i64,
+    finalSize u64,
+    code u64,
+    user *void,
+    request *void
+) i32 as fotone_quic_stream_reset {
+    quicStatus(ShutRead(quicUserHandle(user), stream))
+}
+
+/// Stop reading after a STOP_SENDING frame.
+/// SAFETY: user points to the live connection registered with ngtcp2.
+extern c fn QuicStopSending(
+    quic *void,
+    stream i64,
+    code u64,
+    user *void,
+    request *void
+) i32 as fotone_quic_stop_sending {
+    quicStatus(ShutRead(quicUserHandle(user), stream))
+}
+
+/// Resume HTTP/3 output after the peer restores stream credit.
+/// SAFETY: user points to the live connection registered with ngtcp2.
+extern c fn QuicCredit(
+    quic *void,
+    stream i64,
+    limit u64,
+    user *void,
+    request *void
+) i32 as fotone_quic_credit {
+    quicStatus(ResumeStream(quicUserHandle(user), stream))
+}

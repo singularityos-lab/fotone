@@ -1,31 +1,10 @@
 package fotone.pool
 
-struct TaskBatch {
-    Address usize
-    Count usize
-}
-
-extern c fn lockTasks(host usize) void as fotone_pool_lock_tasks
-extern c fn unlockTasks(host usize) void as fotone_pool_unlock_tasks
-extern c fn taskAt(host usize, queue u32, index usize) usize as fotone_pool_task_at
-extern c fn clearQueue(host usize, queue u32) void as fotone_pool_clear_queue
-extern c fn addLiveTask(host usize, request usize) bool as fotone_pool_add_live_task
-extern c fn removeLiveTask(host usize, request usize) bool as fotone_pool_remove_live_task
-extern c fn removeLiveAt(host usize, index usize) void as fotone_pool_remove_live_at
-extern c fn submitTask(connection usize, request usize) void as fotone_pool_submit_task
-extern c fn cancelTask(connection usize, request usize) void as fotone_pool_cancel_task
-extern c fn taskFinished(request usize) bool as fotone_pool_task_finished
-extern c fn failTask(request usize) void as fotone_pool_fail_task
-extern c fn dropTask(request usize) void as fotone_pool_drop_task
-extern c fn takeLiveBatch(host usize, &batch TaskBatch) void as fotone_pool_take_live_batch
-extern c fn batchTask(address usize, index usize) usize as fotone_pool_batch_task
-extern c fn freeBatch(address usize, count usize) void as fotone_pool_free_batch
-
-fn acceptIncoming(host usize, connection usize) void {
+fn acceptIncoming(&owner HostState, connection usize) void {
     var index usize = 0
-    var request = taskAt(host, 0, index)
+    var request = ItemAt(&owner.Incoming, index)
     while request != 0 {
-        if addLiveTask(host, request) {
+        if Push(&owner.Live, request, sizeOf<usize>()) {
             if connection != 0 { submitTask(connection, request) }
         }
         else {
@@ -33,58 +12,85 @@ fn acceptIncoming(host usize, connection usize) void {
             dropTask(request)
         }
         index += 1
-        request = taskAt(host, 0, index)
+        request = ItemAt(&owner.Incoming, index)
     }
-    clearQueue(host, 0)
+    owner.Incoming.Count = 0
 }
 
-fn applyCancellations(host usize, connection usize) void {
+fn applyCancellations(&owner HostState, connection usize) void {
     var index usize = 0
-    var request = taskAt(host, 1, index)
+    var request = ItemAt(&owner.Cancels, index)
     while request != 0 {
         cancelTask(connection, request)
-        if removeLiveTask(host, request) { dropTask(request) }
+        const found = IndexOf(&owner.Live, request)
+        if SwapRemove(&owner.Live, found) != 0 { dropTask(request) }
         dropTask(request)
         index += 1
-        request = taskAt(host, 1, index)
+        request = ItemAt(&owner.Cancels, index)
     }
-    clearQueue(host, 1)
+    owner.Cancels.Count = 0
 }
 
-fn reapFinished(host usize) void {
+fn reapFinished(&live Slots) void {
     var index usize = 0
-    var request = taskAt(host, 2, index)
+    var request = ItemAt(&live, index)
     while request != 0 {
         if taskFinished(request) {
-            removeLiveAt(host, index)
+            discard SwapRemove(&live, index)
             dropTask(request)
         }
         else {
             index += 1
         }
-        request = taskAt(host, 2, index)
+        request = ItemAt(&live, index)
     }
 }
 
-extern c fn TakeTasks(host usize, connection usize) void as fotone_foundation_pool_take_tasks {
+/// Apply pending submissions and cancellations under the task lock.
+extern c fn TakeTasks(host usize, connection usize) void
+    as fotone_foundation_pool_take_tasks {
     lockTasks(host)
-    acceptIncoming(host, connection)
-    applyCancellations(host, connection)
-    reapFinished(host)
+    // SAFETY: the three slots arrays are distinct and locked by the worker.
+    unsafe {
+        const owner = hostState(host)
+        acceptIncoming(&(*owner), connection)
+        applyCancellations(&(*owner), connection)
+        reapFinished(&(*owner).Live)
+    }
     unlockTasks(host)
 }
 
-extern c fn FailTasks(host usize) void as fotone_foundation_pool_fail_tasks {
-    var batch = TaskBatch { Address = 0 Count = 0 }
+fn takeSlots(&slots Slots) Slots {
+    const detached = Slots {
+        Items = slots.Items Count = slots.Count Capacity = slots.Capacity
+    }
+    const empty = emptySlots()
+    slots.Items = empty.Items
+    slots.Count = 0
+    slots.Capacity = 0
+    detached
+}
+
+fn detachLive(host usize) Slots {
     lockTasks(host)
-    takeLiveBatch(host, &batch)
-    unlockTasks(host)
+    // SAFETY: the task lock grants exclusive access to the live array.
+    unsafe {
+        const owner = hostState(host)
+        const detached = takeSlots(&(*owner).Live)
+        unlockTasks(host)
+        return detached
+    }
+}
+
+/// Fail unfinished detached requests and release their queue references.
+extern c fn FailTasks(host usize) void as fotone_foundation_pool_fail_tasks {
+    var batch = detachLive(host)
     var index usize = 0
     while index < batch.Count {
-        const request = batchTask(batch.Address, index)
+        const request = ItemAt(&batch, index)
         if !taskFinished(request) { failTask(request) }
         dropTask(request)
         index += 1
     }
-    freeBatch(batch.Address, batch.Count)
+    Dispose(&batch)
 }

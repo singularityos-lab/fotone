@@ -1,0 +1,205 @@
+package fotone.platform
+
+/// Native monotonic clock timestamp.
+struct ClockTime {
+    /// Whole seconds.
+    Seconds i64
+    /// Nanoseconds within the second.
+    Nanoseconds i64
+}
+
+extern c fn clockGet(id i32, &time ClockTime) i32 as clock_gettime
+extern c fn clockSleep(
+    id i32,
+    flags i32,
+    &time ClockTime,
+    remaining *void
+) i32 as clock_nanosleep
+extern c fn observerLive(observer *void, generation u32) bool
+    as fotone_screen_observer_live
+extern c fn observerVBlank(observer *void) bool
+    as fotone_screen_observer_vblank
+extern c fn observerPeriod(observer *void) i64
+    as fotone_screen_observer_period
+extern c fn observerSync(observer *void) void as fotone_screen_observer_sync
+
+/// Read the monotonic clock in nanoseconds.
+extern c fn ScreenClock() i64 as fotone_screen_clock {
+    var time = ClockTime { Seconds = 0 Nanoseconds = 0 }
+    discard clockGet(1, &time)
+    time.Seconds * 1000000000 + time.Nanoseconds
+}
+
+/// Sleep until an absolute monotonic deadline, retrying after interrupts.
+extern c fn ScreenSleep(deadline i64) void as fotone_screen_sleep {
+    const nanos = deadline % 1000000000
+    var time = ClockTime {
+        Seconds = deadline / 1000000000
+        Nanoseconds = if nanos < 0 { nanos + 1000000000 } else { nanos }
+    }
+    // SAFETY: the kernel does not require a remainder for absolute sleeps.
+    unsafe { while clockSleep(1, 1, &time, null<*void>()) == 4 {} }
+}
+
+/// Convert the refresh rate in millihertz to a period in nanoseconds.
+extern c fn ScreenPeriod(refresh i32) i64 as fotone_screen_period {
+    1000000000000 / i64.From(refresh)
+}
+
+/// Select the target CRTC in the native vblank request flags.
+extern c fn VBlankFlags(index i32) i32 as fotone_screen_vblank_flags {
+    if index == 0 { return 1 }
+    if index == 1 { return 536870913 }
+    1 | ((index << 1) & 62)
+}
+
+/// Run display sync for a single registered observer generation.
+/// SAFETY: the worker holds an observer reference until this loop returns.
+extern c fn RunScreen(observer *void, generation u32) void
+    as fotone_screen_run {
+    var deadline = ScreenClock()
+    while observerLive(observer, generation) {
+        if observerVBlank(observer) {
+            deadline = ScreenClock()
+        } else {
+            const period = observerPeriod(observer)
+            deadline += period
+            const current = ScreenClock()
+            if deadline < current {
+                deadline = current + period - (current - deadline) % period
+            }
+            ScreenSleep(deadline)
+        }
+        if observerLive(observer, generation) { observerSync(observer) }
+    }
+}
+
+/// Arguments owned by one display sync thread.
+struct ObserverJob {
+    /// Retained observer for the worker lifetime.
+    Observer *void
+    /// Observer generation that the worker is allowed to deliver.
+    Generation u32
+}
+
+extern c fn allocateJob(size usize) *void as malloc
+extern c fn freeJob(job *void) void as free
+extern c fn beginGeneration(observer *void) u32
+    as fotone_screen_begin_generation
+extern c fn createWorker(&thread usize, job *void) i32
+    as fotone_screen_create_worker
+extern c fn detachWorker(thread usize) i32 as pthread_detach
+
+/// Start a display sync worker for the new observer generation.
+/// SAFETY: observer is live while its new reference is acquired.
+extern c fn StartObserver(observer *void) void as fotone_screen_start {
+    const generation = beginGeneration(observer)
+    const memory = allocateJob(sizeOf<ObserverJob>())
+    if isNull(memory) { return }
+    // SAFETY: malloc allocated aligned storage for the worker arguments.
+    unsafe {
+        const job = pointerCast<*ObserverJob>(memory)
+        *job = ObserverJob { Observer = observer Generation = generation }
+    }
+    discard retainObject(observer)
+    var thread usize = 0
+    if createWorker(&thread, memory) != 0 {
+        unrefObject(observer)
+        freeJob(memory)
+        return
+    }
+    discard detachWorker(thread)
+}
+
+/// Run and release the worker's retained observer reference.
+/// SAFETY: the successful pthread creation transferred ownership of job.
+extern c fn ObserverWorker(job *void) *void as fotone_screen_worker {
+    // SAFETY: the live job was allocated by StartObserver.
+    unsafe {
+        const args = *pointerCast<*ObserverJob>(job)
+        freeJob(job)
+        RunScreen(args.Observer, args.Generation)
+        unrefObject(args.Observer)
+        return null<*void>()
+    }
+}
+
+/// Owning slot for a screen's lazily created observer.
+struct ScreenObservers {
+    /// Cached observer, null until requested.
+    Cached *void
+}
+
+/// Request prefix for the native DRM vblank union.
+struct VBlankRequest {
+    /// Native relative vblank flags and CRTC selector.
+    Flags i32
+    /// Number of vblanks to wait.
+    Sequence u32
+    /// Signal payload for native asynchronous requests.
+    Signal usize
+}
+
+extern c fn allocateObserver() *void as fotone_screen_new_observer
+extern c fn stopObserver(observer *void) void as fotone_screen_stop_observer
+extern c fn writePeriod(observer *void, period i64) void
+    as fotone_screen_write_period
+extern c fn writeVBlank(observer *void, fd i32, crtc i32) void
+    as fotone_screen_write_vblank
+extern c fn updateRefresh(target *void, refresh i32) void
+    as wpe_screen_set_refresh_rate
+extern c fn waitNativeVBlank(fd i32, &request VBlankRequest) i32
+    as drmWaitVBlank
+
+/// Obtain or allocate the screen's observer.
+/// SAFETY: the returned observer is borrowed from the live screen.
+extern c fn GetScreenObserver(&state ScreenObservers) *void
+    as fotone_screen_get_observer {
+    if isNull(state.Cached) { state.Cached = allocateObserver() }
+    state.Cached
+}
+
+/// Stop the cached observer before releasing the screen reference.
+extern c fn ReleaseScreenObserver(&state ScreenObservers) void
+    as fotone_screen_release_observer {
+    if !isNull(state.Cached) {
+        stopObserver(state.Cached)
+        unrefObject(state.Cached)
+    }
+    // SAFETY: the screen no longer owns an observer reference.
+    unsafe { state.Cached = null<*void>() }
+}
+
+/// Apply the refresh rate and scale defaults for a new WPE screen.
+/// SAFETY: target is the live WPE screen being initialized.
+extern c fn InitScreen(target *void) void as fotone_screen_init {
+    updateRefresh(target, 60000)
+    setScreenScale(target, 1.0)
+}
+
+/// Update both the WPE refresh rate and the observer interval.
+/// SAFETY: target owns the observer state throughout the update.
+extern c fn SetScreenRate(
+    &state ScreenObservers,
+    target *void,
+    refresh i32
+) void as fotone_screen_set_rate {
+    if refresh <= 0 { return }
+    updateRefresh(target, refresh)
+    writePeriod(GetScreenObserver(&state), ScreenPeriod(refresh))
+}
+
+/// Associate the observer with a new DRM vblank source.
+extern c fn SetScreenVBlank(&state ScreenObservers, fd i32, crtc i32) void
+    as fotone_screen_set_vblank {
+    writeVBlank(GetScreenObserver(&state), fd, crtc)
+}
+
+/// Wait for the next relative vblank on an available DRM CRTC.
+extern c fn WaitScreenVBlank(fd i32, crtc i32, &request VBlankRequest) bool
+    as fotone_screen_wait_vblank {
+    if fd < 0 || crtc < 0 { return false }
+    request.Flags = VBlankFlags(crtc)
+    request.Sequence = 1
+    waitNativeVBlank(fd, &request) == 0
+}

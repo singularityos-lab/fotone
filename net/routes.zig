@@ -55,11 +55,6 @@ pub fn pollTimeout(expiry: u64, now: u64, cap: u64) c_int {
 pub const deadlineReached = fotone_net_deadline_reached;
 pub const waitExceeded = fotone_net_wait_exceeded;
 
-extern fn fotone_net_response_status(*const String, *const String, u16) u16;
 extern fn fotone_net_response_success(bool, u16) bool;
-
-pub fn responseStatus(name: []const u8, value: []const u8, status: u16) u16 {
-    return fotone_net_response_status(&String.from(name), &String.from(value), status);
-}
 
 pub const responseSuccess = fotone_net_response_success;

@@ -1,52 +1,226 @@
 package fotone.streams
 
-extern c fn streamReady(conn usize) bool as fotone_stream_ready
-extern c fn queueRequest(conn usize, request usize) bool as fotone_stream_queue
-extern c fn addActive(conn usize) void as fotone_stream_add_active
-extern c fn dropActive(conn usize) void as fotone_stream_drop_active
-extern c fn waitingCount(conn usize) usize as fotone_stream_waiting_count
-extern c fn waitingRequest(conn usize, index usize) usize as fotone_stream_waiting
-extern c fn removeWaiting(conn usize, index usize) void as fotone_stream_remove_waiting
-extern c fn clearWaiting(conn usize) void as fotone_stream_clear_waiting
-extern c fn openStream(conn usize, request usize) bool as fotone_stream_open
-extern c fn sendRequest(conn usize, request usize) bool as fotone_stream_send
-extern c fn finished(request usize) bool as fotone_stream_finished
-extern c fn markFinished(request usize) void as fotone_stream_mark_finished
-extern c fn detachStream(conn usize, request usize) void as fotone_stream_detach
-extern c fn shutdownStream(conn usize, request usize) void as fotone_stream_shutdown
+/// Worker-owned queue and activity state for one connection.
+struct StreamState {
+    /// Allocation containing pending request handles.
+    Waiting *usize
+    /// Number of queued requests.
+    Count usize
+    /// Capacity of the queue allocation.
+    Capacity usize
+    /// Number of outstanding requests.
+    Active usize
+    /// Whether the current connection failed.
+    Broken bool
+}
+
+/// Transport-assigned stream ID and completion state for one request.
+struct RequestState {
+    /// Bidirectional QUIC stream ID, or -1 before submission.
+    Id i64
+    /// Whether this request has reached a terminal state.
+    Finished bool
+}
+
+extern c fn requestState(request usize) *RequestState
+    as fotone_stream_request_state
+extern c fn connectionStreams(conn usize) *StreamState
+    as fotone_stream_state
+extern c fn remapWaiting(
+    conn usize,
+    items *usize,
+    capacity usize,
+    desired usize
+) *usize as fotone_stream_remap_waiting
+extern c fn allocateWaiting(conn usize, desired usize) *usize
+    as fotone_stream_allocate_waiting
+extern c fn freeWaiting(conn usize, items *usize, capacity usize) void
+    as fotone_stream_free_waiting
+extern c fn quicTransport(conn usize) *void as fotone_stream_quic_transport
+extern c fn http3Transport(conn usize) *void as fotone_stream_http3_transport
+extern c fn streamRequest(request usize) *void as fotone_stream_request
+extern c fn moveWaiting(target *void, source *const void, bytes usize) *void
+    as memmove
+extern c fn openNativeStream(conn *void, &id i64, request *void) i32
+    as ngtcp2_conn_open_bidi_stream
+extern c fn submitNativeRequest(conn usize, request usize, id i64) bool
+    as fotone_stream_send
+extern c fn setStreamUserData(conn *void, id i64, request *void) i32
+    as nghttp3_conn_set_stream_user_data
+extern c fn shutdownNativeStream(conn *void, flags u32, id i64, code u64) i32
+    as ngtcp2_conn_shutdown_stream
 extern c fn notifyDone(request usize, ok bool) void as fotone_stream_notify_done
-extern c fn markBroken(conn usize) void as fotone_stream_mark_broken
+
+extern c fn streamReady(conn usize) bool as fotone_transport_ready {
+    !isNull(http3Transport(conn))
+}
+
+fn growWaiting(conn usize, &streams StreamState, desired usize) *usize {
+    const previous = streams.Waiting
+    const mapped = remapWaiting(conn, previous, streams.Capacity, desired)
+    if !isNull(mapped) { return mapped }
+    const items = allocateWaiting(conn, desired)
+    if isNull(items) { return items }
+    if streams.Count != 0 {
+        discard moveWaiting(items, previous, streams.Count * sizeOf<usize>())
+    }
+    if !isNull(previous) { freeWaiting(conn, previous, streams.Capacity) }
+    items
+}
+
+fn reserveWaiting(conn usize, &streams StreamState) bool {
+    if streams.Count < streams.Capacity { return true }
+    const maximum usize = 18446744073709551615 / sizeOf<usize>()
+    if streams.Count == maximum { return false }
+    const minimum = streams.Count + 1
+    const extra = minimum / 2 + 16
+    const capacity = if extra > maximum - minimum {
+        maximum
+    } else {
+        minimum + extra
+    }
+    const waiting = growWaiting(conn, &streams, capacity)
+    if isNull(waiting) { return false }
+    streams.Waiting = waiting
+    streams.Capacity = capacity
+    true
+}
+
+fn appendWaiting(&streams StreamState, request usize) void {
+    // SAFETY: reserveWaiting made an unused slot available to this worker.
+    unsafe { *(streams.Waiting + streams.Count) = request }
+    streams.Count += 1
+}
+
+fn queueRequest(conn usize, request usize) bool {
+    // SAFETY: the connection worker exclusively owns the queue.
+    unsafe {
+        const streams = connectionStreams(conn)
+        if !reserveWaiting(conn, &(*streams)) { return false }
+        appendWaiting(&(*streams), request)
+        return true
+    }
+}
+
+fn waitingCount(conn usize) usize {
+    // SAFETY: the caller holds the connection on its worker.
+    unsafe { return (*connectionStreams(conn)).Count }
+}
+
+fn waitingRequest(conn usize, index usize) usize {
+    // SAFETY: the caller only inspects indices within the live queue.
+    unsafe { return *((*connectionStreams(conn)).Waiting + index) }
+}
+
+fn removeWaiting(conn usize, index usize) void {
+    // SAFETY: index is live and the queue allocation is exclusive.
+    unsafe {
+        const streams = connectionStreams(conn)
+        (*streams).Count -= 1
+        const remaining = (*streams).Count - index
+        if remaining != 0 {
+            const target = (*streams).Waiting + index
+            discard moveWaiting(target, target + 1, remaining * sizeOf<usize>())
+        }
+    }
+}
+
+fn resetWaiting(&streams StreamState) void {
+    // SAFETY: the allocation has already been released through the allocator.
+    unsafe { streams.Waiting = null<*usize>() }
+    streams.Count = 0
+    streams.Capacity = 0
+}
+
+fn releaseWaiting(conn usize) void {
+    // SAFETY: the connection is being destroyed after handling its requests.
+    unsafe {
+        const streams = connectionStreams(conn)
+        const items = (*streams).Waiting
+        if !isNull(items) { freeWaiting(conn, items, (*streams).Capacity) }
+        resetWaiting(&(*streams))
+    }
+}
+
+extern c fn hasRequests(conn usize) bool as fotone_transport_active {
+    // SAFETY: the caller holds the connection on its worker.
+    unsafe { return (*connectionStreams(conn)).Active != 0 }
+}
+
+extern c fn finished(request usize) bool as fotone_stream_finished {
+    // SAFETY: the transport owner holds the request for this call.
+    unsafe { return (*requestState(request)).Finished }
+}
+
+extern c fn markFinished(request usize) void as fotone_stream_mark_finished {
+    // SAFETY: the connection worker exclusively owns the request state.
+    unsafe { (*requestState(request)).Finished = true }
+}
+
+fn openStream(conn usize, request usize) bool {
+    // SAFETY: the worker holds the request while the transport assigns its ID.
+    unsafe {
+        const state = requestState(request)
+        return openNativeStream(
+            quicTransport(conn), &(*state).Id, streamRequest(request)
+        ) == 0
+    }
+}
+
+fn streamId(request usize) i64 {
+    // SAFETY: the connection worker still owns the submitted request.
+    unsafe { return (*requestState(request)).Id }
+}
+
+fn detachStream(conn usize, id i64) void {
+    // SAFETY: the HTTP/3 connection owns any stream with this ID.
+    unsafe {
+        const http3 = http3Transport(conn)
+        if !isNull(http3) {
+            discard setStreamUserData(http3, id, null<*void>())
+        }
+    }
+}
 
 fn complete(conn usize, request usize) void {
     markFinished(request)
-    dropActive(conn)
+    // SAFETY: the request is live and the worker owns its activity count.
+    unsafe { (*connectionStreams(conn)).Active -= 1 }
 }
 
+/// Complete a live request and deliver its final status.
 extern c fn FinishStream(conn usize, request usize, ok bool) void
 as fotone_foundation_stream_finish {
     if finished(request) { return }
     complete(conn, request)
-    detachStream(conn, request)
+    detachStream(conn, streamId(request))
     notifyDone(request, ok)
 }
 
-extern c fn SubmitWaiting(conn usize) void as fotone_foundation_stream_submit_waiting {
+/// Submit queued requests in arrival order while stream credit is available.
+extern c fn SubmitWaiting(conn usize) void
+    as fotone_foundation_stream_submit_waiting {
     if !streamReady(conn) { return }
     while waitingCount(conn) != 0 {
         const request = waitingRequest(conn, 0)
         if !openStream(conn, request) { return }
         removeWaiting(conn, 0)
-        if !sendRequest(conn, request) { FinishStream(conn, request, false) }
+        if !submitNativeRequest(conn, request, streamId(request)) {
+            FinishStream(conn, request, false)
+        }
     }
 }
 
-extern c fn SubmitStream(conn usize, request usize) void as fotone_foundation_stream_submit {
+/// Queue a request and submit it when the connection can open a stream.
+extern c fn SubmitStream(conn usize, request usize) void
+    as fotone_foundation_stream_submit {
     if !queueRequest(conn, request) {
         markFinished(request)
         notifyDone(request, false)
         return
     }
-    addActive(conn)
+    // SAFETY: the request was just inserted by the connection worker.
+    unsafe { (*connectionStreams(conn)).Active += 1 }
     SubmitWaiting(conn)
 }
 
@@ -63,17 +237,22 @@ fn removeQueued(conn usize, request usize) bool {
     false
 }
 
-extern c fn CancelStream(conn usize, request usize) void as fotone_foundation_stream_cancel {
+/// Remove a queued request or shut down its submitted stream.
+extern c fn CancelStream(conn usize, request usize) void
+    as fotone_foundation_stream_cancel {
     if finished(request) { return }
     const queued = removeQueued(conn, request)
     complete(conn, request)
     if queued { return }
-    detachStream(conn, request)
-    shutdownStream(conn, request)
+    detachStream(conn, streamId(request))
+    discard shutdownNativeStream(quicTransport(conn), 0, streamId(request), 268)
 }
 
-extern c fn FailWaiting(conn usize) void as fotone_foundation_stream_fail_waiting {
-    markBroken(conn)
+/// Fail all queued requests before closing a broken connection.
+extern c fn FailWaiting(conn usize) void
+    as fotone_foundation_stream_fail_waiting {
+    // SAFETY: the worker is the sole owner of the closing connection.
+    unsafe { (*connectionStreams(conn)).Broken = true }
     var index usize = 0
     const count = waitingCount(conn)
     while index < count {
@@ -82,5 +261,6 @@ extern c fn FailWaiting(conn usize) void as fotone_foundation_stream_fail_waitin
         notifyDone(request, false)
         index += 1
     }
-    clearWaiting(conn)
+    // SAFETY: no queued request remains after its failure callback.
+    unsafe { (*connectionStreams(conn)).Count = 0 }
 }

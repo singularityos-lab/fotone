@@ -1,0 +1,68 @@
+package fotone.platform
+
+/// Optional cursor callback and its borrowed host context.
+struct CursorHandler {
+    /// Native cursor callback.
+    Callback *const void
+    /// Context passed to the callback.
+    Data *void
+}
+
+extern c fn callCursor(
+    callback *const void,
+    target *void,
+    name *const u8,
+    bytes *void,
+    width u32,
+    height u32,
+    stride u32,
+    x u32,
+    y u32,
+    data *void
+) void as fotone_platform_call_cursor
+
+/// Store the host cursor callback.
+/// SAFETY: callback follows the native cursor signature.
+extern c fn SetCursor(
+    &handler CursorHandler,
+    callback *const void,
+    data *void
+) void as fotone_platform_set_cursor {
+    handler.Callback = callback
+    handler.Data = data
+}
+
+/// Forward a named cursor with no image data.
+/// SAFETY: target and the borrowed cursor name live through the callback.
+extern c fn CursorName(
+    &handler CursorHandler,
+    target *void,
+    name *const u8
+) void as fotone_platform_cursor_name {
+    if isNull(handler.Callback) { return }
+    // SAFETY: a named cursor has no image or hotspot.
+    unsafe {
+        callCursor(handler.Callback, target, name, null<*void>(),
+            0, 0, 0, 0, 0, handler.Data)
+    }
+}
+
+/// Forward a cursor image and its hotspot unchanged.
+/// SAFETY: target and the borrowed GBytes live through the callback.
+extern c fn CursorImage(
+    &handler CursorHandler,
+    target *void,
+    bytes *void,
+    width u32,
+    height u32,
+    stride u32,
+    x u32,
+    y u32
+) void as fotone_platform_cursor_image {
+    if isNull(handler.Callback) { return }
+    // SAFETY: an image cursor has no name.
+    unsafe {
+        callCursor(handler.Callback, target, null<*const u8>(), bytes,
+            width, height, stride, x, y, handler.Data)
+    }
+}

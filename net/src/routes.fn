@@ -2,19 +2,29 @@ package fotone.net
 
 import std.text as text
 
+/// HTTP/3 alternative advertised by an origin.
 struct Alternative {
+    /// Port on the original host.
     Port u16
+    /// Lifetime in seconds.
     MaxAge u32
 }
 
+/// Cached alternative and its retry deadline.
 struct Route {
+    /// Cached HTTP/3 port.
     Port u16
+    /// Expiration on the caller's monotonic clock, in nanoseconds.
     Expires u64
+    /// Earliest retry on the same clock, in nanoseconds.
     BrokenUntil u64
 }
 
+/// Half-open range of byte offsets.
 struct Range {
+    /// Inclusive start.
     First u64
+    /// Exclusive end.
     End u64
 }
 
@@ -48,7 +58,9 @@ fn equals(value String, range Range, expected String) bool {
     if range.End - range.First != text.ByteLen(expected) { return false }
     var i u64 = 0
     while range.First + i < range.End {
-        if readByte(value, range.First + i) != readByte(expected, i) { return false }
+        if readByte(value, range.First + i) != readByte(expected, i) {
+            return false
+        }
         i += 1
     }
     true
@@ -74,7 +86,8 @@ fn decimal(value String, range Range, limit u64) Option<u64> {
     const sign = readByte(value, bounds.First)
     if sign == 43 || sign == 45 { bounds.First += 1 }
     if bounds.First >= bounds.End { return .None }
-    if readByte(value, bounds.First) == 95 || readByte(value, bounds.End - 1) == 95 {
+    if readByte(value, bounds.First) == 95 ||
+        readByte(value, bounds.End - 1) == 95 {
         return .None
     }
     match digits(value, bounds, limit) {
@@ -93,7 +106,9 @@ fn port(value String, part Range) Option<u16> {
         return .None
     }
     const target = trim(value, range(eq + 1, head.End), 34)
-    if target.First == target.End || readByte(value, target.First) != 58 { return .None }
+    if target.First == target.End || readByte(value, target.First) != 58 {
+        return .None
+    }
     match decimal(value, range(target.First + 1, target.End), 65535) {
         Some(number): {
             const parsed = u16.From(number) else { return .None }
@@ -117,7 +132,8 @@ fn maxAge(value String, first u64, end u64) u32 {
         const param = trim(value, range(start, next), 32)
         if param.End - param.First >= 3 &&
             equals(value, range(param.First, param.First + 3), "ma=") {
-            match decimal(value, range(param.First + 3, param.End), 4294967295) {
+            const bounds = range(param.First + 3, param.End)
+            match decimal(value, bounds, 4294967295) {
                 Some(number): {
                     const parsed = u32.From(number) else { return age }
                     age = parsed
@@ -130,6 +146,7 @@ fn maxAge(value String, first u64, end u64) u32 {
     age
 }
 
+/// Find the first usable same-host HTTP/3 alternative in Alt-Svc.
 extern c fn ParseAlternative(value String, &result Alternative) bool
 as fotone_net_parse_alternative {
     const end = text.ByteLen(value)
@@ -151,32 +168,43 @@ as fotone_net_parse_alternative {
     false
 }
 
+/// Recognize the Alt-Svc directive that clears cached alternatives.
 extern c fn ClearRoute(value String) bool as fotone_net_clear_route {
     equals(value, trim(value, range(0, text.ByteLen(value)), 32), "clear")
 }
 
+/// Check whether the HTTP/3 configuration value enables routes.
 extern c fn RouteEnabled(value String) bool as fotone_net_route_enabled {
     !text.Equal(value, "0")
 }
 
+/// Store the port and calculate expiry on the caller's clock.
 extern c fn RememberRoute(&route Route, &alt Alternative, now u64) void
 as fotone_net_remember_route {
     route.Port = alt.Port
     route.Expires = now + u64.From(alt.MaxAge) * 1000000000
 }
 
-extern c fn RouteAvailable(route Route, now u64) bool as fotone_net_route_available {
+/// Check expiry and the retry deadline before using a route.
+extern c fn RouteAvailable(route Route, now u64) bool
+    as fotone_net_route_available {
     now < route.Expires && now >= route.BrokenUntil
 }
 
+/// Delay retries to this route for five minutes.
 extern c fn DeferRoute(&route Route, now u64) void as fotone_net_defer_route {
     route.BrokenUntil = now + 300000000000
 }
 
+/// Byte offsets in an HTTPS URL, plus its resolved port.
 struct UrlParts {
+    /// Inclusive start of the host.
     HostStart u64
+    /// Exclusive end of the host.
     HostEnd u64
+    /// Start of the path, or the end of the URL if absent.
     PathStart u64
+    /// Explicit port or the HTTPS default.
     Port u16
 }
 
@@ -189,6 +217,7 @@ fn authorityEnd(value String, start u64, end u64) u64 {
     end
 }
 
+/// Extract the host, path and port from an HTTPS URL.
 extern c fn ParseUrl(value String, &url UrlParts) bool as fotone_net_parse_url {
     if !text.StartsWith(value, "https://") { return false }
     const start u64 = 8
@@ -212,6 +241,8 @@ extern c fn ParseUrl(value String, &url UrlParts) bool as fotone_net_parse_url {
     true
 }
 
+/// Write offsets for the name and value of each NUL-delimited header.
+/// SAFETY: spans has room for four u64 values per header up to capacity.
 extern c fn HeaderSpans(value String, spans *u64, capacity u64) u64
 as fotone_net_header_spans {
     const end = text.ByteLen(value)
@@ -236,21 +267,28 @@ as fotone_net_header_spans {
     count
 }
 
-extern c fn PollTimeout(expiry u64, now u64, cap u64) u64 as fotone_net_poll_timeout {
+/// Round the remaining nanoseconds up to a poll timeout in milliseconds.
+extern c fn PollTimeout(expiry u64, now u64, cap u64) u64
+    as fotone_net_poll_timeout {
     if expiry <= now { return 0 }
     const wait = (expiry - now) / 1000000 + 1
     if wait < cap { return wait }
     cap
 }
 
-extern c fn DeadlineReached(expiry u64, now u64) bool as fotone_net_deadline_reached {
+/// Check whether the deadline is due on the caller's clock.
+extern c fn DeadlineReached(expiry u64, now u64) bool
+    as fotone_net_deadline_reached {
     expiry <= now
 }
 
-extern c fn WaitExceeded(start u64, now u64, limit u64) bool as fotone_net_wait_exceeded {
+/// Check whether a wait has passed its limit on the caller's clock.
+extern c fn WaitExceeded(start u64, now u64, limit u64) bool
+    as fotone_net_wait_exceeded {
     now - start > limit
 }
 
+/// Read :status and leave the current status for other headers.
 extern c fn ResponseStatus(name String, value String, current u16) u16
 as fotone_net_response_status {
     if !text.Equal(name, ":status") { return current }
@@ -263,6 +301,8 @@ as fotone_net_response_status {
     }
 }
 
-extern c fn ResponseSuccess(ok bool, status u16) bool as fotone_net_response_success {
+/// Accept successful HTTP/3 exchanges with a 2xx or 3xx status.
+extern c fn ResponseSuccess(ok bool, status u16) bool
+    as fotone_net_response_success {
     ok && status >= 200 && status < 400
 }

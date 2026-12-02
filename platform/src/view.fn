@@ -1,0 +1,106 @@
+package fotone.platform
+
+/// Buffers and host dispatch state for one view.
+struct FrameState {
+    /// Optional host callback and its context.
+    Handler HostHandler
+    /// Retained buffer waiting to be presented.
+    Pending *void
+    /// Retained buffer currently displayed.
+    Shown *void
+    /// Number of valid damage rectangles.
+    DamageCount u32
+}
+
+extern c fn getToplevel(target *void) *void as wpe_view_get_toplevel
+extern c fn getToplevelSize(toplevel *void, &width i32, &height i32) void
+    as wpe_toplevel_get_size
+extern c fn mapView(target *void) void as wpe_view_map
+extern c fn unmapView(target *void) void as wpe_view_unmap
+extern c fn bufferRendered(target *void, buffer *void) void
+    as wpe_view_buffer_rendered
+extern c fn bufferReleased(target *void, buffer *void) void
+    as wpe_view_buffer_released
+extern c fn retainObject(buffer *void) *void as g_object_ref
+extern c fn unrefObject(buffer *void) void as g_object_unref
+extern c fn copyDamage(output *void, input *const void, size usize) *void
+    as memcpy
+extern c fn callFrame(
+    callback *const void,
+    target *void,
+    buffer *void,
+    data *void
+) void as fotone_platform_call_frame
+
+/// Synchronize mapping and size with the current WPE toplevel.
+/// SAFETY: target is a live WPE view during the UI notification.
+extern c fn ViewToplevelChanged(target *void) void
+    as fotone_platform_view_toplevel_changed {
+    const toplevel = getToplevel(target)
+    if isNull(toplevel) {
+        unmapView(target)
+        return
+    }
+    var width i32 = 0
+    var height i32 = 0
+    getToplevelSize(toplevel, &width, &height)
+    if width > 0 && height > 0 { viewResized(target, width, height) }
+    mapView(target)
+}
+
+fn releaseBuffer(target *void, buffer *void) void {
+    bufferReleased(target, buffer)
+    unrefObject(buffer)
+}
+
+/// Promote the pending buffer and release the frame it replaces.
+/// SAFETY: target owns the two retained buffers on the UI thread.
+extern c fn PresentFrame(&state FrameState, target *void) void
+    as fotone_platform_present {
+    const pending = state.Pending
+    if isNull(pending) { return }
+    // SAFETY: null marks an empty pending slot after taking its reference.
+    unsafe { state.Pending = null<*void>() }
+    if !isNull(state.Shown) { releaseBuffer(target, state.Shown) }
+    state.Shown = pending
+}
+
+/// Record damage, acknowledge a rendered buffer and hand it to the host.
+/// SAFETY: damage holds 16 rectangles and rects borrows count rectangles.
+extern c fn RenderFrame(
+    &state FrameState,
+    target *void,
+    buffer *void,
+    damage *void,
+    rects *const void,
+    count u32
+) i32 as fotone_platform_render_frame {
+    state.DamageCount = if count > 16 || isNull(rects) { 0 } else { count }
+    if state.DamageCount != 0 {
+        discard copyDamage(damage, rects, usize.From(state.DamageCount) * 16)
+    }
+    if !isNull(state.Pending) {
+        state.DamageCount = 0
+        releaseBuffer(target, state.Pending)
+    }
+    state.Pending = retainObject(buffer)
+    bufferRendered(target, buffer)
+    if isNull(state.Handler.Callback) {
+        PresentFrame(&state, target)
+    } else {
+        callFrame(state.Handler.Callback, target, buffer, state.Handler.Data)
+    }
+    1
+}
+
+/// Drop frame references when the view is disposed.
+extern c fn ReleaseFrames(&state FrameState) void
+    as fotone_platform_release_frames {
+    // SAFETY: the view releases and clears the slots in presentation order.
+    unsafe {
+        if !isNull(state.Pending) { unrefObject(state.Pending) }
+        state.Pending = null<*void>()
+        if !isNull(state.Shown) { unrefObject(state.Shown) }
+        state.Shown = null<*void>()
+    }
+}

@@ -1,0 +1,42 @@
+package fotone.streams
+
+/// Response fields read by the CLI after a batch is fetched.
+struct ResponseState {
+    /// Bytes retained by the response body allocator.
+    Bytes usize
+    /// HTTP status from the most recent status header.
+    Status u16
+    /// Whether the stream completed successfully.
+    Ok bool
+}
+
+extern c fn parseResponseStatus(name String, value String, current u16) u16
+    as fotone_net_response_status
+extern c fn appendResponse(response *void, data *const u8, size usize) bool
+    as fotone_h3_response_append
+
+/// Update the response status from a header.
+extern c fn RecordResponseHeader(
+    &state ResponseState,
+    name String,
+    value String
+) void as fotone_h3_response_header {
+    state.Status = parseResponseStatus(name, value, state.Status)
+}
+
+/// Count bytes only after the arena accepts the entire chunk.
+/// SAFETY: data borrows size readable bytes for the append.
+extern c fn RecordResponseBody(
+    &state ResponseState,
+    response *void,
+    data *const u8,
+    size usize
+) void as fotone_h3_response_body {
+    if appendResponse(response, data, size) { state.Bytes += size }
+}
+
+/// Record the final stream outcome.
+extern c fn RecordResponseDone(&state ResponseState, ok bool) void
+    as fotone_h3_response_done {
+    state.Ok = ok
+}

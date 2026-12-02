@@ -5,8 +5,7 @@ const view = @import("view.zig");
 const toplevel = @import("toplevel.zig");
 const screen = @import("screen.zig");
 
-pub const Display = extern struct {
-    parent: c.WPEDisplay,
+const DisplayState = extern struct {
     node: [*c]u8,
     drm: ?*c.WPEDRMDevice,
     gbm: ?*c.struct_gbm_device,
@@ -17,6 +16,11 @@ pub const Display = extern struct {
     card: c_int,
     im_func: InputMethodFunc,
     im_data: c.gpointer,
+};
+
+pub const Display = extern struct {
+    parent: c.WPEDisplay,
+    state: DisplayState,
 };
 
 const Class = extern struct {
@@ -47,47 +51,18 @@ fn of(p: anytype) *Display {
 
 fn instanceInit(inst: [*c]c.GTypeInstance, _: c.gpointer) callconv(.c) void {
     const d = of(inst);
-    d.fd = -1;
-    d.card = -1;
-    d.formats = c.g_array_new(0, 0, @sizeOf(Format));
-    d.screen = screen.new(1);
+    fotone_platform_display_init(&d.state);
 }
 
 fn finalize(o: [*c]c.GObject) callconv(.c) void {
     const d = of(o);
-    if (d.gbm) |m| c.gbm_device_destroy(m);
-    if (d.fd >= 0) _ = c.close(d.fd);
-    if (d.screen) |sc| screen.setVBlank(sc, -1, -1);
-    if (d.card >= 0) _ = c.close(d.card);
-    if (d.drm) |m| c.wpe_drm_device_unref(m);
-    g.unrefPtr(&d.keymap);
-    g.unrefPtr(&d.screen);
-    c.g_free(d.node);
-    _ = c.g_array_free(d.formats, 1);
+    fotone_platform_display_release(&d.state);
     parent_class.?.finalize.?(o);
 }
 
-fn findDevice(d: *Display) void {
-    var devs: [64]c.drmDevicePtr = undefined;
-    const n = c.drmGetDevices2(0, &devs, devs.len);
-    if (n <= 0) return;
-    defer c.drmFreeDevices(&devs, n);
-    for (devs[0..@intCast(n)]) |dev| {
-        const nodes = dev.*.available_nodes;
-        if (nodes & (1 << c.DRM_NODE_RENDER) == 0) continue;
-        const render = dev.*.nodes[c.DRM_NODE_RENDER];
-        if (d.node != null and c.g_strcmp0(d.node, render) != 0) continue;
-        const primary: [*c]const u8 = if (nodes & (1 << c.DRM_NODE_PRIMARY) != 0) dev.*.nodes[c.DRM_NODE_PRIMARY] else null;
-        d.drm = c.wpe_drm_device_new(primary, render);
-        if (d.node == null) d.node = c.g_strdup(render);
-        return;
-    }
-}
-
 fn connect(display: [*c]c.WPEDisplay, _: [*c][*c]c.GError) callconv(.c) c.gboolean {
-    const d = of(display);
-    if (d.drm == null) findDevice(d);
-    return 1;
+    var devices: [64]c.drmDevicePtr = undefined;
+    return fotone_platform_display_connect(&of(display).state, &devices, devices.len);
 }
 
 fn createView(display: [*c]c.WPEDisplay) callconv(.c) [*c]c.WPEView {
@@ -98,50 +73,22 @@ fn createToplevel(display: [*c]c.WPEDisplay, _: c.guint) callconv(.c) [*c]c.WPET
     return @ptrCast(@alignCast(c.g_object_new(toplevel.getType(), "display", display, @as(?*anyopaque, null))));
 }
 
-fn gbmDisplay(d: *Display) c.gpointer {
-    if (d.node == null or !c.epoxy_has_egl_extension(null, "EGL_KHR_platform_gbm")) return null;
-    if (d.gbm == null) {
-        const fd = c.open(d.node, c.O_RDWR | c.O_CLOEXEC);
-        if (fd < 0) return null;
-        const m = c.gbm_create_device(fd) orelse {
-            _ = c.close(fd);
-            return null;
-        };
-        d.fd = fd;
-        d.gbm = m;
-    }
-    return c.eglGetPlatformDisplayEXT(c.EGL_PLATFORM_GBM_KHR, d.gbm, null);
-}
-
 fn getEglDisplay(display: [*c]c.WPEDisplay, err: [*c][*c]c.GError) callconv(.c) c.gpointer {
-    const d = of(display);
-    if (gbmDisplay(d)) |e| return e;
-    if (c.epoxy_has_egl_extension(null, "EGL_MESA_platform_surfaceless")) {
-        if (c.eglGetPlatformDisplayEXT(c.EGL_PLATFORM_SURFACELESS_MESA, null, null)) |e| return e;
-    }
-    c.g_set_error_literal(err, c.wpe_egl_error_quark(), c.WPE_EGL_ERROR_NOT_AVAILABLE, "no EGL display for the Sinty platform");
-    return null;
+    return fotone_platform_display_egl(&of(display).state, err);
 }
 
 fn getDrmDevice(display: [*c]c.WPEDisplay) callconv(.c) ?*c.WPEDRMDevice {
-    return of(display).drm;
+    return of(display).state.drm;
 }
 
 fn getKeymap(display: [*c]c.WPEDisplay) callconv(.c) ?*c.WPEKeymap {
     const d = of(display);
-    if (d.keymap == null) d.keymap = c.wpe_keymap_xkb_new();
-    return d.keymap;
+    return fotone_platform_display_keymap(&d.state);
 }
 
 fn getPreferredFormats(display: [*c]c.WPEDisplay) callconv(.c) ?*c.WPEBufferFormats {
     const d = of(display);
-    if (d.formats.*.len == 0) return null;
-    const b = c.wpe_buffer_formats_builder_new(d.drm);
-    defer c.wpe_buffer_formats_builder_unref(b);
-    c.wpe_buffer_formats_builder_append_group(b, d.drm, c.WPE_BUFFER_FORMAT_USAGE_RENDERING);
-    const list: [*]Format = @ptrCast(@alignCast(d.formats.*.data));
-    for (list[0..d.formats.*.len]) |f| c.wpe_buffer_formats_builder_append_format(b, f.fourcc, f.modifier);
-    return c.wpe_buffer_formats_builder_end(b);
+    return fotone_platform_display_formats(&d.state);
 }
 
 fn nScreens(_: [*c]c.WPEDisplay) callconv(.c) c.guint {
@@ -149,24 +96,20 @@ fn nScreens(_: [*c]c.WPEDisplay) callconv(.c) c.guint {
 }
 
 fn getScreen(display: [*c]c.WPEDisplay, index: c.guint) callconv(.c) [*c]c.WPEScreen {
-    const s = of(display).screen orelse return null;
+    const s = of(display).state.screen orelse return null;
     return if (index == 0) &s.parent else null;
 }
 
 pub fn screenOf(display: ?*c.WPEDisplay) ?*screen.Screen {
-    return of(display orelse return null).screen;
+    return of(display orelse return null).state.screen;
 }
 
 fn createInputMethodContext(display: [*c]c.WPEDisplay, v: [*c]c.WPEView) callconv(.c) [*c]c.WPEInputMethodContext {
-    const d = of(display);
-    const f = d.im_func orelse return null;
-    return f(display, v, d.im_data);
+    return fotone_platform_input_method(&of(display).state, display, v);
 }
 
 pub export fn fotone_display_set_input_method_func(display: [*c]c.WPEDisplay, func: InputMethodFunc, data: c.gpointer) void {
-    const d = of(display);
-    d.im_func = func;
-    d.im_data = data;
+    fotone_platform_set_input_method(&of(display).state, func, data);
 }
 
 fn classInit(klass: c.gpointer, _: c.gpointer) callconv(.c) void {
@@ -185,70 +128,101 @@ fn classInit(klass: c.gpointer, _: c.gpointer) callconv(.c) void {
     dc.get_screen = getScreen;
 }
 
+extern fn fotone_platform_input_method(*DisplayState, [*c]c.WPEDisplay, [*c]c.WPEView) [*c]c.WPEInputMethodContext;
+extern fn fotone_platform_set_input_method(*DisplayState, InputMethodFunc, c.gpointer) void;
+
+fn callInputMethod(func: InputMethodFunc, display: [*c]c.WPEDisplay, v: [*c]c.WPEView, data: c.gpointer) callconv(.c) ?*c.WPEInputMethodContext {
+    return func.?(display, v, data);
+}
+
+extern fn fotone_platform_display_connect(*DisplayState, [*]c.drmDevicePtr, c_int) c.gboolean;
+extern fn fotone_platform_display_egl(*DisplayState, [*c][*c]c.GError) c.gpointer;
+extern fn fotone_platform_display_init(*DisplayState) void;
+extern fn fotone_platform_display_release(*DisplayState) void;
+extern fn fotone_platform_display_keymap(*DisplayState) ?*c.WPEKeymap;
+extern fn fotone_platform_display_formats(*DisplayState) ?*c.WPEBufferFormats;
+extern fn fotone_platform_display_set_node(*DisplayState, [*c]const u8) void;
+extern fn fotone_platform_display_add_format(*DisplayState, u32, u64) void;
+extern fn fotone_platform_display_set_screen(*DisplayState, c_int, c_int, f64) void;
+extern fn fotone_platform_display_set_output(*DisplayState, [*c]const u8, c_int) void;
+
+fn openDisplayNode(node: [*c]const u8) callconv(.c) c_int {
+    return c.open(node, c.O_RDWR | c.O_CLOEXEC);
+}
+
+fn eglPlatformDisplay(platform: c.EGLenum, native: c.gpointer) callconv(.c) c.gpointer {
+    return c.eglGetPlatformDisplayEXT(platform, native, null);
+}
+
+fn newScreen() callconv(.c) *screen.Screen {
+    return screen.new(1);
+}
+
+fn screenRate(s: *screen.Screen, refresh: c_int) callconv(.c) void {
+    screen.setRate(s, refresh);
+}
+
+fn screenVBlank(s: *screen.Screen, fd: c_int, crtc: c_int) callconv(.c) void {
+    screen.setVBlank(s, fd, crtc);
+}
+
+comptime {
+    std.debug.assert(c.WPE_BUFFER_FORMAT_USAGE_RENDERING == 0);
+    std.debug.assert(@sizeOf(Format) == 16);
+    std.debug.assert(@offsetOf(Format, "modifier") == 8);
+    std.debug.assert(@offsetOf(c.GArray, "len") == 8);
+    std.debug.assert(@sizeOf(DisplayState) == 80);
+    std.debug.assert(@offsetOf(DisplayState, "formats") == 32);
+    std.debug.assert(@offsetOf(DisplayState, "screen") == 48);
+    std.debug.assert(@offsetOf(DisplayState, "card") == 56);
+    std.debug.assert(@offsetOf(c.drmModeRes, "count_crtcs") == 16);
+    std.debug.assert(@offsetOf(c.drmModeRes, "crtcs") == 24);
+    std.debug.assert(@offsetOf(c.drmModeRes, "count_connectors") == 32);
+    std.debug.assert(@offsetOf(c.drmModeRes, "connectors") == 40);
+    std.debug.assert(@offsetOf(c.drmModeConnector, "encoder_id") == 4);
+    std.debug.assert(@offsetOf(c.drmModeConnector, "connector_type") == 8);
+    std.debug.assert(@offsetOf(c.drmModeConnector, "connector_type_id") == 12);
+    std.debug.assert(@offsetOf(c.drmModeEncoder, "crtc_id") == 8);
+    std.debug.assert(c.DRM_NODE_PRIMARY == 0 and c.DRM_NODE_RENDER == 2);
+    std.debug.assert(@offsetOf(c.drmDevice, "nodes") == 0);
+    std.debug.assert(@offsetOf(c.drmDevice, "available_nodes") == 8);
+    std.debug.assert(c.EGL_PLATFORM_GBM_KHR == 0x31d7);
+    std.debug.assert(c.EGL_PLATFORM_SURFACELESS_MESA == 0x31dd);
+    std.debug.assert(c.WPE_EGL_ERROR_NOT_AVAILABLE == 0);
+    std.debug.assert(@offsetOf(DisplayState, "im_func") == 64);
+    @export(&callInputMethod, .{ .name = "fotone_platform_call_input_method", .visibility = .hidden });
+    @export(&openDisplayNode, .{ .name = "fotone_platform_open_node", .visibility = .hidden });
+    @export(&eglPlatformDisplay, .{ .name = "fotone_platform_egl_display", .visibility = .hidden });
+    @export(&newScreen, .{ .name = "fotone_platform_new_screen", .visibility = .hidden });
+    @export(&screenRate, .{ .name = "fotone_platform_screen_rate", .visibility = .hidden });
+    @export(&screenVBlank, .{ .name = "fotone_platform_screen_vblank", .visibility = .hidden });
+}
+
 pub export fn fotone_display_get_type() c.GType {
     return getType();
 }
 
 pub export fn fotone_display_new(render_node: [*c]const u8) [*c]c.WPEDisplay {
     const o: *Display = @ptrCast(@alignCast(c.g_object_new(getType(), null)));
-    o.node = c.g_strdup(render_node);
+    fotone_platform_display_set_node(&o.state, render_node);
     return &o.parent;
 }
 
 pub export fn fotone_display_add_format(display: [*c]c.WPEDisplay, fourcc: u32, modifier: u64) void {
-    const f: Format = .{ .fourcc = fourcc, .modifier = modifier };
-    _ = c.g_array_append_vals(of(display).formats, &f, 1);
+    fotone_platform_display_add_format(&of(display).state, fourcc, modifier);
 }
 
 pub export fn fotone_display_set_screen(display: [*c]c.WPEDisplay, width: c_int, height: c_int, scale: f64) void {
-    const s = of(display).screen orelse return;
-    const ws: *c.WPEScreen = &s.parent;
-    if (width > 0 and height > 0) c.wpe_screen_set_size(ws, width, height);
-    if (scale > 0) c.wpe_screen_set_scale(ws, scale);
-}
-
-fn crtcOf(fd: c_int, connector: []const u8) c_int {
-    const res = c.drmModeGetResources(fd) orelse return -1;
-    defer c.drmModeFreeResources(res);
-    var i: usize = 0;
-    while (i < @as(usize, @intCast(res.*.count_connectors))) : (i += 1) {
-        const conn = c.drmModeGetConnectorCurrent(fd, res.*.connectors[i]) orelse continue;
-        defer c.drmModeFreeConnector(conn);
-        const kind = c.drmModeGetConnectorTypeName(conn.*.connector_type) orelse continue;
-        var buf: [64]u8 = undefined;
-        const name = std.fmt.bufPrint(&buf, "{s}-{d}", .{ std.mem.span(kind), conn.*.connector_type_id }) catch continue;
-        if (!std.mem.eql(u8, name, connector) or conn.*.encoder_id == 0) continue;
-        const enc = c.drmModeGetEncoder(fd, conn.*.encoder_id) orelse return -1;
-        defer c.drmModeFreeEncoder(enc);
-        var k: usize = 0;
-        while (k < @as(usize, @intCast(res.*.count_crtcs))) : (k += 1) {
-            if (res.*.crtcs[k] == enc.*.crtc_id) return @intCast(k);
-        }
-        return -1;
-    }
-    return -1;
-}
-
-fn primaryFd(d: *Display) c_int {
-    if (d.card >= 0) return d.card;
-    const m = d.drm orelse return -1;
-    const node = c.wpe_drm_device_get_primary_node(m) orelse return -1;
-    d.card = c.open(node, c.O_RDWR | c.O_CLOEXEC);
-    return d.card;
+    fotone_platform_display_set_screen(&of(display).state, width, height, scale);
 }
 
 pub export fn fotone_display_set_output(display: [*c]c.WPEDisplay, connector: [*c]const u8, refresh: c_int) void {
     const d = of(display);
-    const s = d.screen orelse return;
-    screen.setRate(s, refresh);
-    if (connector == null) return;
-    const fd = primaryFd(d);
-    if (fd < 0) return;
-    screen.setVBlank(s, fd, crtcOf(fd, std.mem.span(connector)));
+    fotone_platform_display_set_output(&d.state, connector, refresh);
 }
 
 pub export fn fotone_display_get_render_node(display: [*c]c.WPEDisplay) [*c]const u8 {
-    return of(display).node;
+    return of(display).state.node;
 }
 
 test "display keeps the formats the host offers" {
@@ -256,7 +230,7 @@ test "display keeps the formats the host offers" {
     defer c.g_object_unref(d);
     fotone_display_add_format(d, 0x34325258, 0);
     fotone_display_add_format(d, 0x34325241, 0x00ffffffffffffff);
-    try std.testing.expectEqual(@as(c.guint, 2), of(d).formats.*.len);
+    try std.testing.expectEqual(@as(c.guint, 2), of(d).state.formats.*.len);
 }
 
 test "display offers one screen at the monitor rate" {

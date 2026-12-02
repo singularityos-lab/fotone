@@ -3,7 +3,9 @@ package fotone.webview
 import std.parse as parse
 import std.text as text
 
+/// Cursor over whitespace-separated fields read from procfs.
 struct Fields {
+    /// Current byte offset in the input.
     Offset u64 = 0
 
     fn next(&self, source String, sep u64) Option<String> {
@@ -20,7 +22,9 @@ struct Fields {
             if c == sep { break }
             self.Offset += 1
         }
-        const token = text.Slice(source, start, self.Offset) else { return .None }
+        const token = text.Slice(source, start, self.Offset) else {
+            return .None
+        }
         .Some(token)
     }
 }
@@ -44,7 +48,10 @@ fn nextPressure(line String) Option<String> {
         match fields.next(line, 32) {
             Some(field): {
                 if text.StartsWith(field, "avg10=") {
-                    const value = text.Slice(field, 6, text.ByteLen(field)) else { return .None }
+                    const end = text.ByteLen(field)
+                    const value = text.Slice(field, 6, end) else {
+                        return .None
+                    }
                     return .Some(value)
                 }
             }
@@ -109,7 +116,9 @@ fn parseChild(input String, parent i32) bool {
     match text.Find(input, "(") {
         Some(open): {
             if end <= open + 1 return false
-            const name = text.Slice(input, open + 1, end - 1) else { return false }
+            const name = text.Slice(input, open + 1, end - 1) else {
+                return false
+            }
             if !text.Equal(name, "WPEWebProcess") return false
         }
         None: { return false }

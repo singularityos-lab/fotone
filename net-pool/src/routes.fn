@@ -1,13 +1,20 @@
 package fotone.pool
 
+/// Alternative route and its validity deadlines.
 struct Route {
+    /// Port advertised by the alternative service.
     Port u16
+    /// Monotonic expiration deadline.
     Expires u64
+    /// Monotonic deadline for retrying a failed route.
     BrokenUntil u64
 }
 
+/// Parsed alternative service advertisement.
 struct Alternative {
+    /// Advertised alternative service port.
     Port u16
+    /// Advertised lifetime in seconds.
     MaxAge u32
 }
 
@@ -17,39 +24,59 @@ extern c fn clearRoute(value String) bool as fotone_net_clear_route
 extern c fn routeEnabled(value String) bool as fotone_net_route_enabled
 extern c fn rememberRoute(&route Route, &alternative Alternative, now u64) void
     as fotone_net_remember_route
-extern c fn routeAvailable(&route Route, now u64) bool as fotone_net_route_available
+extern c fn routeAvailable(&route Route, now u64) bool
+    as fotone_net_route_available
 extern c fn deferRoute(&route Route, now u64) void as fotone_net_defer_route
 extern c fn lockRegistry() void as fotone_pool_lock_registry
 extern c fn unlockRegistry() void as fotone_pool_unlock_registry
 
-fn rememberAlternative(host String, port u16, value String) void {
+fn rememberAlternative(
+    host *const u8,
+    length usize,
+    port u16,
+    value String
+) void {
     var alternative = Alternative { Port = 0 MaxAge = 0 }
     if !parseAlternative(value, &alternative) { return }
     // SAFETY: the caller holds the registry lock across lookup and update.
     unsafe {
-        const route = routeSlot(host, port, true)
-        if !isNull(route) { rememberRoute(&(*route).Value, &alternative, clock()) }
+        const route = routeSlot(host, length, port, true)
+        if !isNull(route) {
+            rememberRoute(&(*route).Value, &alternative, clock())
+        }
     }
 }
 
-extern c fn LearnRoute(host String, port u16, value String) void
-as fotone_foundation_pool_learn_route {
+/// Update the alternative route for a host.
+/// SAFETY: host points to length readable bytes for this call.
+extern c fn LearnRoute(
+    host *const u8,
+    length usize,
+    port u16,
+    value String
+) void as fotone_foundation_pool_learn_route {
     lockRegistry()
     if clearRoute(value) {
-        removeRoute(host, port)
+        removeRoute(host, length, port)
     } else {
-        rememberAlternative(host, port, value)
+        rememberAlternative(host, length, port, value)
     }
     unlockRegistry()
 }
 
+/// Result of an alternative route lookup.
 struct RouteChoice {
+    /// Selected port when Found is true.
     Port u16
+    /// Whether an available route was found.
     Found bool
 }
 
+/// Look up an available alternative route.
+/// SAFETY: host points to length readable bytes for this call.
 extern c fn FindRoute(
-    host String,
+    host *const u8,
+    length usize,
     port u16,
     setting String,
     &result RouteChoice
@@ -59,7 +86,7 @@ extern c fn FindRoute(
     // SAFETY: the route is borrowed only while the registry lock is held.
     unsafe {
         lockRegistry()
-        const route = routeSlot(host, port, false)
+        const route = routeSlot(host, length, port, false)
         if !isNull(route) && routeAvailable(&(*route).Value, clock()) {
             result.Port = (*route).Value.Port
             result.Found = true
@@ -68,11 +95,14 @@ extern c fn FindRoute(
     }
 }
 
-extern c fn BreakRoute(host String, port u16) void as fotone_foundation_pool_break_route {
+/// Mark an alternative route temporarily unavailable.
+/// SAFETY: host points to length readable bytes for this call.
+extern c fn BreakRoute(host *const u8, length usize, port u16) void
+as fotone_foundation_pool_break_route {
     // SAFETY: updates to a route slot are serialized by the registry lock.
     unsafe {
         lockRegistry()
-        const route = routeSlot(host, port, false)
+        const route = routeSlot(host, length, port, false)
         if !isNull(route) { deferRoute(&(*route).Value, clock()) }
         unlockRegistry()
     }

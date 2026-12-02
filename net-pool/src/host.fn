@@ -1,0 +1,219 @@
+package fotone.pool
+
+/// State owned by one alternative-route worker.
+struct HostState {
+    /// NUL-terminated hostname owned by the worker.
+    Name *u8
+    /// Number of hostname bytes, excluding the terminator.
+    Length usize
+    /// Origin route port.
+    Port u16
+    /// Port selected from the alternative service advertisement.
+    Alternative u16
+    /// Aligned storage for the native GLib mutex.
+    Mutex *void
+    /// Requests waiting for worker admission.
+    Incoming Slots
+    /// Requests waiting for worker cancellation.
+    Cancels Slots
+    /// Requests owned by the active worker.
+    Live Slots
+    /// Event descriptor that wakes the worker.
+    Wake i32
+}
+
+/// Native Linux poll descriptor layout.
+struct PollEntry {
+    /// File descriptor monitored in the poll call.
+    Fd i32
+    /// Requested event mask.
+    Events i16
+    /// Returned event mask.
+    Returned i16
+}
+
+/// Poll descriptors passed as one contiguous array.
+struct PollPair {
+    /// QUIC socket descriptor.
+    Socket PollEntry
+    /// Worker event descriptor.
+    Wake PollEntry
+}
+
+extern c fn mutexInit(storage *void) void as g_mutex_init
+extern c fn mutexClear(storage *void) void as g_mutex_clear
+extern c fn mutexLock(storage *void) void as g_mutex_lock
+extern c fn mutexUnlock(storage *void) void as g_mutex_unlock
+extern c fn createWake(value u32, flags i32) i32 as eventfd
+extern c fn readWake(fd i32, &value u64) i32 as eventfd_read
+extern c fn signalWake(fd i32, value u64) i32 as eventfd_write
+extern c fn closeWake(fd i32) i32 as close
+extern c fn pollHost(&entries PollPair, count usize, waitMs i32) i32 as poll
+extern c fn startWorker(
+    name *const u8,
+    callback extern c fn(*void) *void,
+    host *void,
+    errorOut **void
+) *void as g_thread_try_new
+extern c fn unrefWorker(worker *void) void as g_thread_unref
+extern c fn openTransport(host *const u8, length usize, port u16) usize
+    as fotone_transport_open
+extern c fn transportFd(connection usize) i32 as fotone_transport_fd
+extern c fn transportTimeout(connection usize, maximum u64) i32
+    as fotone_transport_timeout
+
+fn hostState(handle usize) *HostState {
+    // SAFETY: the registry and worker hold live host handles.
+    unsafe { return pointerCast<*HostState>(poolAddress(handle)) }
+}
+
+fn emptySlots() Slots {
+    // SAFETY: empty slots have no allocation.
+    unsafe { return Slots { Items = null<*usize>() Count = 0 Capacity = 0 } }
+}
+
+extern c fn newHost(
+    name *const u8,
+    length usize,
+    port u16,
+    alternative u16
+) usize as fotone_pool_new_host {
+    // SAFETY: the hostname is borrowed and the allocations are still private.
+    unsafe {
+        const storage = tryAllocate(sizeOf<HostState>())
+        if isNull(storage) { return 0 }
+        const wake = createWake(0, 524288 | 2048)
+        if wake < 0 {
+            freeItems(storage)
+            return 0
+        }
+        const ownedName = tryAllocate(length + 1)
+        if isNull(ownedName) {
+            discard closeWake(wake)
+            freeItems(storage)
+            return 0
+        }
+        const mutex = tryAllocate(sizeOf<usize>())
+        if isNull(mutex) {
+            discard closeWake(wake)
+            freeItems(ownedName)
+            freeItems(storage)
+            return 0
+        }
+        if length != 0 { discard copyBytes(ownedName, name, length) }
+        *(ownedName + length) = 0
+        const host = pointerCast<*HostState>(storage)
+        *host = HostState {
+            Name = ownedName Length = length Port = port
+            Alternative = alternative
+            Mutex = mutex Incoming = emptySlots() Cancels = emptySlots()
+            Live = emptySlots() Wake = wake
+        }
+        mutexInit((*host).Mutex)
+        return poolHandle(host)
+    }
+}
+
+extern c fn destroyHost(handle usize) void as fotone_pool_destroy_host {
+    // SAFETY: the host is unpublished or has been removed by its worker.
+    unsafe {
+        const host = hostState(handle)
+        discard closeWake((*host).Wake)
+        mutexClear((*host).Mutex)
+        freeItems((*host).Mutex)
+        Dispose(&(*host).Incoming)
+        Dispose(&(*host).Cancels)
+        Dispose(&(*host).Live)
+        freeItems((*host).Name)
+        freeItems(host)
+    }
+}
+
+extern c fn workerMain(raw *void) *void as fotone_pool_worker_main {
+    // SAFETY: the registered host belongs to this worker until RunHost exits.
+    unsafe {
+        RunHost(poolHandle(raw))
+        return null<*void>()
+    }
+}
+
+fn launchHost(handle usize) bool {
+    // SAFETY: the live host is transferred to the worker on success.
+    unsafe {
+        const thread = startWorker(
+            null<*const u8>(), workerMain, poolAddress(handle), null<**void>()
+        )
+        if isNull(thread) { return false }
+        unrefWorker(thread)
+        return true
+    }
+}
+
+fn wakeHost(handle usize) void {
+    // SAFETY: the registry lock prevents destruction while waking the host.
+    unsafe { discard signalWake((*hostState(handle)).Wake, 1) }
+}
+
+fn hostMatches(handle usize, name *const u8, length usize, port u16) bool {
+    // SAFETY: both hostnames remain live for the comparison.
+    unsafe {
+        const host = hostState(handle)
+        return (*host).Port == port && (*host).Length == length &&
+            (length == 0 || compareNames((*host).Name, name, length) == 0)
+    }
+}
+
+fn lockTasks(handle usize) void {
+    // SAFETY: the caller holds a live host handle.
+    unsafe {
+        const host = hostState(handle)
+        mutexLock((*host).Mutex)
+    }
+}
+
+fn unlockTasks(handle usize) void {
+    // SAFETY: the caller holds the task lock.
+    unsafe {
+        const host = hostState(handle)
+        mutexUnlock((*host).Mutex)
+    }
+}
+
+fn openHost(handle usize) usize {
+    // SAFETY: the worker owns the live host and its hostname.
+    unsafe {
+        const host = hostState(handle)
+        return openTransport((*host).Name, (*host).Length, (*host).Alternative)
+    }
+}
+
+fn markHostBroken(handle usize) void {
+    // SAFETY: the worker owns the live host and its hostname.
+    unsafe {
+        const host = hostState(handle)
+        BreakRoute((*host).Name, (*host).Length, (*host).Port)
+    }
+}
+
+fn readEvents(handle usize, connection usize) u32 {
+    // SAFETY: both descriptors stay open throughout the poll.
+    unsafe {
+        const wake = (*hostState(handle)).Wake
+        var entries = PollPair {
+            Socket = PollEntry {
+                Fd = transportFd(connection) Events = 1 Returned = 0
+            }
+            Wake = PollEntry { Fd = wake Events = 1 Returned = 0 }
+        }
+        if pollHost(&entries, 2, transportTimeout(connection, 1000)) <= 0 {
+            return 0
+        }
+        var events u32 = if entries.Socket.Returned != 0 { 1 } else { 0 }
+        if entries.Wake.Returned != 0 {
+            var value u64 = 0
+            discard readWake(wake, &value)
+            events = events | 2
+        }
+        return events
+    }
+}

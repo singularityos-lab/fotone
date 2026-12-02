@@ -1,0 +1,209 @@
+package fotone.platform
+
+/// DRM format and modifier stored in the display's GLib array.
+struct DisplayFormat {
+    /// Native DRM fourcc.
+    Fourcc u32
+    /// Native DRM modifier.
+    Modifier u64
+}
+
+/// Public GLib array record.
+struct FormatArray {
+    /// Pointer to the format elements.
+    Data *void
+    /// Number of initialized elements.
+    Length u32
+}
+
+/// Storage associated with one Fotone display object.
+struct DisplayState {
+    /// Owned render-node path.
+    Node *u8
+    /// Native DRM device reference.
+    Drm *void
+    /// Native GBM device.
+    Gbm *void
+    /// Render file descriptor.
+    Fd i32
+    /// Formats advertised by the host.
+    Formats *FormatArray
+    /// Cached native XKB keymap.
+    Keymap *void
+    /// Owned WPE screen.
+    Screen *void
+    /// Primary DRM file descriptor.
+    Card i32
+    /// Optional host input-method callback.
+    InputMethod *const void
+    /// Host input-method context.
+    InputData *void
+}
+
+extern c fn createFormatArray(zeroTerminated i32, clear i32, size u32)
+    *FormatArray as g_array_new
+extern c fn destroyFormatArray(array *FormatArray, freeSegment i32) *void
+    as g_array_free
+extern c fn appendFormat(array *FormatArray, &format DisplayFormat, count u32)
+    *FormatArray as g_array_append_vals
+extern c fn newFormatsBuilder(drm *void) *void
+    as wpe_buffer_formats_builder_new
+extern c fn appendFormatsGroup(builder *void, drm *void, usage i32) void
+    as wpe_buffer_formats_builder_append_group
+extern c fn appendNativeFormat(builder *void, fourcc u32, modifier u64) void
+    as wpe_buffer_formats_builder_append_format
+extern c fn finishFormats(builder *void) *void
+    as wpe_buffer_formats_builder_end
+extern c fn unrefFormatsBuilder(builder *void) void
+    as wpe_buffer_formats_builder_unref
+extern c fn createKeymap() *void as wpe_keymap_xkb_new
+extern c fn destroyGbm(device *void) void as gbm_device_destroy
+extern c fn unrefDrm(device *void) void as wpe_drm_device_unref
+extern c fn closeDisplayFd(fd i32) i32 as close
+extern c fn newDisplayScreen() *void as fotone_platform_new_screen
+extern c fn setScreenRate(s *void, refresh i32) void
+    as fotone_platform_screen_rate
+extern c fn setDisplayScreenVBlank(s *void, fd i32, crtc i32) void
+    as fotone_platform_screen_vblank
+extern c fn setScreenSize(s *void, width i32, height i32) void
+    as wpe_screen_set_size
+extern c fn setScreenScale(s *void, scale f64) void as wpe_screen_set_scale
+/// Initialize the screen and empty format list for a new display.
+extern c fn InitDisplay(&display DisplayState) void
+    as fotone_platform_display_init {
+    display.Fd = -1
+    display.Card = -1
+    display.Formats = createFormatArray(0, 0, 16)
+    display.Screen = newDisplayScreen()
+}
+
+/// Release display resources in dependency order.
+extern c fn ReleaseDisplay(&display DisplayState) void
+    as fotone_platform_display_release {
+    if !isNull(display.Gbm) { destroyGbm(display.Gbm) }
+    if display.Fd >= 0 { discard closeDisplayFd(display.Fd) }
+    if !isNull(display.Screen) {
+        setDisplayScreenVBlank(display.Screen, -1, -1)
+    }
+    if display.Card >= 0 { discard closeDisplayFd(display.Card) }
+    if !isNull(display.Drm) { unrefDrm(display.Drm) }
+    // SAFETY: the display owns the two references until they are cleared.
+    unsafe {
+        if !isNull(display.Keymap) { unrefObject(display.Keymap) }
+        display.Keymap = null<*void>()
+        if !isNull(display.Screen) { unrefObject(display.Screen) }
+        display.Screen = null<*void>()
+    }
+    freeString(display.Node)
+    discard destroyFormatArray(display.Formats, 1)
+}
+
+/// Copy the render-node path for a newly constructed display.
+/// SAFETY: node is null or a borrowed native NUL-terminated string.
+extern c fn SetDisplayNode(&display DisplayState, node *const u8) void
+    as fotone_platform_display_set_node {
+    display.Node = duplicateString(node)
+}
+
+/// Return the display's lazily created XKB keymap.
+/// SAFETY: the returned keymap is borrowed from the live display.
+extern c fn GetDisplayKeymap(&display DisplayState) *void
+    as fotone_platform_display_keymap {
+    if isNull(display.Keymap) { display.Keymap = createKeymap() }
+    display.Keymap
+}
+
+/// Store a render format advertised by the host.
+extern c fn AddDisplayFormat(
+    &display DisplayState,
+    fourcc u32,
+    modifier u64
+) void as fotone_platform_display_add_format {
+    var format = DisplayFormat { Fourcc = fourcc Modifier = modifier }
+    discard appendFormat(display.Formats, &format, 1)
+}
+
+/// Build the preferred WPE formats in registration order.
+/// SAFETY: the caller owns the returned WPE formats when non-null.
+extern c fn GetDisplayFormats(&display DisplayState) *void
+    as fotone_platform_display_formats {
+    // SAFETY: GLib owns Length initialized entries with DisplayFormat layout.
+    unsafe {
+        const array = *display.Formats
+        if array.Length == 0 { return null<*void>() }
+        const builder = newFormatsBuilder(display.Drm)
+        appendFormatsGroup(builder, display.Drm, 0)
+        const formats = pointerCast<*const DisplayFormat>(array.Data)
+        var index usize = 0
+        while index < usize.From(array.Length) {
+            const format = *(formats + index)
+            appendNativeFormat(builder, format.Fourcc, format.Modifier)
+            index += 1
+        }
+        const result = finishFormats(builder)
+        unrefFormatsBuilder(builder)
+        return result
+    }
+}
+
+/// Apply valid geometry and scale to the single display screen.
+extern c fn SetDisplayScreen(
+    &display DisplayState,
+    width i32,
+    height i32,
+    scale f64
+) void as fotone_platform_display_set_screen {
+    const s = display.Screen
+    if isNull(s) { return }
+    if width > 0 && height > 0 { setScreenSize(s, width, height) }
+    if scale > 0.0 { setScreenScale(s, scale) }
+}
+
+/// Apply output timing and connect the screen to its DRM vblank source.
+/// SAFETY: connector is null or a borrowed native NUL-terminated string.
+extern c fn SetDisplayOutput(
+    &display DisplayState,
+    connector *const u8,
+    refresh i32
+) void as fotone_platform_display_set_output {
+    const s = display.Screen
+    if isNull(s) { return }
+    setScreenRate(s, refresh)
+    if isNull(connector) { return }
+    const fd = PrimaryFd(&display)
+    if fd < 0 { return }
+    setDisplayScreenVBlank(s, fd, ConnectorCrtc(fd, connector))
+}
+
+extern c fn callInputMethod(
+    callback *const void,
+    target *void,
+    surface *void,
+    data *void
+) *void as fotone_platform_call_input_method
+
+/// Ask the host for the view's input method context.
+/// SAFETY: target, surface and host callback are live on the UI thread.
+extern c fn CreateInputMethod(
+    &display DisplayState,
+    target *void,
+    surface *void
+) *void as fotone_platform_input_method {
+    if !isNull(display.InputMethod) {
+        return callInputMethod(display.InputMethod, target, surface,
+            display.InputData)
+    }
+    // SAFETY: no installed callback means there is no input method context.
+    unsafe { return null<*void>() }
+}
+
+/// Store the optional callback and its input method context.
+/// SAFETY: callback follows the host's native input method signature.
+extern c fn SetInputMethod(
+    &display DisplayState,
+    callback *const void,
+    data *void
+) void as fotone_platform_set_input_method {
+    display.InputMethod = callback
+    display.InputData = data
+}

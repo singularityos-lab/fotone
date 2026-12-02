@@ -1,77 +1,216 @@
 package fotone.streams
 
-extern c fn lookupAddresses(conn usize, &head usize) bool as fotone_conn_lookup_addresses
-extern c fn freeAddresses(head usize) void as fotone_conn_free_addresses
-extern c fn nextAddress(address usize) usize as fotone_conn_next_address
-extern c fn openSocket(address usize) i32 as fotone_conn_open_socket
-extern c fn connectSocket(fd i32, address usize) bool as fotone_conn_connect_socket
-extern c fn adoptSocket(conn usize, fd i32, address usize) bool as fotone_conn_adopt_socket
-extern c fn closeSocket(fd i32) void as fotone_conn_close_socket
-extern c fn createCredentials(conn usize) bool as fotone_conn_create_credentials
-extern c fn loadSystemTrust(conn usize) bool as fotone_conn_load_system_trust
-extern c fn createSession(conn usize) bool as fotone_conn_create_session
-extern c fn configureSession(conn usize) bool as fotone_conn_configure_session
-extern c fn setPriority(conn usize, policy String) bool as fotone_conn_set_priority
-extern c fn attachCredentials(conn usize) bool as fotone_conn_attach_credentials
-extern c fn setProtocol(conn usize, protocol String) bool as fotone_conn_set_protocol
-extern c fn setServerName(conn usize) bool as fotone_conn_set_server_name
-extern c fn verifyServer(conn usize) void as fotone_conn_verify_server
+/// Pointer-sized output slot for a GnuTLS allocator.
+struct TlsHandle {
+    /// Opaque GnuTLS pointer.
+    Value *void
+}
+
+/// Native TLS resources and the connection's borrowed peer name.
+struct TlsState {
+    /// Certificate credentials, null before allocation.
+    Credentials TlsHandle
+    /// GnuTLS client session, null before initialization.
+    Session TlsHandle
+    /// NUL-terminated peer name used for certificate verification.
+    Name *const u8
+    /// Number of peer-name bytes for SNI.
+    Length usize
+}
+
+/// One buffer passed to GnuTLS for ALPN negotiation.
+struct AlpnDatum {
+    /// Borrowed protocol identifier.
+    Bytes *const u8
+    /// Number of protocol identifier bytes.
+    Size u32
+}
+
+extern c fn tlsState(conn usize) *TlsState as fotone_conn_tls_state
+extern c fn tlsReference(conn usize) *void as fotone_conn_tls_reference
+extern c fn allocateCredentials(&credentials TlsHandle) i32
+    as gnutls_certificate_allocate_credentials
+extern c fn loadSystemTrust(credentials *void) i32
+    as gnutls_certificate_set_x509_system_trust
+extern c fn createSession(&session TlsHandle, flags u32) i32 as gnutls_init
+extern c fn configureSession(session *void) i32
+    as ngtcp2_crypto_gnutls_configure_client_session
+extern c fn setPriority(
+    session *void,
+    policy *const u8,
+    errorPosition *void
+) i32 as gnutls_priority_set_direct
+extern c fn allocatePolicy(size usize) *void as malloc
+extern c fn freePolicy(policy *void) void as free
+extern c fn setSessionReference(session *void, reference *void) void
+    as gnutls_session_set_ptr
+extern c fn attachCredentials(session *void, kind i32, credentials *void) i32
+    as gnutls_credentials_set
+extern c fn setProtocol(
+    session *void,
+    &alpn AlpnDatum,
+    count u32,
+    flags u32
+) i32
+    as gnutls_alpn_set_protocols
+extern c fn setServerName(
+    session *void,
+    kind i32,
+    name *const u8,
+    size usize
+) i32
+    as gnutls_server_name_set
+extern c fn verifyServer(session *void, name *const u8, flags u32) void
+    as gnutls_session_set_verify_cert
 extern c fn createQuic(conn usize) bool as fotone_conn_create_quic
-extern c fn releaseWaiting(conn usize) void as fotone_conn_release_waiting
-extern c fn releaseHttp3(conn usize) void as fotone_conn_release_http3
-extern c fn releaseQuic(conn usize) void as fotone_conn_release_quic
-extern c fn releaseSession(conn usize) void as fotone_conn_release_session
-extern c fn releaseCredentials(conn usize) void as fotone_conn_release_credentials
-extern c fn releaseSocket(conn usize) void as fotone_conn_release_socket
+extern c fn deleteHttp3(conn *void) void as nghttp3_conn_del
+extern c fn deleteQuic(conn *void) void as ngtcp2_conn_del
+extern c fn deleteSession(session *void) void as gnutls_deinit
+extern c fn deleteCredentials(credentials *void) void
+    as gnutls_certificate_free_credentials
+extern c fn allocateConnection(allocator *const void) usize
+    as fotone_conn_allocate_connection
+extern c fn allocateHost(conn usize, length usize) *u8
+    as fotone_conn_allocate_host
+extern c fn prepareConnection(
+    conn usize,
+    name *u8,
+    length usize,
+    port u16,
+    start u64
+) void as fotone_conn_prepare_connection
+extern c fn releaseHost(conn usize) void as fotone_conn_release_host
 extern c fn releaseConnection(conn usize) void as fotone_conn_release_connection
 
-fn connectAddresses(conn usize, head usize) bool {
-    var address = head
-    while address != 0 {
-        const fd = openSocket(address)
-        if fd >= 0 {
-            if connectSocket(fd, address) { return adoptSocket(conn, fd, address) }
-            closeSocket(fd)
-        }
-        address = nextAddress(address)
+fn policyLength(policy *const u8) usize {
+    // SAFETY: the caller passes a NUL-terminated static string.
+    unsafe {
+        var length usize = 0
+        while *(policy + length) != 0 { length += 1 }
+        return length
     }
-    false
 }
 
-fn resolveConnection(conn usize) u32 {
-    var head usize = 0
-    if !lookupAddresses(conn, &head) { return 5 }
-    const connected = connectAddresses(conn, head)
-    freeAddresses(head)
-    if !connected { return 6 }
-    0
+fn applyTlsPriority(session *void) bool {
+    // SAFETY: native priority setup borrows the complete NUL-terminated buffer.
+    unsafe {
+        const first = cString(
+            "NORMAL:-VERS-ALL:+VERS-TLS1.3:-CIPHER-ALL:+AES-128-GCM:"
+        )
+        const second = cString(
+            "+AES-256-GCM:+CHACHA20-POLY1305:-GROUP-ALL:+GROUP-X25519:"
+        )
+        const last = cString(
+            "+GROUP-SECP256R1:+GROUP-SECP384R1:%DISABLE_TLS13_COMPAT_MODE"
+        )
+        const firstLength = policyLength(first)
+        const secondLength = policyLength(second)
+        const lastLength = policyLength(last)
+        const capacity = firstLength + secondLength + lastLength + 1
+        const data = allocatePolicy(capacity)
+        if isNull(data) { return false }
+        const buffer = pointerCast<*u8>(data)
+        discard copyAddress(buffer, first, firstLength)
+        discard copyAddress(buffer + firstLength, second, secondLength)
+        const end = buffer + firstLength + secondLength
+        discard copyAddress(end, last, lastLength + 1)
+        const result = setPriority(session, buffer, null<*void>())
+        freePolicy(data)
+        return result == 0
+    }
 }
 
-fn setTlsPolicy(conn usize) bool {
-    const policy = "NORMAL:-VERS-ALL:+VERS-TLS1.3:-CIPHER-ALL:+AES-128-GCM:+AES-256-GCM:" +
-        "+CHACHA20-POLY1305:-GROUP-ALL:+GROUP-X25519:+GROUP-SECP256R1:+GROUP-SECP384R1:" +
-        "%DISABLE_TLS13_COMPAT_MODE"
-    if !setPriority(conn, policy) { return false }
-    if !attachCredentials(conn) || !setProtocol(conn, "h3") { return false }
-    if !setServerName(conn) { return false }
-    verifyServer(conn)
+fn setTlsPolicy(conn usize, &tls TlsState) bool {
+    const session = tls.Session.Value
+    if !applyTlsPriority(session) { return false }
+    setSessionReference(session, tlsReference(conn))
+    if attachCredentials(session, 1, tls.Credentials.Value) != 0 {
+        return false
+    }
+    if !requireHttp3Protocol(session) { return false }
+    if setServerName(session, 1, tls.Name, tls.Length) != 0 { return false }
+    verifyServer(session, tls.Name, 0)
     true
 }
 
-fn setupTls(conn usize) bool {
-    if !createCredentials(conn) || !loadSystemTrust(conn) { return false }
-    if !createSession(conn) || !configureSession(conn) { return false }
-    setTlsPolicy(conn)
+fn requireHttp3Protocol(session *void) bool {
+    // SAFETY: the ALPN datum borrows the static identifier for this call.
+    unsafe {
+        var alpn = AlpnDatum { Bytes = cString("h3") Size = 2 }
+        return setProtocol(session, &alpn, 1, 1) == 0
+    }
 }
 
-extern c fn InitializeConnection(conn usize) u32 as fotone_foundation_conn_initialize {
+fn setupTls(conn usize, &tls TlsState) bool {
+    if allocateCredentials(&tls.Credentials) != 0 { return false }
+    if loadSystemTrust(tls.Credentials.Value) < 0 { return false }
+    if createSession(&tls.Session, 2 | 1048576 | 4194304) != 0 { return false }
+    if configureSession(tls.Session.Value) != 0 { return false }
+    setTlsPolicy(conn, &tls)
+}
+
+fn initializeTls(conn usize) bool {
+    // SAFETY: the connection belongs to this worker during initialization.
+    unsafe {
+        const tls = tlsState(conn)
+        return setupTls(conn, &(*tls))
+    }
+}
+
+fn releaseTls(conn usize) void {
+    // SAFETY: the worker is closing this connection and no callback owns it.
+    unsafe {
+        const tls = tlsState(conn)
+        const session = (*tls).Session.Value
+        if !isNull(session) { deleteSession(session) }
+        const credentials = (*tls).Credentials.Value
+        if !isNull(credentials) { deleteCredentials(credentials) }
+    }
+}
+
+/// Resolve the peer, configure TLS and send the initial QUIC packets.
+extern c fn InitializeConnection(conn usize) u32
+    as fotone_foundation_conn_initialize {
     const resolved = resolveConnection(conn)
     if resolved != 0 { return resolved }
-    if !setupTls(conn) { return 7 }
+    if !initializeTls(conn) { return 7 }
     if !createQuic(conn) { return 1 }
     flushConnection(conn)
 }
 
+/// Allocate a connection and open it before returning its handle.
+/// SAFETY: allocator and the borrowed host bytes live throughout this call.
+extern c fn OpenConnection(
+    allocator *const void,
+    host *const u8,
+    length usize,
+    port u16,
+    &out usize
+) u32 as fotone_foundation_conn_open {
+    if length == 18446744073709551615 { return 5 }
+    const conn = allocateConnection(allocator)
+    if conn == 0 { return 5 }
+    const name = allocateHost(conn, length + 1)
+    if isNull(name) {
+        releaseConnection(conn)
+        return 5
+    }
+    // SAFETY: name has length plus one bytes, including the terminator.
+    unsafe {
+        if length != 0 { discard copyAddress(name, host, length) }
+        *(name + length) = 0
+    }
+    prepareConnection(conn, name, length, port, clock())
+    const result = InitializeConnection(conn)
+    if result != 0 {
+        CloseConnection(conn)
+        return result
+    }
+    out = conn
+    0
+}
+
+/// Fail pending requests and release the connection resources.
 extern c fn CloseConnection(conn usize) void as fotone_foundation_conn_close {
     var index usize = 0
     const count = waitingCount(conn)
@@ -84,10 +223,12 @@ extern c fn CloseConnection(conn usize) void as fotone_foundation_conn_close {
         index += 1
     }
     releaseWaiting(conn)
-    releaseHttp3(conn)
-    releaseQuic(conn)
-    releaseSession(conn)
-    releaseCredentials(conn)
+    const http3 = http3Transport(conn)
+    if !isNull(http3) { deleteHttp3(http3) }
+    const quic = quicTransport(conn)
+    if !isNull(quic) { deleteQuic(quic) }
+    releaseTls(conn)
     releaseSocket(conn)
+    releaseHost(conn)
     releaseConnection(conn)
 }

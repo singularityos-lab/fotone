@@ -2,9 +2,12 @@ package fotone.webview
 
 import std.text as text
 
-extern c fn setFrame(widget usize, mode u32, strength u32) bool as fotone_desktop_set_frame
-extern c fn audioNames(&name String, &id String) bool as fotone_desktop_audio_names
-extern c fn audioEnv(pipewire String, pulse String) void as fotone_desktop_audio_env
+extern c fn setFrame(widget usize, mode u32, strength u32) bool
+    as fotone_desktop_set_frame
+extern c fn audioNames(&name String, &id String) bool
+    as fotone_desktop_audio_names
+extern c fn audioEnv(pipewire String, pulse String) void
+    as fotone_desktop_audio_env
 extern c fn span(input String, start u64, end u64) String as fotone_desktop_span
 
 fn trimmed(s String) String {
@@ -47,7 +50,9 @@ fn materialMode(input String) u32 {
     0
 }
 
-extern c fn ApplyMaterial(widget usize, value String) bool as fotone_webview_apply_material {
+/// Apply the recognized window material at the default strength.
+extern c fn ApplyMaterial(widget usize, value String) bool
+    as fotone_webview_apply_material {
     const mode = materialMode(value)
     if mode == 0 return false
     setFrame(widget, mode, 60)
@@ -70,6 +75,7 @@ fn cleanAudioName(input String) String {
     out + span(input, start, i)
 }
 
+/// Set the PipeWire and PulseAudio names for this application.
 extern c fn IdentifyAudio() void as fotone_webview_identify_audio {
     var name = ""
     var id = ""
@@ -78,6 +84,7 @@ extern c fn IdentifyAudio() void as fotone_webview_identify_audio {
     const safeID = cleanAudioName(id)
     const pipewire = "{ application.name = \"" + safeName +
         "\" application.id = \"" + safeID + "\" }"
-    const pulse = "application.name='" + safeName + "' application.id='" + safeID + "'"
+    const pulse = "application.name='" + safeName +
+        "' application.id='" + safeID + "'"
     audioEnv(pipewire, pulse)
 }

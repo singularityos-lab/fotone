@@ -15,14 +15,10 @@ pub const parseAltSvc = routes.parse;
 
 pub const Error = error{ Resolve, Socket, Tls, Quic, Http3, Timeout, Closed };
 
-pub fn now() u64 {
-    var ts: c.struct_timespec = undefined;
-    _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
-    return @as(u64, @intCast(ts.tv_sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.tv_nsec));
-}
+extern fn fotone_transport_clock() u64;
 
-fn random(dest: [*c]u8, len: usize) void {
-    _ = c.gnutls_rnd(c.GNUTLS_RND_RANDOM, dest, len);
+pub fn now() u64 {
+    return fotone_transport_clock();
 }
 
 pub const Sink = struct {
@@ -32,126 +28,107 @@ pub const Sink = struct {
     done: *const fn (?*anyopaque, bool) void,
 };
 
+const RequestState = extern struct {
+    id: i64 = -1,
+    finished: bool = false,
+};
+
 pub const Request = struct {
     method: []const u8,
     path: []const u8,
     headers: []const u8,
     sink: Sink,
-    stream: i64 = -1,
-    finished: bool = false,
+    state: RequestState = .{},
 };
+
+comptime {
+    std.debug.assert(std.atomic.cache_line / @sizeOf(usize) == 16);
+}
+
+comptime {
+    std.debug.assert(c.CLOCK_MONOTONIC == 1 and c.POLLIN == 1);
+    std.debug.assert(@sizeOf(c.struct_timespec) == 16);
+    std.debug.assert(@offsetOf(c.struct_timespec, "tv_nsec") == 8);
+    std.debug.assert(@sizeOf(c.struct_pollfd) == 8);
+    std.debug.assert(@offsetOf(c.struct_pollfd, "events") == 4);
+    std.debug.assert(@offsetOf(c.struct_pollfd, "revents") == 6);
+}
+
+const StreamState = extern struct {
+    waiting: ?[*]usize = null,
+    count: usize = 0,
+    capacity: usize = 0,
+    active: usize = 0,
+    broken: bool = false,
+};
+
+const TlsState = extern struct {
+    cred: extern struct { value: c.gnutls_certificate_credentials_t = null } = .{},
+    session: extern struct { value: c.gnutls_session_t = null } = .{},
+    name: [*]const u8 = "",
+    length: usize = 0,
+};
+
+comptime {
+    std.debug.assert(c.GNUTLS_CLIENT == 2);
+    std.debug.assert(c.GNUTLS_ENABLE_EARLY_DATA == 1048576);
+    std.debug.assert(c.GNUTLS_NO_END_OF_EARLY_DATA == 4194304);
+    std.debug.assert(c.GNUTLS_CRD_CERTIFICATE == 1);
+    std.debug.assert(c.GNUTLS_NAME_DNS == 1);
+    std.debug.assert(c.GNUTLS_ALPN_MANDATORY == 1);
+    std.debug.assert(@offsetOf(c.gnutls_datum_t, "data") == 0);
+    std.debug.assert(@offsetOf(c.gnutls_datum_t, "size") == 8);
+    std.debug.assert(@sizeOf(c.gnutls_datum_t) == 16);
+}
+
+const SocketState = extern struct {
+    fd: c_int = -1,
+    local_len: c.socklen_t = @sizeOf(c.struct_sockaddr_storage),
+    remote_len: c.socklen_t = 0,
+    local: *c.struct_sockaddr_storage,
+    remote: *c.struct_sockaddr_storage,
+    port: u16,
+};
+
+comptime {
+    std.debug.assert(c.SOCK_DGRAM == 2);
+    std.debug.assert(c.SOCK_NONBLOCK == 2048 and c.SOCK_CLOEXEC == 524288);
+    std.debug.assert(@sizeOf(c.socklen_t) == 4);
+    std.debug.assert(@sizeOf(c.struct_sockaddr_storage) == 128);
+    std.debug.assert(@offsetOf(c.struct_addrinfo, "ai_flags") == 0);
+    std.debug.assert(@offsetOf(c.struct_addrinfo, "ai_family") == 4);
+    std.debug.assert(@offsetOf(c.struct_addrinfo, "ai_socktype") == 8);
+    std.debug.assert(@offsetOf(c.struct_addrinfo, "ai_protocol") == 12);
+    std.debug.assert(@offsetOf(c.struct_addrinfo, "ai_addrlen") == 16);
+    std.debug.assert(@offsetOf(c.struct_addrinfo, "ai_addr") == 24);
+    std.debug.assert(@offsetOf(c.struct_addrinfo, "ai_canonname") == 32);
+    std.debug.assert(@offsetOf(c.struct_addrinfo, "ai_next") == 40);
+    std.debug.assert(@sizeOf(c.struct_addrinfo) == 48);
+}
 
 pub const Conn = struct {
     gpa: std.mem.Allocator,
     host_z: [:0]u8,
-    port: u16,
-    fd: c_int = -1,
+    socket: SocketState,
     local: c.struct_sockaddr_storage = undefined,
-    local_len: c.socklen_t = @sizeOf(c.struct_sockaddr_storage),
     remote: c.struct_sockaddr_storage = undefined,
-    remote_len: c.socklen_t = 0,
     path: c.ngtcp2_path = undefined,
     conn: ?*c.ngtcp2_conn = null,
     h3: ?*c.nghttp3_conn = null,
-    session: c.gnutls_session_t = null,
-    cred: c.gnutls_certificate_credentials_t = null,
+    tls: TlsState = .{},
     ref: c.ngtcp2_crypto_conn_ref = undefined,
-    waiting: std.ArrayList(*Request) = .empty,
-    active: usize = 0,
+    streams: StreamState = .{},
     start: u64 = 0,
     handshake_ns: u64 = 0,
-    broken: bool = false,
-
-    fn of(user: ?*anyopaque) *Conn {
-        return @ptrCast(@alignCast(user.?));
-    }
-
-    fn req(stream_user: ?*anyopaque) ?*Request {
-        return @ptrCast(@alignCast(stream_user orelse return null));
-    }
 
     pub fn open(gpa: std.mem.Allocator, host: []const u8, port: u16) Error!*Conn {
-        const self = gpa.create(Conn) catch return error.Resolve;
-        self.* = .{ .gpa = gpa, .host_z = gpa.dupeZ(u8, host) catch {
-            gpa.destroy(self);
-            return error.Resolve;
-        }, .port = port };
-        self.start = now();
-        errdefer self.close();
-        try fotone_foundation_conn_initialize(@intFromPtr(self)).check();
-        return self;
+        var handle: usize = undefined;
+        try fotone_foundation_conn_open(&gpa, host.ptr, host.len, port, &handle).check();
+        return connection(handle);
     }
 
     pub fn close(self: *Conn) void {
         fotone_foundation_conn_close(@intFromPtr(self));
-    }
-
-    fn getConn(ref: [*c]c.ngtcp2_crypto_conn_ref) callconv(.c) ?*c.ngtcp2_conn {
-        return of(ref.*.user_data).conn;
-    }
-
-    fn onRand(dest: [*c]u8, len: usize, _: [*c]const c.ngtcp2_rand_ctx) callconv(.c) void {
-        random(dest, len);
-    }
-
-    fn onNewCid(_: ?*c.ngtcp2_conn, cid: [*c]c.ngtcp2_cid, token: [*c]u8, len: usize, _: ?*anyopaque) callconv(.c) c_int {
-        random(&cid.*.data[0], len);
-        cid.*.datalen = len;
-        random(token, c.NGTCP2_STATELESS_RESET_TOKENLEN);
-        return 0;
-    }
-
-    fn onHandshake(_: ?*c.ngtcp2_conn, user: ?*anyopaque) callconv(.c) c_int {
-        return callbackResult(fotone_foundation_h3_handshake(@intFromPtr(of(user))));
-    }
-
-    fn onMoreStreams(_: ?*c.ngtcp2_conn, _: u64, user: ?*anyopaque) callconv(.c) c_int {
-        of(user).submitWaiting();
-        return 0;
-    }
-
-    fn consume(self: *Conn, stream: i64, n: usize) void {
-        _ = c.ngtcp2_conn_extend_max_stream_offset(self.conn, stream, n);
-        c.ngtcp2_conn_extend_max_offset(self.conn, n);
-    }
-
-    fn onStreamData(_: ?*c.ngtcp2_conn, flags: u32, stream: i64, _: u64, data: [*c]const u8, len: usize, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        return callbackResult(fotone_foundation_h3_stream_data(
-            @intFromPtr(of(user)),
-            stream,
-            @intFromPtr(data),
-            len,
-            flags,
-            c.NGTCP2_STREAM_DATA_FLAG_FIN,
-        ));
-    }
-
-    fn onAcked(_: ?*c.ngtcp2_conn, stream: i64, _: u64, len: u64, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        return callbackResult(fotone_foundation_h3_ack_stream(@intFromPtr(of(user)), stream, len));
-    }
-
-    fn onStreamClose(_: ?*c.ngtcp2_conn, flags: u32, stream: i64, code: u64, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        return callbackResult(fotone_foundation_h3_close_stream(
-            @intFromPtr(of(user)),
-            stream,
-            code,
-            flags,
-            c.NGTCP2_STREAM_CLOSE_FLAG_APP_ERROR_CODE_SET,
-            c.NGHTTP3_H3_NO_ERROR,
-            c.NGHTTP3_ERR_STREAM_NOT_FOUND,
-        ));
-    }
-
-    fn onStreamReset(_: ?*c.ngtcp2_conn, stream: i64, _: u64, _: u64, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        return callbackResult(fotone_foundation_h3_shut_read(@intFromPtr(of(user)), stream));
-    }
-
-    fn onStopSending(_: ?*c.ngtcp2_conn, stream: i64, _: u64, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        return callbackResult(fotone_foundation_h3_shut_read(@intFromPtr(of(user)), stream));
-    }
-
-    fn onMaxStreamData(_: ?*c.ngtcp2_conn, stream: i64, _: u64, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        return callbackResult(fotone_foundation_h3_resume_stream(@intFromPtr(of(user)), stream));
     }
 
     fn setupQuic(self: *Conn) Error!void {
@@ -167,96 +144,48 @@ pub const Conn = struct {
         cb.delete_crypto_cipher_ctx = c.ngtcp2_crypto_delete_crypto_cipher_ctx_cb;
         cb.get_path_challenge_data = c.ngtcp2_crypto_get_path_challenge_data_cb;
         cb.version_negotiation = c.ngtcp2_crypto_version_negotiation_cb;
-        cb.rand = onRand;
-        cb.get_new_connection_id = onNewCid;
-        cb.handshake_completed = onHandshake;
-        cb.extend_max_local_streams_bidi = onMoreStreams;
-        cb.recv_stream_data = onStreamData;
-        cb.acked_stream_data_offset = onAcked;
-        cb.stream_close = onStreamClose;
-        cb.stream_reset = onStreamReset;
-        cb.stream_stop_sending = onStopSending;
-        cb.extend_max_stream_data = onMaxStreamData;
+        cb.rand = fotone_quic_random;
+        cb.get_new_connection_id = fotone_quic_new_cid;
+        cb.handshake_completed = fotone_quic_handshake;
+        cb.extend_max_local_streams_bidi = fotone_quic_more_streams;
+        cb.recv_stream_data = fotone_quic_stream_data;
+        cb.acked_stream_data_offset = fotone_quic_acked;
+        cb.stream_close = fotone_quic_stream_close;
+        cb.stream_reset = fotone_quic_stream_reset;
+        cb.stream_stop_sending = fotone_quic_stop_sending;
+        cb.extend_max_stream_data = fotone_quic_credit;
 
         var settings: c.ngtcp2_settings = undefined;
-        c.ngtcp2_settings_default_versioned(c.NGTCP2_SETTINGS_VERSION, &settings);
-        settings.initial_ts = now();
         var params: c.ngtcp2_transport_params = undefined;
-        c.ngtcp2_transport_params_default_versioned(c.NGTCP2_TRANSPORT_PARAMS_VERSION, &params);
-        var policy: TransportPolicy = undefined;
-        fotone_foundation_h3_defaults(&policy);
-        params.initial_max_streams_uni = policy.unidirectional_streams;
-        params.initial_max_stream_data_bidi_local = policy.bidirectional_data;
-        params.initial_max_stream_data_uni = policy.unidirectional_data;
-        params.initial_max_data = policy.connection_data;
-        params.max_idle_timeout = policy.idle_timeout;
-
         var dcid: c.ngtcp2_cid = undefined;
         var scid: c.ngtcp2_cid = undefined;
-        dcid.datalen = @intCast(policy.destination_id_length);
-        random(&dcid.data[0], dcid.datalen);
-        scid.datalen = @intCast(policy.source_id_length);
-        random(&scid.data[0], scid.datalen);
-        self.path = .{
-            .local = .{ .addr = @ptrCast(&self.local), .addrlen = self.local_len },
-            .remote = .{ .addr = @ptrCast(&self.remote), .addrlen = self.remote_len },
-            .user_data = null,
+        var input = QuicSetup{
+            .conn = @intFromPtr(self), .user = self, .output = &self.conn,
+            .dcid = &dcid, .scid = &scid, .path = &self.path,
+            .callbacks = &cb, .settings = &settings, .params = &params,
+            .protocol_version = c.NGTCP2_PROTO_VER_V1,
+            .callbacks_version = c.NGTCP2_CALLBACKS_VERSION,
+            .settings_version = c.NGTCP2_SETTINGS_VERSION,
+            .params_version = c.NGTCP2_TRANSPORT_PARAMS_VERSION,
         };
-        if (c.ngtcp2_conn_client_new_versioned(&self.conn, &dcid, &scid, &self.path, c.NGTCP2_PROTO_VER_V1, c.NGTCP2_CALLBACKS_VERSION, &cb, c.NGTCP2_SETTINGS_VERSION, &settings, c.NGTCP2_TRANSPORT_PARAMS_VERSION, &params, null, self) != 0) return error.Quic;
-        c.ngtcp2_conn_set_tls_native_handle(self.conn, self.session);
-    }
-
-    fn onHeader(_: ?*c.nghttp3_conn, _: i64, _: i32, name: ?*c.nghttp3_rcbuf, value: ?*c.nghttp3_rcbuf, _: u8, _: ?*anyopaque, stream_user: ?*anyopaque) callconv(.c) c_int {
-        const r = req(stream_user) orelse return 0;
-        const n = c.nghttp3_rcbuf_get_buf(name);
-        const v = c.nghttp3_rcbuf_get_buf(value);
-        r.sink.header(r.sink.ctx, n.base[0..n.len], v.base[0..v.len]);
-        return 0;
-    }
-
-    fn onData(_: ?*c.nghttp3_conn, stream: i64, data: [*c]const u8, len: usize, user: ?*anyopaque, stream_user: ?*anyopaque) callconv(.c) c_int {
-        of(user).consume(stream, len);
-        const r = req(stream_user) orelse return 0;
-        r.sink.data(r.sink.ctx, data[0..len]);
-        return 0;
-    }
-
-    fn onDeferred(_: ?*c.nghttp3_conn, stream: i64, consumed: usize, user: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        of(user).consume(stream, consumed);
-        return 0;
-    }
-
-    fn finish(self: *Conn, r: *Request, ok: bool) void {
-        fotone_foundation_stream_finish(@intFromPtr(self), @intFromPtr(r), ok);
-    }
-
-    fn onEnd(_: ?*c.nghttp3_conn, _: i64, user: ?*anyopaque, stream_user: ?*anyopaque) callconv(.c) c_int {
-        const r = req(stream_user) orelse return 0;
-        of(user).finish(r, true);
-        return 0;
-    }
-
-    fn onH3Close(_: ?*c.nghttp3_conn, _: i64, _: u64, user: ?*anyopaque, stream_user: ?*anyopaque) callconv(.c) c_int {
-        const r = req(stream_user) orelse return 0;
-        of(user).finish(r, false);
-        return 0;
-    }
-
-    fn onH3Acked(_: ?*c.nghttp3_conn, _: i64, _: u64, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
-        return 0;
+        if (!fotone_quic_create(&input)) return error.Quic;
     }
 
     fn createHttp3(self: *Conn) bool {
         var cb = std.mem.zeroes(c.nghttp3_callbacks);
-        cb.recv_header = onHeader;
-        cb.recv_data = onData;
-        cb.deferred_consume = onDeferred;
-        cb.end_stream = onEnd;
-        cb.stream_close = onH3Close;
-        cb.acked_stream_data = onH3Acked;
+        cb.recv_header = fotone_h3_callback_header;
+        cb.recv_data = fotone_h3_callback_data;
+        cb.deferred_consume = fotone_h3_callback_deferred;
+        cb.end_stream = fotone_h3_callback_end;
+        cb.stream_close = fotone_h3_callback_close;
+        cb.acked_stream_data = fotone_h3_callback_acked;
         var settings: c.nghttp3_settings = undefined;
-        c.nghttp3_settings_default_versioned(c.NGHTTP3_SETTINGS_VERSION, &settings);
-        return c.nghttp3_conn_client_new_versioned(&self.h3, c.NGHTTP3_CALLBACKS_VERSION, &cb, c.NGHTTP3_SETTINGS_VERSION, &settings, c.nghttp3_mem_default(), self) == 0;
+        var input = Http3Setup{
+            .user = self, .output = &self.h3, .callbacks = &cb, .settings = &settings,
+            .callbacks_version = c.NGHTTP3_CALLBACKS_VERSION,
+            .settings_version = c.NGHTTP3_SETTINGS_VERSION,
+        };
+        return fotone_http3_create(&input);
     }
 
     pub fn ready(self: *const Conn) bool {
@@ -267,47 +196,26 @@ pub const Conn = struct {
         fotone_foundation_stream_submit(@intFromPtr(self), @intFromPtr(r));
     }
 
-    fn submitWaiting(self: *Conn) void {
-        fotone_foundation_stream_submit_waiting(@intFromPtr(self));
-    }
-
-    fn submitRequest(self: *Conn, h3: *c.nghttp3_conn, r: *Request) Error!void {
-        var nva: [48]c.nghttp3_nv = undefined;
-        var n: usize = 0;
-        const fixed = [_][2][]const u8{
-            .{ ":method", r.method },
-            .{ ":scheme", "https" },
-            .{ ":authority", self.host_z },
-            .{ ":path", r.path },
-        };
-        for (fixed) |h| {
-            nva[n] = nv(h[0], h[1]);
-            n += 1;
-        }
-        var spans: [nva.len - fixed.len]routes.HeaderSpan = undefined;
-        for (routes.headerSpans(r.headers, &spans)) |span| {
-            const name = r.headers[@intCast(span[0])..@intCast(span[1])];
-            const value = r.headers[@intCast(span[2])..@intCast(span[3])];
-            nva[n] = nv(name, value);
-            n += 1;
-        }
-        if (c.nghttp3_conn_submit_request(h3, r.stream, &nva, n, null, r) != 0) return error.Http3;
-    }
-
-    fn nv(name: []const u8, value: []const u8) c.nghttp3_nv {
-        return .{ .name = @constCast(name.ptr), .namelen = name.len, .value = @constCast(value.ptr), .valuelen = value.len, .flags = c.NGHTTP3_NV_FLAG_NONE };
-    }
-
     pub fn cancel(self: *Conn, r: *Request) void {
         fotone_foundation_stream_cancel(@intFromPtr(self), @intFromPtr(r));
     }
 
     pub fn flush(self: *Conn) Error!void {
-        var writer: PacketWriter = .{ .conn = self };
-        c.ngtcp2_path_storage_zero(&writer.path);
-        writer.timestamp = now();
+        var packet: [1452]u8 = undefined;
+        var path: c.ngtcp2_path_storage = undefined;
+        var info: c.ngtcp2_pkt_info = undefined;
+        var vectors: [16]c.nghttp3_vec = undefined;
+        c.ngtcp2_path_storage_zero(&path);
+        var writer = PacketWriter{
+            .quic = self.conn, .http3 = self.h3, .path = &path.path, .info = &info,
+            .version = c.NGTCP2_PKT_INFO_VERSION, .data = &packet, .capacity = packet.len,
+            .vectors = &vectors, .vector_capacity = vectors.len, .timestamp = now(),
+            .more_flag = c.NGTCP2_WRITE_STREAM_FLAG_MORE,
+            .fin_flag = c.NGTCP2_WRITE_STREAM_FLAG_FIN,
+        };
         return fotone_foundation_flush_packets(
-            @intFromPtr(&writer),
+            &writer,
+            self.socket.fd,
             c.NGTCP2_ERR_STREAM_DATA_BLOCKED,
             c.NGTCP2_ERR_STREAM_SHUT_WR,
             c.NGTCP2_ERR_WRITE_MORE,
@@ -315,9 +223,17 @@ pub const Conn = struct {
     }
 
     pub fn receive(self: *Conn) Error!void {
-        var reader: PacketReader = .{ .conn = self };
+        var packet: [65536]u8 = undefined;
+        const info = std.mem.zeroes(c.ngtcp2_pkt_info);
+        var reader = PacketReader{
+            .quic = self.conn, .path = &self.path, .info = &info,
+            .version = c.NGTCP2_PKT_INFO_VERSION,
+        };
         return fotone_foundation_receive_packets(
-            @intFromPtr(&reader),
+            &reader,
+            self.socket.fd,
+            &packet,
+            packet.len,
             c.NGTCP2_ERR_DRAINING,
             c.NGTCP2_ERR_CLOSING,
         ).check();
@@ -338,29 +254,45 @@ pub const Conn = struct {
     }
 };
 
+const Http3Setup = extern struct {
+    user: *Conn,
+    output: *?*c.nghttp3_conn,
+    callbacks: *const c.nghttp3_callbacks,
+    settings: *c.nghttp3_settings,
+    callbacks_version: c_int,
+    settings_version: c_int,
+};
+
+extern fn fotone_http3_create(*Http3Setup) bool;
+extern fn fotone_h3_callback_header(?*c.nghttp3_conn, i64, i32, ?*c.nghttp3_rcbuf, ?*c.nghttp3_rcbuf, u8, ?*anyopaque, ?*anyopaque) c_int;
+extern fn fotone_h3_callback_data(?*c.nghttp3_conn, i64, [*c]const u8, usize, ?*anyopaque, ?*anyopaque) c_int;
+extern fn fotone_h3_callback_deferred(?*c.nghttp3_conn, i64, usize, ?*anyopaque, ?*anyopaque) c_int;
+extern fn fotone_h3_callback_end(?*c.nghttp3_conn, i64, ?*anyopaque, ?*anyopaque) c_int;
+extern fn fotone_h3_callback_close(?*c.nghttp3_conn, i64, u64, ?*anyopaque, ?*anyopaque) c_int;
+extern fn fotone_h3_callback_acked(?*c.nghttp3_conn, i64, u64, ?*anyopaque, ?*anyopaque) c_int;
+
 extern fn fotone_foundation_stream_finish(usize, usize, bool) void;
-extern fn fotone_foundation_stream_submit_waiting(usize) void;
 extern fn fotone_foundation_stream_submit(usize, usize) void;
 extern fn fotone_foundation_stream_cancel(usize, usize) void;
 extern fn fotone_foundation_stream_fail_waiting(usize) void;
 
 comptime {
-    @export(&streamReady, .{ .name = "fotone_stream_ready", .visibility = .hidden });
-    @export(&queueRequest, .{ .name = "fotone_stream_queue", .visibility = .hidden });
-    @export(&addActive, .{ .name = "fotone_stream_add_active", .visibility = .hidden });
-    @export(&dropActive, .{ .name = "fotone_stream_drop_active", .visibility = .hidden });
-    @export(&waitingCount, .{ .name = "fotone_stream_waiting_count", .visibility = .hidden });
-    @export(&waitingRequest, .{ .name = "fotone_stream_waiting", .visibility = .hidden });
-    @export(&removeWaiting, .{ .name = "fotone_stream_remove_waiting", .visibility = .hidden });
-    @export(&clearWaiting, .{ .name = "fotone_stream_clear_waiting", .visibility = .hidden });
-    @export(&openStream, .{ .name = "fotone_stream_open", .visibility = .hidden });
+    @export(&quicTransport, .{ .name = "fotone_stream_quic_transport", .visibility = .hidden });
+    @export(&http3Transport, .{ .name = "fotone_stream_http3_transport", .visibility = .hidden });
+    @export(&streamRequest, .{ .name = "fotone_stream_request", .visibility = .hidden });
+    @export(&requestState, .{ .name = "fotone_stream_request_state", .visibility = .hidden });
+    @export(&connectionStreams, .{ .name = "fotone_stream_state", .visibility = .hidden });
+    @export(&remapWaiting, .{ .name = "fotone_stream_remap_waiting", .visibility = .hidden });
+    @export(&allocateWaiting, .{ .name = "fotone_stream_allocate_waiting", .visibility = .hidden });
+    @export(&freeWaiting, .{ .name = "fotone_stream_free_waiting", .visibility = .hidden });
     @export(&sendRequest, .{ .name = "fotone_stream_send", .visibility = .hidden });
-    @export(&finished, .{ .name = "fotone_stream_finished", .visibility = .hidden });
-    @export(&markFinished, .{ .name = "fotone_stream_mark_finished", .visibility = .hidden });
-    @export(&detachStream, .{ .name = "fotone_stream_detach", .visibility = .hidden });
-    @export(&shutdownStream, .{ .name = "fotone_stream_shutdown", .visibility = .hidden });
+    @export(&requestHeaderSpans, .{ .name = "fotone_stream_request_header_spans", .visibility = .hidden });
+    @export(&headerVector, .{ .name = "fotone_h3_header_vector", .visibility = .hidden });
+    @export(&sinkHeader, .{ .name = "fotone_h3_sink_header", .visibility = .hidden });
+    @export(&sinkData, .{ .name = "fotone_h3_sink_data", .visibility = .hidden });
+    @export(&sinkFinish, .{ .name = "fotone_h3_sink_finish", .visibility = .hidden });
+    @export(&consumeCredit, .{ .name = "fotone_h3_consume_credit", .visibility = .hidden });
     @export(&notifyDone, .{ .name = "fotone_stream_notify_done", .visibility = .hidden });
-    @export(&markBroken, .{ .name = "fotone_stream_mark_broken", .visibility = .hidden });
 }
 
 fn connection(handle: usize) *Conn {
@@ -371,65 +303,114 @@ fn requestFrom(handle: usize) *Request {
     return @ptrFromInt(handle);
 }
 
-fn streamReady(handle: usize) callconv(.c) bool {
-    return connection(handle).ready();
+fn quicTransport(handle: usize) callconv(.c) ?*c.ngtcp2_conn {
+    return connection(handle).conn;
 }
 
-fn queueRequest(handle: usize, request: usize) callconv(.c) bool {
+fn http3Transport(handle: usize) callconv(.c) ?*c.nghttp3_conn {
+    return connection(handle).h3;
+}
+
+fn streamRequest(handle: usize) callconv(.c) *Request {
+    return requestFrom(handle);
+}
+
+comptime {
+    std.debug.assert(c.NGHTTP3_H3_REQUEST_CANCELLED == 268);
+    std.debug.assert(@sizeOf(c.nghttp3_vec) == 16);
+    std.debug.assert(@offsetOf(c.nghttp3_vec, "len") == 8);
+}
+
+fn connectionStreams(handle: usize) callconv(.c) *StreamState {
+    return &connection(handle).streams;
+}
+
+fn remapWaiting(handle: usize, items: ?[*]usize, capacity: usize, desired: usize) callconv(.c) ?[*]usize {
+    const previous: []usize = if (items) |ptr| ptr[0..capacity] else &.{};
+    const resized = connection(handle).gpa.remap(previous, desired) orelse return null;
+    return resized.ptr;
+}
+
+fn allocateWaiting(handle: usize, capacity: usize) callconv(.c) ?[*]usize {
+    const items = connection(handle).gpa.alloc(usize, capacity) catch return null;
+    return items.ptr;
+}
+
+fn freeWaiting(handle: usize, items: [*]usize, capacity: usize) callconv(.c) void {
+    connection(handle).gpa.free(items[0..capacity]);
+}
+
+fn requestState(handle: usize) callconv(.c) *RequestState {
+    return &requestFrom(handle).state;
+}
+
+const Submission = extern struct {
+    http3: *c.nghttp3_conn,
+    request: *Request,
+    id: i64,
+    method: [*]const u8,
+    method_len: usize,
+    authority: [*]const u8,
+    authority_len: usize,
+    path: [*]const u8,
+    path_len: usize,
+    headers: [*]const u8,
+};
+
+comptime {
+    std.debug.assert(@offsetOf(c.nghttp3_nv, "name") == 0);
+    std.debug.assert(@offsetOf(c.nghttp3_nv, "value") == 8);
+    std.debug.assert(@offsetOf(c.nghttp3_nv, "namelen") == 16);
+    std.debug.assert(@offsetOf(c.nghttp3_nv, "valuelen") == 24);
+    std.debug.assert(@offsetOf(c.nghttp3_nv, "flags") == 32);
+    std.debug.assert(@sizeOf(c.nghttp3_nv) == 40);
+    std.debug.assert(c.NGHTTP3_NV_FLAG_NONE == 0);
+}
+
+extern fn fotone_stream_submit_headers(*const Submission, [*]c.nghttp3_nv, [*]routes.HeaderSpan) bool;
+
+fn sendRequest(handle: usize, request: usize, id: i64) callconv(.c) bool {
     const conn = connection(handle);
-    conn.waiting.append(conn.gpa, requestFrom(request)) catch return false;
-    return true;
-}
-
-fn addActive(handle: usize) callconv(.c) void {
-    connection(handle).active += 1;
-}
-
-fn dropActive(handle: usize) callconv(.c) void {
-    connection(handle).active -= 1;
-}
-
-fn waitingCount(handle: usize) callconv(.c) usize {
-    return connection(handle).waiting.items.len;
-}
-
-fn waitingRequest(handle: usize, index: usize) callconv(.c) usize {
-    return @intFromPtr(connection(handle).waiting.items[index]);
-}
-
-fn removeWaiting(handle: usize, index: usize) callconv(.c) void {
-    _ = connection(handle).waiting.orderedRemove(index);
-}
-
-fn clearWaiting(handle: usize) callconv(.c) void {
-    connection(handle).waiting.clearRetainingCapacity();
-}
-
-fn openStream(handle: usize, request: usize) callconv(.c) bool {
     const r = requestFrom(request);
-    return c.ngtcp2_conn_open_bidi_stream(connection(handle).conn, &r.stream, r) == 0;
+    const input = Submission{
+        .http3 = conn.h3.?,
+        .request = r,
+        .id = id,
+        .method = r.method.ptr,
+        .method_len = r.method.len,
+        .authority = conn.host_z.ptr,
+        .authority_len = conn.host_z.len,
+        .path = r.path.ptr,
+        .path_len = r.path.len,
+        .headers = r.headers.ptr,
+    };
+    var fields: [48]c.nghttp3_nv = undefined;
+    var spans: [44]routes.HeaderSpan = undefined;
+    return fotone_stream_submit_headers(&input, &fields, &spans);
 }
 
-fn sendRequest(handle: usize, request: usize) callconv(.c) bool {
-    const conn = connection(handle);
-    conn.submitRequest(conn.h3.?, requestFrom(request)) catch return false;
-    return true;
+fn requestHeaderSpans(request: *Request, spans: [*]routes.HeaderSpan, count: u64) callconv(.c) u64 {
+    return routes.headerSpans(request.headers, spans[0..@intCast(count)]).len;
 }
 
-fn finished(request: usize) callconv(.c) bool {
-    return requestFrom(request).finished;
+fn headerVector(buffer: *const c.nghttp3_rcbuf, out: *c.nghttp3_vec) callconv(.c) void {
+    out.* = c.nghttp3_rcbuf_get_buf(buffer);
 }
 
-fn markFinished(request: usize) callconv(.c) void {
-    requestFrom(request).finished = true;
+fn sinkHeader(request: *Request, name: [*c]const u8, name_len: usize, value: [*c]const u8, value_len: usize) callconv(.c) void {
+    request.sink.header(request.sink.ctx, name[0..name_len], value[0..value_len]);
 }
 
-fn detachStream(handle: usize, request: usize) callconv(.c) void {
-    if (connection(handle).h3) |http3| _ = c.nghttp3_conn_set_stream_user_data(http3, requestFrom(request).stream, null);
+fn sinkData(request: *Request, data: [*c]const u8, len: usize) callconv(.c) void {
+    request.sink.data(request.sink.ctx, data[0..len]);
 }
 
-fn shutdownStream(handle: usize, request: usize) callconv(.c) void {
-    _ = c.ngtcp2_conn_shutdown_stream(connection(handle).conn, 0, requestFrom(request).stream, c.NGHTTP3_H3_REQUEST_CANCELLED);
+fn sinkFinish(conn: *Conn, request: *Request, ok: bool) callconv(.c) void {
+    fotone_foundation_stream_finish(@intFromPtr(conn), @intFromPtr(request), ok);
+}
+
+fn consumeCredit(conn: *Conn, stream: i64, len: usize) callconv(.c) void {
+    fotone_stream_grow_credit(@intFromPtr(conn), stream, len);
 }
 
 fn notifyDone(request: usize, ok: bool) callconv(.c) void {
@@ -437,27 +418,38 @@ fn notifyDone(request: usize, ok: bool) callconv(.c) void {
     r.sink.done(r.sink.ctx, ok);
 }
 
-fn markBroken(handle: usize) callconv(.c) void {
-    connection(handle).broken = true;
-}
-
-const PacketWriter = struct {
-    conn: *Conn,
-    buffer: [1452]u8 = undefined,
-    path: c.ngtcp2_path_storage = undefined,
-    info: c.ngtcp2_pkt_info = undefined,
-    timestamp: u64 = 0,
+const PacketWriter = extern struct {
+    quic: ?*c.ngtcp2_conn,
+    http3: ?*c.nghttp3_conn,
+    path: *c.ngtcp2_path,
+    info: *c.ngtcp2_pkt_info,
+    version: c_int,
+    data: [*]u8,
+    capacity: usize,
+    vectors: [*]c.nghttp3_vec,
+    vector_capacity: usize,
+    timestamp: u64,
+    more_flag: u32,
+    fin_flag: u32,
     stream: i64 = -1,
     fin: c_int = 0,
-    vec: [16]c.nghttp3_vec = undefined,
-    count: isize = 0,
+    count: usize = 0,
     written: isize = -1,
 };
 
-const PacketReader = struct {
-    conn: *Conn,
-    buffer: [65536]u8 = undefined,
+const PacketReader = extern struct {
+    quic: ?*c.ngtcp2_conn,
+    path: *const c.ngtcp2_path,
+    info: *const c.ngtcp2_pkt_info,
+    version: c_int,
 };
+
+comptime {
+    std.debug.assert(@sizeOf(c.ngtcp2_vec) == @sizeOf(c.nghttp3_vec));
+    std.debug.assert(@alignOf(c.ngtcp2_vec) == @alignOf(c.nghttp3_vec));
+    std.debug.assert(@offsetOf(c.ngtcp2_vec, "base") == @offsetOf(c.nghttp3_vec, "base"));
+    std.debug.assert(@offsetOf(c.ngtcp2_vec, "len") == @offsetOf(c.nghttp3_vec, "len"));
+}
 
 const ConnectionResult = enum(u32) {
     success,
@@ -495,94 +487,13 @@ const ConnectionResult = enum(u32) {
     }
 };
 
-extern fn fotone_foundation_flush_packets(usize, i64, i64, i64) ConnectionResult;
-extern fn fotone_foundation_receive_packets(usize, i32, i32) ConnectionResult;
+extern fn fotone_foundation_flush_packets(*PacketWriter, c_int, i64, i64, i64) ConnectionResult;
+extern fn fotone_foundation_receive_packets(*PacketReader, c_int, [*]u8, usize, i32, i32) ConnectionResult;
 extern fn fotone_foundation_tick_packets(usize, bool) ConnectionResult;
-extern fn fotone_foundation_fetch_packets(usize, u64) ConnectionResult;
 
 comptime {
-    @export(&preparePacket, .{ .name = "fotone_packet_prepare", .visibility = .hidden });
-    @export(&writePacket, .{ .name = "fotone_packet_write", .visibility = .hidden });
-    @export(&blockStream, .{ .name = "fotone_packet_block", .visibility = .hidden });
-    @export(&shutStream, .{ .name = "fotone_packet_shut", .visibility = .hidden });
-    @export(&hasOffset, .{ .name = "fotone_packet_has_offset", .visibility = .hidden });
-    @export(&advanceOffset, .{ .name = "fotone_packet_advance_offset", .visibility = .hidden });
-    @export(&sendPacket, .{ .name = "fotone_packet_send", .visibility = .hidden });
-    @export(&receivePacket, .{ .name = "fotone_packet_receive", .visibility = .hidden });
-    @export(&ingestPacket, .{ .name = "fotone_packet_ingest", .visibility = .hidden });
     @export(&flushConnection, .{ .name = "fotone_packet_flush_connection", .visibility = .hidden });
     @export(&receiveConnection, .{ .name = "fotone_packet_receive_connection", .visibility = .hidden });
-    @export(&connectionExpiry, .{ .name = "fotone_packet_connection_expiry", .visibility = .hidden });
-    @export(&packetClock, .{ .name = "fotone_packet_clock", .visibility = .hidden });
-    @export(&handleExpiry, .{ .name = "fotone_packet_handle_expiry", .visibility = .hidden });
-    @export(&hasRequests, .{ .name = "fotone_packet_has_requests", .visibility = .hidden });
-    @export(&pollConnection, .{ .name = "fotone_packet_poll_connection", .visibility = .hidden });
-}
-
-fn writerFrom(handle: usize) *PacketWriter {
-    return @ptrFromInt(handle);
-}
-
-fn readerFrom(handle: usize) *PacketReader {
-    return @ptrFromInt(handle);
-}
-
-fn preparePacket(handle: usize) callconv(.c) bool {
-    const writer = writerFrom(handle);
-    writer.stream = -1;
-    writer.fin = 0;
-    writer.count = 0;
-    if (writer.conn.h3) |http3| {
-        if (c.ngtcp2_conn_get_max_data_left(writer.conn.conn) > 0) {
-            writer.count = c.nghttp3_conn_writev_stream(http3, &writer.stream, &writer.fin, &writer.vec, writer.vec.len);
-        }
-    }
-    return writer.count >= 0;
-}
-
-fn writePacket(handle: usize) callconv(.c) i64 {
-    const writer = writerFrom(handle);
-    var flags: u32 = c.NGTCP2_WRITE_STREAM_FLAG_MORE;
-    if (writer.fin != 0) flags |= c.NGTCP2_WRITE_STREAM_FLAG_FIN;
-    writer.written = -1;
-    return c.ngtcp2_conn_writev_stream_versioned(writer.conn.conn, &writer.path.path, c.NGTCP2_PKT_INFO_VERSION, &writer.info, &writer.buffer, writer.buffer.len, &writer.written, flags, writer.stream, @ptrCast(&writer.vec), @intCast(writer.count), writer.timestamp);
-}
-
-fn blockStream(handle: usize) callconv(.c) void {
-    const writer = writerFrom(handle);
-    c.nghttp3_conn_block_stream(writer.conn.h3, writer.stream);
-}
-
-fn shutStream(handle: usize) callconv(.c) void {
-    const writer = writerFrom(handle);
-    c.nghttp3_conn_shutdown_stream_write(writer.conn.h3, writer.stream);
-}
-
-fn hasOffset(handle: usize) callconv(.c) bool {
-    const writer = writerFrom(handle);
-    return writer.written >= 0 and writer.conn.h3 != null;
-}
-
-fn advanceOffset(handle: usize) callconv(.c) bool {
-    const writer = writerFrom(handle);
-    return c.nghttp3_conn_add_write_offset(writer.conn.h3, writer.stream, @intCast(writer.written)) == 0;
-}
-
-fn sendPacket(handle: usize, size: i64) callconv(.c) void {
-    const writer = writerFrom(handle);
-    _ = c.send(writer.conn.fd, &writer.buffer, @intCast(size), 0);
-}
-
-fn receivePacket(handle: usize) callconv(.c) i64 {
-    const reader = readerFrom(handle);
-    return c.recv(reader.conn.fd, &reader.buffer, reader.buffer.len, 0);
-}
-
-fn ingestPacket(handle: usize, size: i64) callconv(.c) i32 {
-    const reader = readerFrom(handle);
-    const conn = reader.conn;
-    var info = std.mem.zeroes(c.ngtcp2_pkt_info);
-    return c.ngtcp2_conn_read_pkt_versioned(conn.conn, &conn.path, c.NGTCP2_PKT_INFO_VERSION, &info, &reader.buffer, @intCast(size), now());
 }
 
 fn flushConnection(handle: usize) callconv(.c) ConnectionResult {
@@ -595,147 +506,33 @@ fn receiveConnection(handle: usize) callconv(.c) ConnectionResult {
     return .success;
 }
 
-fn connectionExpiry(handle: usize) callconv(.c) u64 {
-    return c.ngtcp2_conn_get_expiry(connection(handle).conn);
-}
-
-fn packetClock() callconv(.c) u64 {
-    return now();
-}
-
-fn handleExpiry(handle: usize, timestamp: u64) callconv(.c) bool {
-    return c.ngtcp2_conn_handle_expiry(connection(handle).conn, timestamp) == 0;
-}
-
-fn hasRequests(handle: usize) callconv(.c) bool {
-    return connection(handle).active > 0;
-}
-
-fn pollConnection(handle: usize) callconv(.c) bool {
-    const conn = connection(handle);
-    var pfd = c.struct_pollfd{ .fd = conn.fd, .events = c.POLLIN, .revents = 0 };
-    return c.poll(&pfd, 1, conn.timeoutMs(200)) > 0;
-}
-
-extern fn fotone_foundation_conn_initialize(usize) ConnectionResult;
+extern fn fotone_foundation_conn_open(*const std.mem.Allocator, [*]const u8, usize, u16, *usize) ConnectionResult;
 extern fn fotone_foundation_conn_close(usize) void;
 
 comptime {
-    @export(&lookupAddresses, .{ .name = "fotone_conn_lookup_addresses", .visibility = .hidden });
-    @export(&freeAddresses, .{ .name = "fotone_conn_free_addresses", .visibility = .hidden });
-    @export(&nextAddress, .{ .name = "fotone_conn_next_address", .visibility = .hidden });
-    @export(&openSocket, .{ .name = "fotone_conn_open_socket", .visibility = .hidden });
-    @export(&connectSocket, .{ .name = "fotone_conn_connect_socket", .visibility = .hidden });
-    @export(&adoptSocket, .{ .name = "fotone_conn_adopt_socket", .visibility = .hidden });
-    @export(&closeSocket, .{ .name = "fotone_conn_close_socket", .visibility = .hidden });
-    @export(&createCredentials, .{ .name = "fotone_conn_create_credentials", .visibility = .hidden });
-    @export(&loadSystemTrust, .{ .name = "fotone_conn_load_system_trust", .visibility = .hidden });
-    @export(&createSession, .{ .name = "fotone_conn_create_session", .visibility = .hidden });
-    @export(&configureSession, .{ .name = "fotone_conn_configure_session", .visibility = .hidden });
-    @export(&setPriority, .{ .name = "fotone_conn_set_priority", .visibility = .hidden });
-    @export(&attachCredentials, .{ .name = "fotone_conn_attach_credentials", .visibility = .hidden });
-    @export(&setProtocol, .{ .name = "fotone_conn_set_protocol", .visibility = .hidden });
-    @export(&setServerName, .{ .name = "fotone_conn_set_server_name", .visibility = .hidden });
-    @export(&verifyServer, .{ .name = "fotone_conn_verify_server", .visibility = .hidden });
+    @export(&connectionSocket, .{ .name = "fotone_conn_socket", .visibility = .hidden });
+    @export(&tlsState, .{ .name = "fotone_conn_tls_state", .visibility = .hidden });
+    @export(&tlsReference, .{ .name = "fotone_conn_tls_reference", .visibility = .hidden });
     @export(&createQuic, .{ .name = "fotone_conn_create_quic", .visibility = .hidden });
-    @export(&releaseWaiting, .{ .name = "fotone_conn_release_waiting", .visibility = .hidden });
-    @export(&releaseHttp3, .{ .name = "fotone_conn_release_http3", .visibility = .hidden });
-    @export(&releaseQuic, .{ .name = "fotone_conn_release_quic", .visibility = .hidden });
-    @export(&releaseSession, .{ .name = "fotone_conn_release_session", .visibility = .hidden });
-    @export(&releaseCredentials, .{ .name = "fotone_conn_release_credentials", .visibility = .hidden });
-    @export(&releaseSocket, .{ .name = "fotone_conn_release_socket", .visibility = .hidden });
+    @export(&allocateConnection, .{ .name = "fotone_conn_allocate_connection", .visibility = .hidden });
+    @export(&allocateHost, .{ .name = "fotone_conn_allocate_host", .visibility = .hidden });
+    @export(&prepareConnection, .{ .name = "fotone_conn_prepare_connection", .visibility = .hidden });
+    @export(&releaseHost, .{ .name = "fotone_conn_release_host", .visibility = .hidden });
     @export(&releaseConnection, .{ .name = "fotone_conn_release_connection", .visibility = .hidden });
 }
 
-fn lookupAddresses(handle: usize, head: *usize) callconv(.c) bool {
+fn connectionSocket(handle: usize) callconv(.c) *SocketState {
+    return &connection(handle).socket;
+}
+
+fn tlsState(handle: usize) callconv(.c) *TlsState {
+    return &connection(handle).tls;
+}
+
+fn tlsReference(handle: usize) callconv(.c) *c.ngtcp2_crypto_conn_ref {
     const conn = connection(handle);
-    var hints = std.mem.zeroes(c.struct_addrinfo);
-    hints.ai_socktype = c.SOCK_DGRAM;
-    var port_buf: [8]u8 = undefined;
-    const port = std.fmt.bufPrintZ(&port_buf, "{d}", .{conn.port}) catch return false;
-    var res: ?*c.struct_addrinfo = null;
-    if (c.getaddrinfo(conn.host_z.ptr, port.ptr, &hints, &res) != 0) return false;
-    head.* = @intFromPtr(res);
-    return true;
-}
-
-fn freeAddresses(handle: usize) callconv(.c) void {
-    c.freeaddrinfo(@as([*c]c.struct_addrinfo, @ptrFromInt(handle)));
-}
-
-fn addressFrom(handle: usize) *const c.struct_addrinfo {
-    return @ptrFromInt(handle);
-}
-
-fn nextAddress(handle: usize) callconv(.c) usize {
-    return @intFromPtr(addressFrom(handle).ai_next);
-}
-
-fn openSocket(handle: usize) callconv(.c) c_int {
-    const address = addressFrom(handle);
-    return c.socket(address.ai_family, address.ai_socktype | c.SOCK_NONBLOCK | c.SOCK_CLOEXEC, address.ai_protocol);
-}
-
-fn connectSocket(fd: c_int, handle: usize) callconv(.c) bool {
-    const address = addressFrom(handle);
-    return c.connect(fd, address.ai_addr, address.ai_addrlen) == 0;
-}
-
-fn adoptSocket(handle: usize, fd: c_int, candidate: usize) callconv(.c) bool {
-    const conn = connection(handle);
-    const address = addressFrom(candidate);
-    conn.fd = fd;
-    @memcpy(@as([*]u8, @ptrCast(&conn.remote))[0..address.ai_addrlen], @as([*]const u8, @ptrCast(address.ai_addr))[0..address.ai_addrlen]);
-    conn.remote_len = address.ai_addrlen;
-    return c.getsockname(fd, @ptrCast(&conn.local), &conn.local_len) == 0;
-}
-
-fn closeSocket(fd: c_int) callconv(.c) void {
-    _ = c.close(fd);
-}
-
-fn createCredentials(handle: usize) callconv(.c) bool {
-    return c.gnutls_certificate_allocate_credentials(&connection(handle).cred) == 0;
-}
-
-fn loadSystemTrust(handle: usize) callconv(.c) bool {
-    return c.gnutls_certificate_set_x509_system_trust(connection(handle).cred) >= 0;
-}
-
-fn createSession(handle: usize) callconv(.c) bool {
-    return c.gnutls_init(&connection(handle).session, c.GNUTLS_CLIENT | c.GNUTLS_ENABLE_EARLY_DATA | c.GNUTLS_NO_END_OF_EARLY_DATA) == 0;
-}
-
-fn configureSession(handle: usize) callconv(.c) bool {
-    return c.ngtcp2_crypto_gnutls_configure_client_session(connection(handle).session) == 0;
-}
-
-fn setPriority(handle: usize, priority: *const routes.String) callconv(.c) bool {
-    var buffer: [256]u8 = undefined;
-    const value = std.fmt.bufPrintZ(&buffer, "{s}", .{priority.data[0..priority.length]}) catch return false;
-    return c.gnutls_priority_set_direct(connection(handle).session, value.ptr, null) == 0;
-}
-
-fn attachCredentials(handle: usize) callconv(.c) bool {
-    const conn = connection(handle);
-    conn.ref = .{ .get_conn = Conn.getConn, .user_data = conn };
-    c.gnutls_session_set_ptr(conn.session, &conn.ref);
-    return c.gnutls_credentials_set(conn.session, c.GNUTLS_CRD_CERTIFICATE, conn.cred) == 0;
-}
-
-fn setProtocol(handle: usize, protocol: *const routes.String) callconv(.c) bool {
-    var alpn = c.gnutls_datum_t{ .data = @constCast(protocol.data), .size = @intCast(protocol.length) };
-    return c.gnutls_alpn_set_protocols(connection(handle).session, &alpn, 1, c.GNUTLS_ALPN_MANDATORY) == 0;
-}
-
-fn setServerName(handle: usize) callconv(.c) bool {
-    const conn = connection(handle);
-    return c.gnutls_server_name_set(conn.session, c.GNUTLS_NAME_DNS, conn.host_z.ptr, conn.host_z.len) == 0;
-}
-
-fn verifyServer(handle: usize) callconv(.c) void {
-    const conn = connection(handle);
-    c.gnutls_session_set_verify_cert(conn.session, conn.host_z.ptr, 0);
+    conn.ref = .{ .get_conn = fotone_quic_crypto_connection, .user_data = conn };
+    return &conn.ref;
 }
 
 fn createQuic(handle: usize) callconv(.c) bool {
@@ -743,39 +540,51 @@ fn createQuic(handle: usize) callconv(.c) bool {
     return true;
 }
 
-fn releaseWaiting(handle: usize) callconv(.c) void {
+fn allocateConnection(gpa: *const std.mem.Allocator) callconv(.c) usize {
+    const conn = gpa.create(Conn) catch return 0;
+    conn.gpa = gpa.*;
+    return @intFromPtr(conn);
+}
+
+fn allocateHost(handle: usize, length: usize) callconv(.c) ?[*]u8 {
+    const name = connection(handle).gpa.alloc(u8, length) catch return null;
+    return name.ptr;
+}
+
+fn prepareConnection(handle: usize, ptr: [*:0]u8, length: usize, port: u16, start: u64) callconv(.c) void {
     const conn = connection(handle);
-    conn.waiting.deinit(conn.gpa);
+    conn.* = .{
+        .gpa = conn.gpa, .host_z = ptr[0..length :0],
+        .socket = .{ .local = &conn.local, .remote = &conn.remote, .port = port },
+        .tls = .{ .name = ptr, .length = length }, .start = start,
+    };
 }
 
-fn releaseHttp3(handle: usize) callconv(.c) void {
-    if (connection(handle).h3) |http3| c.nghttp3_conn_del(http3);
-}
-
-fn releaseQuic(handle: usize) callconv(.c) void {
-    if (connection(handle).conn) |quic| c.ngtcp2_conn_del(quic);
-}
-
-fn releaseSession(handle: usize) callconv(.c) void {
-    const session = connection(handle).session;
-    if (session != null) c.gnutls_deinit(session);
-}
-
-fn releaseCredentials(handle: usize) callconv(.c) void {
-    const cred = connection(handle).cred;
-    if (cred != null) c.gnutls_certificate_free_credentials(cred);
-}
-
-fn releaseSocket(handle: usize) callconv(.c) void {
-    const fd = connection(handle).fd;
-    if (fd >= 0) closeSocket(fd);
+fn releaseHost(handle: usize) callconv(.c) void {
+    const conn = connection(handle);
+    conn.gpa.free(conn.host_z);
 }
 
 fn releaseConnection(handle: usize) callconv(.c) void {
     const conn = connection(handle);
-    conn.gpa.free(conn.host_z);
     conn.gpa.destroy(conn);
 }
+
+const QuicSetup = extern struct {
+    conn: usize,
+    user: *Conn,
+    output: *?*c.ngtcp2_conn,
+    dcid: *c.ngtcp2_cid,
+    scid: *c.ngtcp2_cid,
+    path: *c.ngtcp2_path,
+    callbacks: *const c.ngtcp2_callbacks,
+    settings: *c.ngtcp2_settings,
+    params: *c.ngtcp2_transport_params,
+    protocol_version: u32,
+    callbacks_version: c_int,
+    settings_version: c_int,
+    params_version: c_int,
+};
 
 const TransportPolicy = extern struct {
     unidirectional_streams: u64,
@@ -783,35 +592,61 @@ const TransportPolicy = extern struct {
     unidirectional_data: u64,
     connection_data: u64,
     idle_timeout: u64,
-    destination_id_length: u64,
-    source_id_length: u64,
 };
 
-extern fn fotone_foundation_h3_handshake(usize) bool;
-extern fn fotone_foundation_h3_stream_data(usize, i64, usize, usize, u32, u32) bool;
-extern fn fotone_foundation_h3_ack_stream(usize, i64, u64) bool;
-extern fn fotone_foundation_h3_close_stream(usize, i64, u64, u32, u32, u64, i32) bool;
-extern fn fotone_foundation_h3_shut_read(usize, i64) bool;
-extern fn fotone_foundation_h3_resume_stream(usize, i64) bool;
-extern fn fotone_foundation_h3_defaults(*TransportPolicy) void;
+fn applyQuicPolicy(settings: *c.ngtcp2_settings, params: *c.ngtcp2_transport_params, timestamp: u64, policy: *const TransportPolicy) callconv(.c) void {
+    settings.initial_ts = timestamp;
+    params.initial_max_streams_uni = policy.unidirectional_streams;
+    params.initial_max_stream_data_bidi_local = policy.bidirectional_data;
+    params.initial_max_stream_data_uni = policy.unidirectional_data;
+    params.initial_max_data = policy.connection_data;
+    params.max_idle_timeout = policy.idle_timeout;
+}
+
+fn quicUserHandle(user: *Conn) callconv(.c) usize {
+    return @intFromPtr(user);
+}
+
+extern fn fotone_quic_crypto_connection([*c]c.ngtcp2_crypto_conn_ref) ?*c.ngtcp2_conn;
+extern fn fotone_quic_handshake(?*c.ngtcp2_conn, ?*anyopaque) c_int;
+extern fn fotone_quic_more_streams(?*c.ngtcp2_conn, u64, ?*anyopaque) c_int;
+extern fn fotone_quic_stream_data(?*c.ngtcp2_conn, u32, i64, u64, [*c]const u8, usize, ?*anyopaque, ?*anyopaque) c_int;
+extern fn fotone_quic_acked(?*c.ngtcp2_conn, i64, u64, u64, ?*anyopaque, ?*anyopaque) c_int;
+extern fn fotone_quic_stream_close(?*c.ngtcp2_conn, u32, i64, u64, ?*anyopaque, ?*anyopaque) c_int;
+extern fn fotone_quic_stream_reset(?*c.ngtcp2_conn, i64, u64, u64, ?*anyopaque, ?*anyopaque) c_int;
+extern fn fotone_quic_stop_sending(?*c.ngtcp2_conn, i64, u64, ?*anyopaque, ?*anyopaque) c_int;
+extern fn fotone_quic_credit(?*c.ngtcp2_conn, i64, u64, ?*anyopaque, ?*anyopaque) c_int;
+
+extern fn fotone_quic_create(*QuicSetup) bool;
+extern fn fotone_quic_random([*c]u8, usize, [*c]const c.ngtcp2_rand_ctx) void;
+extern fn fotone_quic_new_cid(?*c.ngtcp2_conn, [*c]c.ngtcp2_cid, [*c]u8, usize, ?*anyopaque) c_int;
+
+comptime {
+    std.debug.assert(c.GNUTLS_RND_RANDOM == 1);
+    std.debug.assert(c.NGTCP2_MAX_CIDLEN == 20);
+    std.debug.assert(c.NGTCP2_STATELESS_RESET_TOKENLEN == 16);
+    std.debug.assert(c.NGTCP2_ERR_CALLBACK_FAILURE == -502);
+    std.debug.assert(@sizeOf(c.ngtcp2_addr) == 16);
+    std.debug.assert(@offsetOf(c.ngtcp2_addr, "addrlen") == 8);
+    std.debug.assert(@sizeOf(c.ngtcp2_path) == 40);
+    std.debug.assert(@offsetOf(c.ngtcp2_path, "remote") == 16);
+    std.debug.assert(@offsetOf(c.ngtcp2_path, "user_data") == 32);
+    std.debug.assert(c.NGTCP2_STREAM_DATA_FLAG_FIN == 1);
+    std.debug.assert(c.NGTCP2_STREAM_CLOSE_FLAG_APP_ERROR_CODE_SET == 1);
+    std.debug.assert(c.NGHTTP3_H3_NO_ERROR == 256);
+    std.debug.assert(c.NGHTTP3_ERR_STREAM_NOT_FOUND == -110);
+    std.debug.assert(@sizeOf(c.ngtcp2_crypto_conn_ref) == 16);
+    std.debug.assert(@offsetOf(c.ngtcp2_crypto_conn_ref, "user_data") == 8);
+    @export(&quicUserHandle, .{ .name = "fotone_quic_user_handle", .visibility = .hidden });
+    @export(&applyQuicPolicy, .{ .name = "fotone_quic_apply_policy", .visibility = .hidden });
+}
+
+extern fn fotone_stream_grow_credit(usize, i64, u64) void;
 
 comptime {
     @export(&handshakeStart, .{ .name = "fotone_h3_handshake_start", .visibility = .hidden });
     @export(&setHandshakeTime, .{ .name = "fotone_h3_set_handshake_time", .visibility = .hidden });
     @export(&createHttp3, .{ .name = "fotone_stream_create_http3", .visibility = .hidden });
-    @export(&openControl, .{ .name = "fotone_stream_open_control", .visibility = .hidden });
-    @export(&bindControl, .{ .name = "fotone_stream_bind_control", .visibility = .hidden });
-    @export(&bindQpacks, .{ .name = "fotone_stream_bind_qpack", .visibility = .hidden });
-    @export(&readStream, .{ .name = "fotone_stream_read", .visibility = .hidden });
-    @export(&growCredit, .{ .name = "fotone_stream_grow_credit", .visibility = .hidden });
-    @export(&acknowledge, .{ .name = "fotone_stream_acknowledge", .visibility = .hidden });
-    @export(&closeStream, .{ .name = "fotone_stream_close", .visibility = .hidden });
-    @export(&shutRead, .{ .name = "fotone_stream_shut_read", .visibility = .hidden });
-    @export(&resumeStream, .{ .name = "fotone_stream_resume", .visibility = .hidden });
-}
-
-fn callbackResult(ok: bool) c_int {
-    return if (ok) 0 else c.NGTCP2_ERR_CALLBACK_FAILURE;
 }
 
 fn handshakeStart(handle: usize) callconv(.c) u64 {
@@ -826,67 +661,36 @@ fn createHttp3(handle: usize) callconv(.c) bool {
     return connection(handle).createHttp3();
 }
 
-fn openControl(handle: usize, stream: *i64) callconv(.c) bool {
-    return c.ngtcp2_conn_open_uni_stream(connection(handle).conn, stream, null) == 0;
-}
+const ResponseState = extern struct {
+    bytes: usize = 0,
+    status: u16 = 0,
+    ok: bool = false,
+};
 
-fn bindControl(handle: usize, stream: i64) callconv(.c) bool {
-    return c.nghttp3_conn_bind_control_stream(connection(handle).h3, stream) == 0;
-}
-
-fn bindQpacks(handle: usize, encoder: i64, decoder: i64) callconv(.c) bool {
-    return c.nghttp3_conn_bind_qpack_streams(connection(handle).h3, encoder, decoder) == 0;
-}
-
-fn readStream(handle: usize, stream: i64, pointer: usize, size: usize, fin: bool) callconv(.c) i64 {
-    const data: [*c]const u8 = @ptrFromInt(pointer);
-    return c.nghttp3_conn_read_stream(connection(handle).h3, stream, data, size, @intFromBool(fin));
-}
-
-fn growCredit(handle: usize, stream: i64, size: u64) callconv(.c) void {
-    connection(handle).consume(stream, @intCast(size));
-}
-
-fn acknowledge(handle: usize, stream: i64, size: u64) callconv(.c) bool {
-    return c.nghttp3_conn_add_ack_offset(connection(handle).h3, stream, size) == 0;
-}
-
-fn closeStream(handle: usize, stream: i64, code: u64) callconv(.c) i32 {
-    return c.nghttp3_conn_close_stream(connection(handle).h3, stream, code);
-}
-
-fn shutRead(handle: usize, stream: i64) callconv(.c) bool {
-    return c.nghttp3_conn_shutdown_stream_read(connection(handle).h3, stream) == 0;
-}
-
-fn resumeStream(handle: usize, stream: i64) callconv(.c) bool {
-    return c.nghttp3_conn_unblock_stream(connection(handle).h3, stream) == 0;
-}
+extern fn fotone_h3_response_header(*ResponseState, *const routes.String, *const routes.String) void;
+extern fn fotone_h3_response_body(*ResponseState, *Response, [*]const u8, usize) void;
+extern fn fotone_h3_response_done(*ResponseState, bool) void;
 
 pub const Response = struct {
-    status: u16 = 0,
+    state: ResponseState = .{},
     body: std.ArrayList(u8) = .empty,
     gpa: std.mem.Allocator,
-    finished: bool = false,
-    ok: bool = false,
 
     fn of(ctx: ?*anyopaque) *Response {
         return @ptrCast(@alignCast(ctx.?));
     }
 
     fn header(ctx: ?*anyopaque, name: []const u8, value: []const u8) void {
-        const self = of(ctx);
-        self.status = routes.responseStatus(name, value, self.status);
+        fotone_h3_response_header(&of(ctx).state, &routes.String.from(name), &routes.String.from(value));
     }
 
     fn data(ctx: ?*anyopaque, bytes: []const u8) void {
         const self = of(ctx);
-        self.body.appendSlice(self.gpa, bytes) catch {};
+        fotone_h3_response_body(&self.state, self, bytes.ptr, bytes.len);
     }
 
     fn done(ctx: ?*anyopaque, ok: bool) void {
-        of(ctx).finished = true;
-        of(ctx).ok = ok;
+        fotone_h3_response_done(&of(ctx).state, ok);
     }
 
     pub fn sink(self: *Response) Sink {
@@ -894,16 +698,21 @@ pub const Response = struct {
     }
 };
 
-pub fn fetch(conn: *Conn, requests: []Request, timeout_ns: u64) Error!void {
-    for (requests) |*r| conn.submit(r);
-    return fotone_foundation_fetch_packets(@intFromPtr(conn), timeout_ns).check();
+fn appendResponse(response: *Response, data: [*]const u8, size: usize) callconv(.c) bool {
+    response.body.appendSlice(response.gpa, data[0..size]) catch return false;
+    return true;
 }
 
 const String = routes.String;
 
+const BatchState = extern struct {
+    conn: usize = 0,
+    count: usize = 0,
+};
+
 const Batch = struct {
     arena: std.heap.ArenaAllocator,
-    conn: *Conn,
+    state: BatchState = .{},
     requests: []Request = &.{},
     responses: []Response = &.{},
 
@@ -912,30 +721,31 @@ const Batch = struct {
     }
 };
 
-const out_of_memory: u32 = 10;
-
-fn openBatch(raw: *const String, start: u64, end: u64, port: u16, out: *usize) callconv(.c) u32 {
+fn createBatch() callconv(.c) usize {
     const allocator = std.heap.c_allocator;
-    const batch = allocator.create(Batch) catch return out_of_memory;
-    batch.arena = std.heap.ArenaAllocator.init(allocator);
-    const conn = Conn.open(batch.arena.allocator(), raw.data[@intCast(start)..@intCast(end)], port) catch |err| {
-        batch.arena.deinit();
-        allocator.destroy(batch);
+    const batch = allocator.create(Batch) catch return 0;
+    batch.* = .{ .arena = std.heap.ArenaAllocator.init(allocator) };
+    return @intFromPtr(batch);
+}
+
+fn connectBatch(handle: usize, raw: *const String, start: u64, end: u64, port: u16) callconv(.c) u32 {
+    const batch = Batch.from(handle);
+    const conn = Conn.open(batch.arena.allocator(), raw.data[@intCast(start)..@intCast(end)], port) catch |err|
         return @intFromEnum(ConnectionResult.from(err));
-    };
-    batch.conn = conn;
-    batch.requests = &.{};
-    batch.responses = &.{};
-    out.* = @intFromPtr(batch);
+    batch.state.conn = @intFromPtr(conn);
     return 0;
 }
 
-fn allocateBatch(handle: usize, count: usize) callconv(.c) u32 {
+fn allocateResponses(handle: usize, count: usize) callconv(.c) bool {
     const batch = Batch.from(handle);
-    const allocator = batch.arena.allocator();
-    batch.responses = allocator.alloc(Response, count) catch return out_of_memory;
-    batch.requests = allocator.alloc(Request, count) catch return out_of_memory;
-    return 0;
+    batch.responses = batch.arena.allocator().alloc(Response, count) catch return false;
+    return true;
+}
+
+fn allocateRequests(handle: usize, count: usize) callconv(.c) bool {
+    const batch = Batch.from(handle);
+    batch.requests = batch.arena.allocator().alloc(Request, count) catch return false;
+    return true;
 }
 
 fn bindBatchRequest(handle: usize, index: usize, path: *const String, offset: u64, verb: *const String, headers: *const String) callconv(.c) void {
@@ -950,50 +760,40 @@ fn bindBatchRequest(handle: usize, index: usize, path: *const String, offset: u6
     };
 }
 
-fn fetchBatch(handle: usize, wait: u64) callconv(.c) u32 {
+fn batchState(handle: usize) callconv(.c) *BatchState {
+    return &Batch.from(handle).state;
+}
+
+fn batchRequest(handle: usize, index: usize) callconv(.c) usize {
+    return @intFromPtr(&Batch.from(handle).requests[index]);
+}
+
+fn batchResponse(handle: usize, index: usize) callconv(.c) *const ResponseState {
+    return &Batch.from(handle).responses[index].state;
+}
+
+fn handshakeDuration(handle: usize) callconv(.c) u64 {
+    return connection(handle).handshake_ns;
+}
+
+fn releaseBatch(handle: usize) callconv(.c) void {
     const batch = Batch.from(handle);
-    fetch(batch.conn, batch.requests, wait) catch |err| return @intFromEnum(ConnectionResult.from(err));
-    return 0;
-}
-
-fn batchStatus(handle: usize, index: usize) callconv(.c) u16 {
-    return Batch.from(handle).responses[index].status;
-}
-
-fn batchOk(handle: usize, index: usize) callconv(.c) bool {
-    return Batch.from(handle).responses[index].ok;
-}
-
-fn batchBytes(handle: usize, index: usize) callconv(.c) usize {
-    return Batch.from(handle).responses[index].body.items.len;
-}
-
-fn batchHandshake(handle: usize) callconv(.c) u64 {
-    return Batch.from(handle).conn.handshake_ns;
-}
-
-fn batchClock() callconv(.c) u64 {
-    return now();
-}
-
-fn closeBatch(handle: usize) callconv(.c) void {
-    const batch = Batch.from(handle);
-    batch.conn.close();
     batch.arena.deinit();
     std.heap.c_allocator.destroy(batch);
 }
 
 comptime {
-    @export(&openBatch, .{ .name = "fotone_h3_batch_open", .visibility = .hidden });
-    @export(&allocateBatch, .{ .name = "fotone_h3_batch_allocate", .visibility = .hidden });
+    @export(&appendResponse, .{ .name = "fotone_h3_response_append", .visibility = .hidden });
+    @export(&createBatch, .{ .name = "fotone_h3_batch_create", .visibility = .hidden });
+    @export(&connectBatch, .{ .name = "fotone_h3_batch_connect", .visibility = .hidden });
+    @export(&allocateResponses, .{ .name = "fotone_h3_batch_responses", .visibility = .hidden });
+    @export(&allocateRequests, .{ .name = "fotone_h3_batch_requests", .visibility = .hidden });
     @export(&bindBatchRequest, .{ .name = "fotone_h3_batch_bind", .visibility = .hidden });
-    @export(&fetchBatch, .{ .name = "fotone_h3_batch_fetch", .visibility = .hidden });
-    @export(&batchStatus, .{ .name = "fotone_h3_batch_status", .visibility = .hidden });
-    @export(&batchOk, .{ .name = "fotone_h3_batch_ok", .visibility = .hidden });
-    @export(&batchBytes, .{ .name = "fotone_h3_batch_bytes", .visibility = .hidden });
-    @export(&batchHandshake, .{ .name = "fotone_h3_batch_handshake", .visibility = .hidden });
-    @export(&batchClock, .{ .name = "fotone_h3_batch_clock", .visibility = .hidden });
-    @export(&closeBatch, .{ .name = "fotone_h3_batch_close", .visibility = .hidden });
+    @export(&batchState, .{ .name = "fotone_h3_batch_state", .visibility = .hidden });
+    @export(&batchRequest, .{ .name = "fotone_h3_batch_request", .visibility = .hidden });
+    @export(&batchResponse, .{ .name = "fotone_h3_batch_response", .visibility = .hidden });
+    @export(&handshakeDuration, .{ .name = "fotone_h3_handshake_duration", .visibility = .hidden });
+    @export(&releaseBatch, .{ .name = "fotone_h3_batch_release", .visibility = .hidden });
 }
 
 test "urls split into host, port and path" {

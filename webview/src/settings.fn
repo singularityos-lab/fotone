@@ -2,31 +2,55 @@ package fotone.webview
 
 import std.text as text
 
+/// Settings as read from GTK and the desktop.
 struct GtkPreferences {
+    /// GTK application dark-theme preference.
     PreferDark i32
+    /// Desktop dark color-scheme preference.
     DarkScheme i32
+    /// Whether GTK enables animations.
     Animations i32
+    /// GTK font antialiasing preference.
     Antialias i32
+    /// GTK font DPI scaled by 1024.
     Dpi i32
+    /// Whether GTK enables cursor blinking.
     Blink i32
+    /// GTK cursor blink time in milliseconds.
     BlinkTime i32
+    /// GTK double-click interval in milliseconds.
     ClickTime i32
+    /// GTK double-click distance in pixels.
     ClickDistance i32
+    /// GTK drag threshold in pixels.
     DragThreshold i32
+    /// GTK overlay scrollbar preference.
     Overlay i32
 }
 
+/// Normalized settings passed to WebKit.
 struct WebPreferences {
+    /// Font DPI, or zero when unspecified.
     Dpi f64
+    /// Whether WebKit should use a dark appearance.
     Dark i32
+    /// Whether WebKit should request reduced motion.
     ReducedMotion i32
+    /// Normalized font antialiasing flag.
     Antialias i32
+    /// Normalized overlay scrollbar flag.
     Overlay i32
+    /// Cursor blink time in milliseconds, or zero when disabled.
     BlinkTime u32
+    /// Nonnegative double-click interval in milliseconds.
     ClickTime u32
+    /// Nonnegative double-click distance in pixels.
     ClickDistance u32
+    /// Nonnegative drag threshold in pixels.
     DragThreshold u32
+    /// WebKit font hinting mode.
     Hint u8
+    /// WebKit subpixel color order.
     Subpixel u8
 }
 
@@ -50,6 +74,7 @@ fn nonnegativeSetting(value i32) u32 {
     valid
 }
 
+/// Translate GTK values into WebKit preferences.
 extern c fn NormalizeSettings(
     &input GtkPreferences,
     &out WebPreferences,
@@ -75,18 +100,24 @@ extern c fn NormalizeSettings(
     out.Subpixel = subpixelLayout(rgba)
 }
 
-extern c fn EnableWebFeature(name String) bool as fotone_webview_enable_feature {
+/// Identify the WebKit feature enabled by default.
+extern c fn EnableWebFeature(name String) bool
+    as fotone_webview_enable_feature {
     text.Equal(name, "WebGPU")
 }
 
 extern c fn defaultEnvironment(key *const u8, value *const u8) void
 as fotone_settings_default_environment
 
+/// Set JavaScript warm-up defaults when the environment has none.
 extern c fn WarmScripts() void as fotone_webview_warm_scripts {
     // SAFETY: the environment adapter borrows terminated string literals.
     unsafe {
-        defaultEnvironment(cString("JSC_thresholdForJITAfterWarmUp"), cString("250"))
-        defaultEnvironment(cString("JSC_thresholdForOptimizeAfterWarmUp"), cString("500"))
-        defaultEnvironment(cString("JSC_thresholdForFTLOptimizeAfterWarmUp"), cString("50000"))
+        defaultEnvironment(
+            cString("JSC_thresholdForJITAfterWarmUp"), cString("250"))
+        defaultEnvironment(
+            cString("JSC_thresholdForOptimizeAfterWarmUp"), cString("500"))
+        defaultEnvironment(
+            cString("JSC_thresholdForFTLOptimizeAfterWarmUp"), cString("50000"))
     }
 }

@@ -6,8 +6,11 @@ import std.text as text
 
 extern c fn pid() i32 as getpid
 
+/// Read the kernel's ten-second memory pressure average.
 extern c fn Pressure() f64 as fotone_webview_pressure {
-    const input = fs.ReadTextSync("/proc/pressure/memory", 65536) else { return 0.0 }
+    const input = fs.ReadTextSync("/proc/pressure/memory", 65536) else {
+        return 0.0
+    }
     match parsePressure(input) {
         Some(value): value
         None: 0.0
@@ -65,6 +68,7 @@ fn overrideNumber(value String) u64 {
     number
 }
 
+/// Return the view limit for the configured or detected memory budget.
 extern c fn Budget() usize as fotone_webview_budget {
     const value = override("FOTONE_WEB_VIEW_BUDGET")
     if value > 0 return usize.From(value)
@@ -74,6 +78,7 @@ extern c fn Budget() usize as fotone_webview_budget {
     }
 }
 
+/// Return the configured or detected WebKit memory limit in KiB.
 extern c fn MemoryBudget() u64 as fotone_webview_memory_budget {
     const value = override("FOTONE_WEB_MEMORY_MIB")
     if value > 0 return value * 1024
@@ -89,13 +94,16 @@ fn measureProcess(name String, parent i32) u64 {
     const path = "/proc/" + name
     const stat = fs.ReadTextSync(path + "/stat", 65536) else { return 0 }
     if !parseChild(stat, parent) return 0
-    const input = fs.ReadTextSync(path + "/smaps_rollup", 65536) else { return 0 }
+    const input = fs.ReadTextSync(path + "/smaps_rollup", 65536) else {
+        return 0
+    }
     match parsePss(input) {
         Some(value): value
         None: 0
     }
 }
 
+/// Sum proportional resident memory for child WebKit web processes.
 extern c fn WebMemory() u64 as fotone_webview_memory_used {
     const directory = fs.OpenDir("/proc") else { return 0 }
     var entries = directory
@@ -111,15 +119,20 @@ extern c fn WebMemory() u64 as fotone_webview_memory_used {
     total
 }
 
-extern c fn ShouldSleep(hidden i64, pressure f64) bool as fotone_webview_should_sleep {
+/// Check the hidden duration and pressure against the sleep policy.
+extern c fn ShouldSleep(hidden i64, pressure f64) bool
+    as fotone_webview_should_sleep {
     if hidden >= 1800000000 return true
     hidden >= 300000000 && pressure >= 10.0
 }
 
+/// Return the per-site view limit at the current memory pressure.
 extern c fn SiteLimit(pressure f64) usize as fotone_webview_site_limit {
     1 if pressure >= 10.0 else 2
 }
 
-extern c fn ShouldFreeze(hidden i64, busy bool) bool as fotone_webview_should_freeze {
+/// Check whether a hidden, idle page is ready to freeze.
+extern c fn ShouldFreeze(hidden i64, busy bool) bool
+    as fotone_webview_should_freeze {
     !busy && hidden >= 30000000
 }

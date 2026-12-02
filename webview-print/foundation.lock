@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.print 0.1.0
+target linux
+native c fotone_print - sha256:32aab171396648434cee797f60fbe911672e47d75ab0b81bd4fdf4045ab25fe0

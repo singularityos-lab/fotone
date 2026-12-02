@@ -1,0 +1,173 @@
+package fotone.platform
+
+/// Prefix of the native resource record with CRTC and connector lists.
+struct DrmResources {
+    /// Number of framebuffers, unused here.
+    FramebuffersCount i32
+    /// Native framebuffer ID list.
+    Framebuffers *const u32
+    /// Number of CRTC IDs in the list.
+    CrtcCount i32
+    /// CRTC IDs in libdrm index order.
+    Crtcs *const u32
+    /// Number of connector IDs in the list.
+    ConnectorCount i32
+    /// Connector IDs in libdrm index order.
+    Connectors *const u32
+}
+
+/// Prefix of the native connector record.
+struct DrmConnector {
+    /// Native connector ID.
+    Id u32
+    /// Current encoder ID, or zero when none is attached.
+    Encoder u32
+    /// Native connector type.
+    Kind u32
+    /// Decimal suffix in the connector name.
+    Number u32
+}
+
+/// Prefix of the native encoder record.
+struct DrmEncoder {
+    /// Native encoder ID.
+    Id u32
+    /// Native encoder type.
+    Kind u32
+    /// ID of the CRTC used by this encoder.
+    Crtc u32
+}
+
+extern c fn primaryNode(drm *void) *const u8
+    as wpe_drm_device_get_primary_node
+extern c fn getResources(fd i32) *DrmResources as drmModeGetResources
+extern c fn freeResources(resources *DrmResources) void
+    as drmModeFreeResources
+extern c fn getConnector(fd i32, id u32) *DrmConnector
+    as drmModeGetConnectorCurrent
+extern c fn freeConnector(connector *DrmConnector) void
+    as drmModeFreeConnector
+extern c fn connectorTypeName(kind u32) *const u8
+    as drmModeGetConnectorTypeName
+extern c fn getEncoder(fd i32, id u32) *DrmEncoder as drmModeGetEncoder
+extern c fn freeEncoder(encoder *DrmEncoder) void as drmModeFreeEncoder
+
+/// Open the primary node on first use and cache successful descriptors.
+extern c fn PrimaryFd(&display DisplayState) i32
+    as fotone_platform_primary_fd {
+    if display.Card >= 0 { return display.Card }
+    if isNull(display.Drm) { return -1 }
+    const node = primaryNode(display.Drm)
+    if isNull(node) { return -1 }
+    display.Card = openDisplayNode(node)
+    display.Card
+}
+
+fn hasConnectorNumber(name *const u8, number u32, prefix usize) bool {
+    var divisor u32 = 1
+    var digits usize = 1
+    while number / divisor >= 10 {
+        divisor *= 10
+        digits += 1
+    }
+    if prefix + digits + 1 > 64 { return false }
+    // SAFETY: name is a native C string tested one byte at a time.
+    unsafe {
+        var index = prefix
+        if *(name + index) != 45 { return false }
+        var rest = number
+        while divisor != 0 {
+            index += 1
+            const byte = u8.From(rest / divisor + 48) else { return false }
+            if *(name + index) != byte { return false }
+            rest = rest % divisor
+            divisor = divisor / 10
+        }
+        return *(name + index + 1) == 0
+    }
+}
+
+fn matchesConnector(name *const u8, kind *const u8, number u32) bool {
+    if isNull(kind) { return false }
+    // SAFETY: both native strings remain live through the comparison.
+    unsafe {
+        var prefix usize = 0
+        while prefix < 64 && *(kind + prefix) != 0 {
+            if *(name + prefix) != *(kind + prefix) { return false }
+            prefix += 1
+        }
+        return hasConnectorNumber(name, number, prefix)
+    }
+}
+
+fn crtcIndex(resources *const DrmResources, id u32) i32 {
+    // SAFETY: libdrm owns the CRTC ID array for the resource lifetime.
+    unsafe {
+        const count = usize.From((*resources).CrtcCount) else { return -1 }
+        var index usize = 0
+        while index < count {
+            if *((*resources).Crtcs + index) == id {
+                const result = i32.From(index) else { return -1 }
+                return result
+            }
+            index += 1
+        }
+    }
+    -1
+}
+
+fn encoderCrtc(fd i32, resources *const DrmResources, id u32) i32 {
+    const encoder = getEncoder(fd, id)
+    if isNull(encoder) { return -1 }
+    // SAFETY: the encoder stays live until after the CRTC ID is read.
+    unsafe {
+        const result = crtcIndex(resources, (*encoder).Crtc)
+        freeEncoder(encoder)
+        return result
+    }
+}
+
+fn matchingEncoder(connector *const DrmConnector, name *const u8) u32 {
+    // SAFETY: the connector belongs to the current libdrm query.
+    unsafe {
+        const kind = connectorTypeName((*connector).Kind)
+        if matchesConnector(name, kind, (*connector).Number) {
+            return (*connector).Encoder
+        }
+        return 0
+    }
+}
+
+fn findCrtc(fd i32, resources *const DrmResources, name *const u8) i32 {
+    // SAFETY: libdrm owns the connector list for the resource lifetime.
+    unsafe {
+        const count = usize.From((*resources).ConnectorCount)
+            else { return -1 }
+        var index usize = 0
+        while index < count {
+            const id = *((*resources).Connectors + index)
+            index += 1
+            const connector = getConnector(fd, id)
+            if isNull(connector) { continue }
+            const encoder = matchingEncoder(connector, name)
+            if encoder != 0 {
+                const result = encoderCrtc(fd, resources, encoder)
+                freeConnector(connector)
+                return result
+            }
+            freeConnector(connector)
+        }
+    }
+    -1
+}
+
+/// Find the CRTC index backing the named DRM connector.
+/// SAFETY: name is a borrowed native NUL-terminated connector name.
+extern c fn ConnectorCrtc(fd i32, name *const u8) i32
+    as fotone_platform_connector_crtc {
+    const resources = getResources(fd)
+    if isNull(resources) { return -1 }
+    const result = findCrtc(fd, resources, name)
+    freeResources(resources)
+    result
+}

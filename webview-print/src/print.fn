@@ -1,0 +1,125 @@
+package fotone.print
+
+extern c fn ceiling(value f64) f64 as ceil
+extern c fn imageWidth(image *void) i32 as webkit_image_get_width
+extern c fn imageHeight(image *void) i32 as webkit_image_get_height
+extern c fn imageStride(image *void) u32 as webkit_image_get_stride
+extern c fn imageBytes(image *void) *void as webkit_image_as_bytes
+extern c fn bytesData(bytes *void, &size usize) *const u8 as g_bytes_get_data
+extern c fn createSurface(format i32, width i32, height i32) *void
+    as cairo_image_surface_create
+extern c fn surfaceStatus(surface *void) i32 as cairo_surface_status
+extern c fn destroySurface(surface *void) void as cairo_surface_destroy
+extern c fn flushSurface(surface *void) void as cairo_surface_flush
+extern c fn surfaceData(surface *void) *u8 as cairo_image_surface_get_data
+extern c fn surfaceStride(surface *void) i32 as cairo_image_surface_get_stride
+extern c fn surfaceWidth(surface *void) i32 as cairo_image_surface_get_width
+extern c fn surfaceHeight(surface *void) i32 as cairo_image_surface_get_height
+extern c fn dirtySurface(surface *void) void as cairo_surface_mark_dirty
+extern c fn copyRow(output *void, input *const void, size usize) *void
+    as memcpy
+extern c fn printWidth(context *void) f64 as gtk_print_context_get_width
+extern c fn printHeight(context *void) f64 as gtk_print_context_get_height
+extern c fn cairoContext(context *void) *void
+    as gtk_print_context_get_cairo_context
+extern c fn setPages(operation *void, pages i32) void
+    as gtk_print_operation_set_n_pages
+extern c fn rectangle(
+    context *void,
+    x f64,
+    y f64,
+    width f64,
+    height f64
+) void as cairo_rectangle
+extern c fn clip(context *void) void as cairo_clip
+extern c fn scaleContext(context *void, x f64, y f64) void as cairo_scale
+extern c fn setSurface(context *void, surface *void, x f64, y f64) void
+    as cairo_set_source_surface
+extern c fn paint(context *void) void as cairo_paint
+
+/// Count the printed pages after fitting the document to the paper width.
+extern c fn Pages(width i32, height i32, pageW f64, pageH f64) i32
+    as fotone_print_pages {
+    if width <= 0 || height <= 0 || pageW <= 0.0 || pageH <= 0.0 {
+        return 1
+    }
+    const scaled = f64.From(height) * pageW / f64.From(width)
+    const rounded = ceiling(scaled / pageH - 0.001)
+    if rounded <= 1.0 { return 1 }
+    const count = i32.From(rounded) else { return 1 }
+    count
+}
+
+fn copyImage(image *void, bytes *void, surface *void, width i32, height i32)
+    bool {
+    flushSurface(surface)
+    var available usize = 0
+    const input = bytesData(bytes, &available)
+    const output = surfaceData(surface)
+    if isNull(input) || isNull(output) { return false }
+    const w = usize.From(width) else { return false }
+    const h = usize.From(height) else { return false }
+    const inputStride = usize.From(imageStride(image))
+    const outputStride = usize.From(surfaceStride(surface))
+        else { return false }
+    const row = w * 4
+    if inputStride < row || outputStride < row { return false }
+    if available < (h - 1) * inputStride + row { return false }
+    // SAFETY: the source size and strides cover every row; Cairo owns output.
+    unsafe {
+        var index usize = 0
+        while index < h {
+            discard copyRow(output + index * outputStride,
+                input + index * inputStride, row)
+            index += 1
+        }
+    }
+    dirtySurface(surface)
+    true
+}
+
+/// Copy the WebKit snapshot into a Cairo surface owned by the caller.
+/// SAFETY: the caller holds the WebKit image throughout the copy.
+extern c fn SurfaceFromImage(image *void) *void
+    as fotone_print_surface_from_image {
+    // SAFETY: null signals an unavailable or unreadable snapshot.
+    unsafe {
+        const width = imageWidth(image)
+        const height = imageHeight(image)
+        const bytes = imageBytes(image)
+        if width <= 0 || height <= 0 || isNull(bytes) { return null<*void>() }
+        const surface = createSurface(0, width, height)
+        if isNull(surface) { return null<*void>() }
+        if surfaceStatus(surface) == 0 &&
+            copyImage(image, bytes, surface, width, height) {
+            return surface
+        }
+        destroySurface(surface)
+        return null<*void>()
+    }
+}
+
+/// Update the GTK operation with the paginated document length.
+/// SAFETY: GTK and the print job hold all three native pointers.
+extern c fn BeginPrint(operation *void, context *void, surface *void) void
+    as fotone_print_begin {
+    const pages = Pages(surfaceWidth(surface), surfaceHeight(surface),
+        printWidth(context), printHeight(context))
+    setPages(operation, pages)
+}
+
+/// Paint the selected page of the snapshot at the paper's width.
+/// SAFETY: GTK owns the Cairo context and the job holds the source surface.
+extern c fn DrawPrintPage(context *void, surface *void, page i32) void
+    as fotone_print_draw {
+    const width = printWidth(context)
+    const height = printHeight(context)
+    const cr = cairoContext(context)
+    const zoom = width / f64.From(surfaceWidth(surface))
+    const pageHeight = height / zoom
+    rectangle(cr, 0.0, 0.0, width, height)
+    clip(cr)
+    scaleContext(cr, zoom, zoom)
+    setSurface(cr, surface, 0.0, 0.0 - pageHeight * f64.From(page))
+    paint(cr)
+}

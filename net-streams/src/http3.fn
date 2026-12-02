@@ -1,59 +1,143 @@
 package fotone.streams
 
+/// Borrowed native records for creating a client HTTP/3 connection.
+struct Http3Setup {
+    /// Owning Fotone connection registered with the callback table.
+    User *void
+    /// Native output slot for the new HTTP/3 connection.
+    Output *void
+    /// Native callback table.
+    Callbacks *const void
+    /// Writable native settings record.
+    Settings *void
+    /// Native callback ABI version.
+    CallbacksVersion i32
+    /// Native settings ABI version.
+    SettingsVersion i32
+}
+
+extern c fn defaultHttp3Settings(version i32, settings *void) void
+    as nghttp3_settings_default_versioned
+extern c fn defaultHttp3Memory() *const void as nghttp3_mem_default
+extern c fn newHttp3Client(
+    output *void,
+    callbacksVersion i32,
+    callbacks *const void,
+    settingsVersion i32,
+    settings *const void,
+    allocator *const void,
+    user *void
+) i32 as nghttp3_conn_client_new_versioned
+
+/// Initialize settings and publish the native HTTP/3 client.
+extern c fn CreateHttp3Client(&input Http3Setup) bool as fotone_http3_create {
+    defaultHttp3Settings(input.SettingsVersion, input.Settings)
+    newHttp3Client(
+        input.Output, input.CallbacksVersion, input.Callbacks,
+        input.SettingsVersion, input.Settings, defaultHttp3Memory(),
+        input.User
+    ) == 0
+}
+
 extern c fn handshakeStart(conn usize) u64 as fotone_h3_handshake_start
-extern c fn setHandshakeTime(conn usize, duration u64) void as fotone_h3_set_handshake_time
+extern c fn setHandshakeTime(conn usize, duration u64) void
+    as fotone_h3_set_handshake_time
 extern c fn createHttp3(conn usize) bool as fotone_stream_create_http3
-extern c fn openControl(conn usize, &stream i64) bool as fotone_stream_open_control
-extern c fn bindControl(conn usize, stream i64) bool as fotone_stream_bind_control
-extern c fn bindQpacks(conn usize, encoder i64, decoder i64) bool as fotone_stream_bind_qpack
-extern c fn readStream(conn usize, stream i64, data usize, size usize, fin bool) i64
-as fotone_stream_read
-extern c fn growCredit(conn usize, stream i64, size u64) void as fotone_stream_grow_credit
-extern c fn acknowledge(conn usize, stream i64, size u64) bool as fotone_stream_acknowledge
-extern c fn closeStream(conn usize, stream i64, code u64) i32 as fotone_stream_close
-extern c fn shutRead(conn usize, stream i64) bool as fotone_stream_shut_read
-extern c fn resumeStream(conn usize, stream i64) bool as fotone_stream_resume
+extern c fn openUnidirectional(conn *void, &stream i64, data *void) i32
+    as ngtcp2_conn_open_uni_stream
+extern c fn bindControl(conn *void, stream i64) i32
+    as nghttp3_conn_bind_control_stream
+extern c fn bindQpacks(conn *void, encoder i64, decoder i64) i32
+    as nghttp3_conn_bind_qpack_streams
+extern c fn readStream(
+    conn *void,
+    stream i64,
+    data *const u8,
+    size usize,
+    fin i32
+) isize as nghttp3_conn_read_stream
+extern c fn extendStreamCredit(conn *void, stream i64, size u64) i32
+    as ngtcp2_conn_extend_max_stream_offset
+extern c fn extendConnectionCredit(conn *void, size u64) void
+    as ngtcp2_conn_extend_max_offset
+extern c fn acknowledge(conn *void, stream i64, size u64) i32
+    as nghttp3_conn_add_ack_offset
+extern c fn closeStream(conn *void, stream i64, code u64) i32
+    as nghttp3_conn_close_stream
+extern c fn shutRead(conn *void, stream i64) i32
+    as nghttp3_conn_shutdown_stream_read
+extern c fn resumeStream(conn *void, stream i64) i32
+    as nghttp3_conn_unblock_stream
+
+fn openControl(conn usize, &stream i64) bool {
+    // SAFETY: the connection uses no request user data for control streams.
+    unsafe {
+        return openUnidirectional(
+            quicTransport(conn), &stream, null<*void>()
+        ) == 0
+    }
+}
+
+extern c fn growCredit(conn usize, stream i64, size u64) void
+    as fotone_stream_grow_credit {
+    const quic = quicTransport(conn)
+    discard extendStreamCredit(quic, stream, size)
+    extendConnectionCredit(quic, size)
+}
 
 fn bindQpack(conn usize) bool {
     var encoder i64 = -1
     var decoder i64 = -1
-    if !openControl(conn, &encoder) || !openControl(conn, &decoder) { return false }
-    bindQpacks(conn, encoder, decoder)
+    if !openControl(conn, &encoder) || !openControl(conn, &decoder) {
+        return false
+    }
+    bindQpacks(http3Transport(conn), encoder, decoder) == 0
 }
 
+/// Start HTTP/3 and submit requests queued during the handshake.
 extern c fn Handshake(conn usize) bool as fotone_foundation_h3_handshake {
     const now = clock()
     setHandshakeTime(conn, now - handshakeStart(conn))
     if !createHttp3(conn) { return false }
     var control i64 = -1
-    if !openControl(conn, &control) || !bindControl(conn, control) { return false }
+    const http3 = http3Transport(conn)
+    if !openControl(conn, &control) || bindControl(http3, control) != 0 {
+        return false
+    }
     if !bindQpack(conn) { return false }
     SubmitWaiting(conn)
     true
 }
 
+/// Pass received bytes to HTTP/3 and restore consumed credit.
+/// SAFETY: data points to size readable bytes for this call.
 extern c fn StreamData(
     conn usize,
     stream i64,
-    data usize,
+    data *const u8,
     size usize,
     flags u32,
     finMask u32
 ) bool as fotone_foundation_h3_stream_data {
-    if !streamReady(conn) { return false }
-    const used = readStream(conn, stream, data, size, (flags & finMask) != 0)
+    const http3 = http3Transport(conn)
+    if isNull(http3) { return false }
+    const fin i32 = if (flags & finMask) != 0 { 1 } else { 0 }
+    const used = readStream(http3, stream, data, size, fin)
     if used < 0 { return false }
     const count = u64.From(used) else { return false }
     growCredit(conn, stream, count)
     true
 }
 
+/// Forward acknowledged byte counts to HTTP/3.
 extern c fn AcknowledgeStream(conn usize, stream i64, size u64) bool
 as fotone_foundation_h3_ack_stream {
-    if !streamReady(conn) { return true }
-    acknowledge(conn, stream, size)
+    const http3 = http3Transport(conn)
+    if isNull(http3) { return true }
+    acknowledge(http3, stream, size) == 0
 }
 
+/// Close an HTTP/3 stream with the transport's application code.
 extern c fn CloseStream(
     conn usize,
     stream i64,
@@ -63,39 +147,26 @@ extern c fn CloseStream(
     defaultCode u64,
     notFound i32
 ) bool as fotone_foundation_h3_close_stream {
-    if !streamReady(conn) { return true }
+    const http3 = http3Transport(conn)
+    if isNull(http3) { return true }
     var applicationCode = defaultCode
     if (flags & codeMask) != 0 { applicationCode = code }
-    const result = closeStream(conn, stream, applicationCode)
+    const result = closeStream(http3, stream, applicationCode)
     result == 0 || result == notFound
 }
 
-extern c fn ShutRead(conn usize, stream i64) bool as fotone_foundation_h3_shut_read {
-    if !streamReady(conn) { return true }
-    shutRead(conn, stream)
+/// Stop receiving bytes on an HTTP/3 stream.
+extern c fn ShutRead(conn usize, stream i64) bool
+    as fotone_foundation_h3_shut_read {
+    const http3 = http3Transport(conn)
+    if isNull(http3) { return true }
+    shutRead(http3, stream) == 0
 }
 
-extern c fn ResumeStream(conn usize, stream i64) bool as fotone_foundation_h3_resume_stream {
-    if !streamReady(conn) { return true }
-    resumeStream(conn, stream)
-}
-
-struct TransportPolicy {
-    UnidirectionalStreams u64
-    BidirectionalData u64
-    UnidirectionalData u64
-    ConnectionData u64
-    IdleTimeout u64
-    DestinationIdLength u64
-    SourceIdLength u64
-}
-
-extern c fn TransportDefaults(&policy TransportPolicy) void as fotone_foundation_h3_defaults {
-    policy.UnidirectionalStreams = 3
-    policy.BidirectionalData = 4194304
-    policy.UnidirectionalData = 1048576
-    policy.ConnectionData = 33554432
-    policy.IdleTimeout = 30000000000
-    policy.DestinationIdLength = 18
-    policy.SourceIdLength = 17
+/// Resume HTTP/3 output after the transport restores credit.
+extern c fn ResumeStream(conn usize, stream i64) bool
+    as fotone_foundation_h3_resume_stream {
+    const http3 = http3Transport(conn)
+    if isNull(http3) { return true }
+    resumeStream(http3, stream) == 0
 }

@@ -6,4 +6,7 @@ member hooks hooks library
 member net net library
 member net-pool net-pool library
 member net-streams net-streams library
+member platform platform library
 member webview webview library
+member webview-app webview-app library
+member webview-print webview-print library
