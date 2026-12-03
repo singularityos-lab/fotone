@@ -13,9 +13,11 @@ struct PrintJob {
     /// Whether GTK should present the print dialog.
     Dialog bool
     /// Optional host completion callback.
-    Done *const void
+    Done extern c fn(*void, i32) void
     /// Context for the completion callback.
     Data *void
+    /// Finishes the native snapshot without routing through a proxy.
+    Finish extern c fn(*void, *void, *void) *void
     /// Owned Cairo surface for the document snapshot.
     Surface *void
     /// Whether gtk_print_operation_run is still on the stack.
@@ -30,12 +32,16 @@ extern c fn allocateJob(size usize) *void as g_malloc0
 extern c fn freeJob(job *void) void as g_free
 extern c fn retainObject(object *void) *void as g_object_ref
 extern c fn releaseObject(object *void) void as g_object_unref
-extern c fn takeSnapshot(web *void, job *PrintJob) void
-    as fotone_print_take_snapshot
+extern c fn takeSnapshot(
+    web *void,
+    region i32,
+    options u32,
+    cancel *void,
+    completion extern c fn(*void, *void, *PrintJob) void,
+    job *PrintJob
+) void as webkit_web_view_get_snapshot
 extern c fn finishSnapshot(source *void, result *void, errorOut *void)
     *void as webkit_web_view_get_snapshot_finish
-extern c fn notifyDone(callback *const void, data *void, ok i32) void
-    as fotone_print_notify_done
 extern c fn createOperation() *void as gtk_print_operation_new
 extern c fn setSettings(operation *void, settings *void) void
     as gtk_print_operation_set_print_settings
@@ -45,8 +51,14 @@ extern c fn allowAsync(operation *void, enabled i32) void
     as gtk_print_operation_set_allow_async
 extern c fn embedPageSetup(operation *void, enabled i32) void
     as gtk_print_operation_set_embed_page_setup
-extern c fn connectSignals(operation *void, job *PrintJob) void
-    as fotone_print_connect_signals
+extern c fn printSignal(
+    operation *void,
+    name *const u8,
+    callback extern c fn() void,
+    job *PrintJob,
+    destroy *void,
+    flags u32
+) usize as g_signal_connect_data
 extern c fn runOperation(
     operation *void,
     mode i32,
@@ -62,8 +74,9 @@ fn retainOptional(object *void) *void {
 fn finish(job *PrintJob, ok i32) void {
     // SAFETY: this terminal path owns the job and its retained objects.
     unsafe {
-        if !isNull((*job).Done) {
-            notifyDone((*job).Done, (*job).Data, ok)
+        const done = (*job).Done
+        if !isNull(done) {
+            done((*job).Data, ok)
         }
         if !isNull((*job).Surface) { destroySurface((*job).Surface) }
         if !isNull((*job).Settings) { releaseObject((*job).Settings) }
@@ -114,6 +127,22 @@ extern c fn JobDone(operation *void, result i32, job *PrintJob) void
     completePrint(operation, result, job)
 }
 
+fn connectSignals(operation *void, job *PrintJob) void {
+    // SAFETY: the print operation lends its live job to each GTK callback.
+    unsafe {
+        const begin extern c fn(*void, *void, *PrintJob) void = JobBegin
+        const draw extern c fn(*void, *void, i32, *PrintJob) void = JobDraw
+        const done extern c fn(*void, i32, *PrintJob) void = JobDone
+        const none = null<*void>()
+        discard printSignal(operation, cString("begin-print"),
+            pointerCast<extern c fn() void>(begin), job, none, 0)
+        discard printSignal(operation, cString("draw-page"),
+            pointerCast<extern c fn() void>(draw), job, none, 0)
+        discard printSignal(operation, cString("done"),
+            pointerCast<extern c fn() void>(done), job, none, 0)
+    }
+}
+
 fn printSnapshot(job *PrintJob) void {
     const operation = createOperation()
     // SAFETY: the live job owns settings and setup for the GTK operation.
@@ -145,7 +174,8 @@ extern c fn SnapshotCompleted(
 ) void as fotone_print_snapshot_completed {
     // SAFETY: WebKit owns the callback inputs and returns an image reference.
     unsafe {
-        const image = finishSnapshot(source, result, null<*void>())
+        const finishNative = (*job).Finish
+        const image = finishNative(source, result, null<*void>())
         if isNull(image) {
             finish(job, 0)
             return
@@ -170,9 +200,30 @@ extern c fn StartPrint(
     settings *void,
     setup *void,
     dialog bool,
-    done *const void,
+    done extern c fn(*void, i32) void,
     data *void
 ) void as fotone_print_start {
+    StartPrintWith(widget, web, parent, settings, setup, dialog, done, data,
+        takeSnapshot, finishSnapshot)
+}
+
+/// Print using the supplied WPE snapshot methods.
+/// SAFETY: all native inputs and callbacks follow the WPE and GTK ABI.
+extern c fn StartPrintWith(
+    widget *void,
+    web *void,
+    parent *void,
+    settings *void,
+    setup *void,
+    dialog bool,
+    done extern c fn(*void, i32) void,
+    data *void,
+    snapshot extern c fn(
+        *void, i32, u32, *void,
+        extern c fn(*void, *void, *PrintJob) void, *PrintJob
+    ) void,
+    finishNative extern c fn(*void, *void, *void) *void
+) void as fotone_print_start_with {
     const memory = allocateJob(sizeOf<PrintJob>())
     // SAFETY: g_malloc0 returns aligned storage or aborts on allocation error.
     unsafe {
@@ -180,9 +231,12 @@ extern c fn StartPrint(
         *job = PrintJob {
             Widget = retainObject(widget) Parent = parent
             Settings = retainOptional(settings) Setup = retainOptional(setup)
-            Dialog = dialog Done = done Data = data Surface = null<*void>()
+            Dialog = dialog Done = done Data = data Finish = finishNative
+            Surface = null<*void>()
             Running = false Completed = false Result = 0
         }
-        takeSnapshot(web, job)
+        const completion extern c fn(*void, *void, *PrintJob)
+            void = SnapshotCompleted
+        snapshot(web, 1, 0, null<*void>(), completion, job)
     }
 }

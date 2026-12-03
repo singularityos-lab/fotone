@@ -1,0 +1,118 @@
+package fotone.proxy
+
+/// Retained context for an asynchronous engine callback.
+@layout(c)
+struct ProxyEngineAsync {
+    /// Callback supplied by the caller.
+    Callback extern c fn(*void, *void, *void) void
+    /// Opaque caller context.
+    Data *void
+    /// Engine view which remains live until completion.
+    View *void
+}
+
+extern c fn engineOpen(name *const u8, flags i32) *void as dlopen
+extern c fn engineVersionedSymbol(
+    handle *void,
+    name *const u8,
+    version *const u8
+) *void as dlvsym
+extern c fn engineClose(handle *void) i32 as dlclose
+extern c fn engineLog(domain *const u8, level u32, format *const u8, ...)
+void as g_log
+extern c fn engineSymbolOwner() *void as g_vfs_get_local
+extern c fn engineGetData(owner *void, name *const u8) *void
+    as g_object_get_data
+extern c fn engineSetData(owner *void, name *const u8, data *void)
+void as g_object_set_data
+extern c fn enginePublish(
+    owner *void,
+    key *const u8,
+    old *void,
+    fresh *void,
+    destroy *void,
+    priorDestroy *void
+) i32 as g_object_replace_data
+extern c fn engineAllocate(size usize) *void as g_malloc0
+extern c fn engineFree(data *void) void as g_free
+extern c fn engineRef(object *void) *void as g_object_ref
+extern c fn engineUnref(object *void) void as g_object_unref
+
+extern c fn engineUnwrap(viewObject *void) *void as fotone_proxy_to_engine
+extern c fn engineWrap(viewObject *void) *void as fotone_proxy_to_proxy
+
+fn engineHandle(owner *void) *void {
+    // SAFETY: the proxy depends on this WebKit DSO for its entire lifetime.
+    unsafe {
+        const key = cString("fotone-proxy-engine-handle")
+        const existing = engineGetData(owner, key)
+        if !isNull(existing) { return existing }
+        const handle = engineOpen(cString("libWPEWebKit-2.0.so.1"), 6)
+        if isNull(handle) {
+            engineLog(cString("Fotone"), 4, cString("engine is not loaded"))
+        }
+        const none = null<*void>()
+        if enginePublish(owner, key, none, handle, none, none) != 0 {
+            return handle
+        }
+        discard engineClose(handle)
+        return engineGetData(owner, key)
+    }
+}
+
+/// Borrow a symbol from the installed Fotone WPE ABI.
+/// SAFETY: name is a native symbol string, and the caller uses its exact ABI.
+extern c fn engineSymbol(name *const u8) *void
+    as fotone_proxy_engine_symbol {
+    // SAFETY: callers cast only symbols from the pinned FOTONE_2.0 ABI.
+    unsafe {
+        const owner = engineSymbolOwner()
+        const existing = engineGetData(owner, name)
+        if !isNull(existing) { return existing }
+        const address = engineVersionedSymbol(engineHandle(owner), name,
+            cString("FOTONE_2.0"))
+        if isNull(address) {
+            engineLog(cString("Fotone"), 4, cString("engine has no %s"), name)
+        }
+        engineSetData(owner, name, address)
+        return address
+    }
+}
+
+fn wrapEngineAsync(
+    callback extern c fn(*void, *void, *void) void,
+    data *void,
+    viewObject *void
+) *void {
+    // SAFETY: the request's callback owns this allocation until completion.
+    unsafe {
+        const storage = engineAllocate(sizeOf<ProxyEngineAsync>())
+        const context = pointerCast<*ProxyEngineAsync>(storage)
+        const viewRef = if isNull(viewObject) { viewObject } else {
+            engineRef(viewObject)
+        }
+        *context = ProxyEngineAsync {
+            Callback = callback Data = data View = viewRef
+        }
+        return storage
+    }
+}
+
+extern c fn engineAsyncDone(source *void, result *void, raw *void) void
+    as fotone_proxy_async_done {
+    // SAFETY: the one-shot callback owns its heap context and view reference.
+    unsafe {
+        const context = *pointerCast<*ProxyEngineAsync>(raw)
+        const done = context.Callback
+        done(context.View, result, context.Data)
+        if !isNull(context.View) { engineUnref(context.View) }
+        engineFree(raw)
+    }
+}
+
+
+/// Return the native web view type used by the proxy.
+extern c fn ProxyEngineViewType() usize as fotone_proxy_engine_view_type {
+    // SAFETY: the name identifies the native no-argument GType getter.
+    unsafe { return engineGetType(cString("webkit_web_view_get_type")) }
+}

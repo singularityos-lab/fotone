@@ -1,0 +1,136 @@
+package fotone.hooks
+
+/// RBSP reader that preserves the first decoding failure.
+struct VaParameterReader {
+    /// Borrowed NAL and current read position.
+    Cursor VaBitCursor
+    /// Zero while reading, otherwise the first negative status.
+    Failure i32 = 0
+}
+
+fn vaParameterValue(&reader VaParameterReader, value i64) u32 {
+    if value < 0 {
+        reader.Failure = if value == -1 { -1 } else { -2 }
+        return 0
+    }
+    const number = u32.From(value) else {
+        reader.Failure = -2
+        return 0
+    }
+    number
+}
+
+fn vaParameterWord(&reader VaParameterReader, width u32) u32 {
+    if reader.Failure != 0 return 0
+    const raw = readVaBits(&reader.Cursor, width)
+    vaParameterValue(&reader, raw)
+}
+
+fn vaParameterExp(&reader VaParameterReader) u32 {
+    if reader.Failure != 0 return 0
+    const raw = ReadVaExp(&reader.Cursor)
+    vaParameterValue(&reader, raw)
+}
+
+fn vaParameterSigned(&reader VaParameterReader) i32 {
+    if reader.Failure != 0 return 0
+    var value i32 = 0
+    reader.Failure = ReadVaSigned(&reader.Cursor, &value)
+    value
+}
+
+/// C-compatible H.264 picture parameter set retained by the decoder.
+@layout(c)
+struct VaPps {
+    /// Index of the associated sequence parameter set.
+    Sequence u32 = 0
+    /// CABAC selection.
+    Entropy bool = false
+    /// Picture-order delta present for the bottom field.
+    BottomOrder bool = false
+    /// Default list 0 reference count minus one.
+    List0 u32 = 0
+    /// Default list 1 reference count minus one.
+    List1 u32 = 0
+    /// Weighted prediction for P slices.
+    Weighted bool = false
+    /// Weighted biprediction mode.
+    WeightedBi u32 = 0
+    /// Initial quantization parameter relative to 26.
+    InitialQp i32 = 0
+    /// Initial SP quantization parameter relative to 26.
+    InitialQs i32 = 0
+    /// Chroma quantization offset.
+    ChromaQp i32 = 0
+    /// Second chroma quantization offset.
+    SecondChromaQp i32 = 0
+    /// Whether slices carry deblocking controls.
+    Deblocking bool = false
+    /// Restrict intra prediction to intra-coded neighbors.
+    Constrained bool = false
+    /// Whether slices carry redundant picture counts.
+    Redundant bool = false
+    /// Accept 8x8 transforms.
+    Transform bool = false
+    /// Complete and usable parameter set.
+    Valid bool = false
+}
+
+fn vaPpsReferences(&reader VaParameterReader, &pps VaPps) bool {
+    pps.Sequence = vaParameterExp(&reader)
+    pps.Entropy = vaParameterWord(&reader, 1) != 0
+    pps.BottomOrder = vaParameterWord(&reader, 1) != 0
+    if vaParameterExp(&reader) != 0 return false
+    pps.List0 = vaParameterExp(&reader)
+    pps.List1 = vaParameterExp(&reader)
+    pps.List0 <= 31 && pps.List1 <= 31 && reader.Failure == 0
+}
+
+fn vaPpsControls(&reader VaParameterReader, &pps VaPps) void {
+    pps.Weighted = vaParameterWord(&reader, 1) != 0
+    pps.WeightedBi = vaParameterWord(&reader, 2)
+    pps.InitialQp = vaParameterSigned(&reader)
+    pps.InitialQs = vaParameterSigned(&reader)
+    pps.ChromaQp = vaParameterSigned(&reader)
+    pps.Deblocking = vaParameterWord(&reader, 1) != 0
+    pps.Constrained = vaParameterWord(&reader, 1) != 0
+    pps.Redundant = vaParameterWord(&reader, 1) != 0
+    pps.SecondChromaQp = pps.ChromaQp
+}
+
+fn vaPpsExtension(&reader VaParameterReader, &pps VaPps) bool {
+    if reader.Failure != 0 return false
+    if !VaMoreBits(&reader.Cursor) return true
+    pps.Transform = vaParameterWord(&reader, 1) != 0
+    if vaParameterWord(&reader, 1) != 0 return false
+    pps.SecondChromaQp = vaParameterSigned(&reader)
+    reader.Failure == 0
+}
+
+fn vaParameterFailure(failure i32) i64 {
+    if failure == 0 return -2
+    i64.From(failure)
+}
+
+/// Parse and publish one H.264 picture set, or return a negative status.
+/// SAFETY: data borrows length bytes and output borrows count picture sets.
+extern c fn ParseVaPps(data *const u8, length usize, output *void, count usize)
+i64 as fotone_vadec_parse_pps {
+    var reader = VaParameterReader {
+        Cursor = VaBitCursor { Data = data Length = length Position = 8 }
+    }
+    const id = vaParameterExp(&reader)
+    if reader.Failure != 0 return vaParameterFailure(reader.Failure)
+    if usize.From(id) >= count return -2
+    var pps = VaPps {}
+    if !vaPpsReferences(&reader, &pps) return vaParameterFailure(reader.Failure)
+    vaPpsControls(&reader, &pps)
+    if !vaPpsExtension(&reader, &pps) return vaParameterFailure(reader.Failure)
+    pps.Valid = true
+    // SAFETY: id is within the writable native picture-set array.
+    unsafe {
+        const sets = pointerCast<*VaPps>(output)
+        *(sets + usize.From(id)) = pps
+    }
+    i64.From(id)
+}

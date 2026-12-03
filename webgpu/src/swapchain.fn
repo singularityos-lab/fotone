@@ -1,0 +1,465 @@
+package fotone.webgpu
+
+/// A retained Dawn import and its texture view.
+@layout(c)
+struct SwapSlot {
+    /// Imported shared texture memory.
+    Memory *void
+    /// Retained texture associated with Memory.
+    Texture *void
+}
+
+/// Native prefix of WebKit's swapchain descriptor.
+@layout(c)
+struct WebKitSwapDescriptor {
+    /// Optional debug label.
+    Label *const u8
+    /// Usage flags matching Dawn's low bits.
+    Usage u32
+    /// Texture format.
+    Format u32
+    /// Requested width.
+    Width u32
+    /// Requested height.
+    Height u32
+    /// Presentation mode.
+    PresentMode u32
+    /// Borrowed native WTF vector backing.
+    Views *const u32
+    /// Allocated capacity of the vector.
+    Capacity u32
+    /// Number of valid view formats.
+    ViewCount u32
+}
+
+/// Retained DMA-BUF swapchain facade.
+@layout(c)
+struct SwapChain {
+    /// Atomic facade references.
+    Refs i32
+    /// Retained WebKit device.
+    Device *void
+    /// Retained presentation surface.
+    Surface *void
+    /// Required Dawn format.
+    Format u32
+    /// Required Dawn usage flags.
+    Usage u64
+    /// Owned Dawn format list for all native imports.
+    Views *u32
+    /// Valid view list length.
+    ViewCount usize
+    /// Cached imports for the current surface generation.
+    Slots [3]SwapSlot
+    /// Number of usable native imports.
+    Count usize
+    /// Surface generation at the last import.
+    Generation u32
+    /// Current acquired frame index or sentinel of three.
+    Current usize
+    /// Whether a surface generation has been imported.
+    Imported bool
+}
+
+/// Heap-owned callback state that may outlive the one-second wait.
+@layout(c)
+struct SwapDrain {
+    /// One reference for the waiter, and one for the callback.
+    Refs i32
+    /// Set when Dawn reports completion.
+    Done i32
+}
+
+extern c fn importSwapNative(
+    createMemory *void,
+    createTexture *void,
+    device *void,
+    source *SurfaceBuffer,
+    usage u64,
+    format u32,
+    count usize,
+    views *const u32,
+    result *SwapSlot
+) void as fotone_webgpu_swap_import_native
+extern c fn beginSwapNative(
+    enter *void,
+    memory *void,
+    texture *void
+) bool as fotone_webgpu_swap_begin_native
+extern c fn endSwapNative(
+    end *void,
+    release *void,
+    memory *void,
+    texture *void,
+    fence extern c fn(*void, *void) void,
+    context *void
+) bool as fotone_webgpu_swap_end_native
+extern c fn exportFenceNative(proc *void, fence *void) i32
+    as fotone_webgpu_fence_native
+extern c fn queueNotifyNative(proc *void, queue *void, wait *void) void
+    as fotone_webgpu_swap_queue_notify
+extern c fn setSwapAtom(&value i32, next i32) void as g_atomic_int_set
+
+fn swapSlots(chain *SwapChain) *SwapSlot {
+    // SAFETY: this points to the first of three inline native slots.
+    unsafe {
+        const raw = pointerCast<*u8>(chain)
+        return pointerCast<*SwapSlot>(raw + offsetOf<SwapChain>("Slots"))
+    }
+}
+
+fn swapReleaseObject(raw *void, symbol *const u8) void {
+    if isNull(raw) { return }
+    // SAFETY: the retained Dawn object uses the selected release procedure.
+    unsafe {
+        const release = pointerCast<extern c fn(*void) void>(
+            requiredBufferSymbol(symbol)
+        )
+        release(raw)
+    }
+}
+
+fn resetSwapSlots(slots *SwapSlot) void {
+    // SAFETY: all three slots have initialized native pointers.
+    unsafe {
+        var index usize = 0
+        while index < 3 {
+            const slot = slots + index
+            swapReleaseObject((*slot).Texture, cString("wgpuTextureRelease"))
+            swapReleaseObject((*slot).Memory,
+                cString("wgpuSharedTextureMemoryRelease"))
+            *slot = SwapSlot {
+                Memory = null<*void>() Texture = null<*void>()
+            }
+            index += 1
+        }
+    }
+}
+
+fn swapSurface(chain *SwapChain) *WebGPUSurface {
+    // SAFETY: the chain retains this surface across imports.
+    unsafe {
+        return pointerCast<*WebGPUSurface>((*chain).Surface)
+    }
+}
+
+fn importSwapSlots(
+    chain *SwapChain,
+    slots *SwapSlot,
+    buffers *SurfaceBuffer,
+    count usize
+) void {
+    // SAFETY: the surface lease keeps all native DMA-BUF planes live.
+    unsafe {
+        const device = bufferNativeDevice((*chain).Device)
+        if isNull(device) { return }
+        const load = requiredBufferSymbol(
+            cString("wgpuDeviceImportSharedTextureMemory"))
+        const create = requiredBufferSymbol(
+            cString("wgpuSharedTextureMemoryCreateTexture"))
+        var index usize = 0
+        while index < count {
+            importSwapNative(load, create, device, buffers + index,
+                (*chain).Usage, (*chain).Format,
+                (*chain).ViewCount, (*chain).Views, slots + index)
+            index += 1
+        }
+        (*chain).Count = count
+    }
+}
+
+fn loadSwap(chain *SwapChain) void {
+    // SAFETY: a one-record output is writable for the held surface lease.
+    unsafe {
+        const slots = swapSlots(chain)
+        resetSwapSlots(slots)
+        (*chain).Count = 0
+        const surface = swapSurface(chain)
+        var snapshot [1]SurfaceSnapshot = [
+            SurfaceSnapshot {
+                Buffers = null<*void>() Count = 0 Generation = 0
+            }
+        ]
+        loadSwapLeased(chain, surface, slots, &snapshot)
+    }
+}
+
+fn recordSwapLoad(&chain SwapChain, generation u32) void {
+    chain.Generation = generation
+    chain.Imported = true
+}
+
+fn loadSwapLeased(
+    chain *SwapChain,
+    surface *WebGPUSurface,
+    slots *SwapSlot,
+    &out [SurfaceSnapshot]
+) void {
+    // SAFETY: the import can use each borrowed DMA-BUF until SurfaceUnlock.
+    unsafe {
+        SurfaceLock(surface, out.pointer)
+        const snapshot = out[0]
+        recordSwapLoad(&(*chain), snapshot.Generation)
+        importSwapSlots(chain, slots,
+            pointerCast<*SurfaceBuffer>(snapshot.Buffers), snapshot.Count)
+        SurfaceUnlock(surface)
+    }
+}
+
+fn beginSwap(slot *SwapSlot) bool {
+    // SAFETY: imported memory owns the texture until released.
+    unsafe {
+        if isNull((*slot).Memory) || isNull((*slot).Texture) { return false }
+        const begin = requiredBufferSymbol(
+            cString("wgpuSharedTextureMemoryBeginAccess"))
+        return beginSwapNative(begin, (*slot).Memory, (*slot).Texture)
+    }
+}
+
+fn releaseSwapDrain(drain *SwapDrain) void {
+    // SAFETY: the last thread owns the completion record allocation.
+    unsafe {
+        if addBufferRef(&(*drain).Refs, -1) == 1 { releaseBlock(drain) }
+    }
+}
+
+extern c fn swapQueueDone(raw *void) void as fotone_webgpu_swap_work_done {
+    // SAFETY: a queued callback owns one reference until this completion.
+    unsafe {
+        const drain = pointerCast<*SwapDrain>(raw)
+        setSwapAtom(&(*drain).Done, 1)
+        releaseSwapDrain(drain)
+    }
+}
+
+fn waitSwapDrain(drain *SwapDrain, instance *GPUInstance) void {
+    // SAFETY: the waiter retains its own reference until it stops polling.
+    unsafe {
+        InstanceBegin(instance)
+        var spins u32 = 0
+        while blockFlags(&(*drain).Done) == 0 && spins < 2000 {
+            sleepGPU(500)
+            spins += 1
+        }
+        InstanceEnd(instance)
+        releaseSwapDrain(drain)
+    }
+}
+
+fn drainSwap(device *void) void {
+    // SAFETY: the swapchain holds its retained device throughout the wait.
+    unsafe {
+        const raw = bufferNativeDevice(device)
+        if isNull(raw) { return }
+        const getQueue = pointerCast<extern c fn(*void) *void>(
+            requiredBufferSymbol(cString("wgpuDeviceGetQueue"))
+        )
+        const queue = getQueue(raw)
+        if isNull(queue) { return }
+        const record = allocateBlock(sizeOf<SwapDrain>())
+        const drain = pointerCast<*SwapDrain>(record)
+        if !isNull(drain) {
+            *drain = SwapDrain { Refs = 2 Done = 0 }
+            const notify = requiredBufferSymbol(
+                cString("wgpuQueueOnSubmittedWorkDone"))
+            queueNotifyNative(notify, queue, drain)
+            waitSwapDrain(drain, bufferInstance(device))
+        }
+        swapReleaseObject(queue, cString("wgpuQueueRelease"))
+    }
+}
+
+extern c fn swapFence(out *void, fence *void) void
+    as fotone_webgpu_swap_observe_fence {
+    if isNull(out) { return }
+    // SAFETY: the borrowed Dawn fence stays live until native end returns.
+    unsafe {
+        const name = cString("wgpuSharedFenceExportInfo")
+        const export = requiredBufferSymbol(name)
+        const fd = exportFenceNative(export, fence)
+        if fd < 0 { return }
+        const result = pointerCast<*i32>(out)
+        *result = duplicateSurfaceFD(fd)
+    }
+}
+
+fn endSwapNativeCall(slot *SwapSlot, out *i32) bool {
+    // SAFETY: both imported Dawn handles stay live through the native call.
+    unsafe {
+        const end = requiredBufferSymbol(
+            cString("wgpuSharedTextureMemoryEndAccess"))
+        const release = requiredBufferSymbol(
+            cString("wgpuSharedTextureMemoryEndAccessStateFreeMembers"))
+        return endSwapNative(end, release, (*slot).Memory, (*slot).Texture,
+            swapFence, out)
+    }
+}
+
+fn finishSwapWithFence(chain *SwapChain, slot *SwapSlot, &fence [i32]) void {
+    // SAFETY: the chain retains owners and the caller lends one output cell.
+    unsafe {
+        if !endSwapNativeCall(slot, fence.pointer) { return }
+        const fd = fence[0]
+        if fd < 0 { drainSwap((*chain).Device) }
+        SurfaceStoreFence(swapSurface(chain), fd)
+    }
+}
+
+fn finishSwap(chain *SwapChain, index usize, present bool) void {
+    // SAFETY: a current frame refers to one of the three retained slots.
+    unsafe {
+        (*chain).Current = 3
+        const slot = swapSlots(chain) + index
+        if isNull((*slot).Memory) || isNull((*slot).Texture) { return }
+        if !present {
+            discard endSwapNativeCall(slot, null<*i32>())
+            return
+        }
+        var fd [1]i32 = [-1]
+        finishSwapWithFence(chain, slot, &fd)
+    }
+}
+
+fn viewLength(desc WebKitSwapDescriptor) usize {
+    if isNull(desc.Views) { 0 } else { usize.From(desc.ViewCount) }
+}
+
+fn createSwapViews(desc WebKitSwapDescriptor) *u32 {
+    // SAFETY: WebKit's vector is live during conversion of its formats.
+    unsafe {
+        const count = viewLength(desc)
+        const capacity usize = if count == 0 { 1 } else { count }
+        const data = pointerCast<*u32>(allocateBlock(capacity * sizeOf<u32>()))
+        if isNull(data) { return data }
+        var index usize = 0
+        while index < count {
+            *(data + index) = dawnTextureFormat(*(desc.Views + index))
+            index += 1
+        }
+        return data
+    }
+}
+
+fn initSwap(
+    &chain SwapChain,
+    device *void,
+    surface *WebGPUSurface,
+    desc WebKitSwapDescriptor,
+    views *u32
+) void {
+    chain.Refs = 1
+    chain.Device = device
+    chain.Surface = surface
+    chain.Format = dawnTextureFormat(desc.Format)
+    chain.Usage = u64.From(desc.Usage)
+    chain.Views = views
+    chain.ViewCount = viewLength(desc)
+    chain.Current = 3
+}
+
+/// Create a WebKit swapchain facade for the supplied surface.
+/// SAFETY: non-null device and surface are live, and desc owns its view list.
+extern c fn CreateSwapChain(
+    device *void,
+    surface *WebGPUSurface,
+    desc *WebKitSwapDescriptor
+) *SwapChain as wgpuDeviceCreateSwapChain {
+    // SAFETY: the swapchain holds both native facade references at publication.
+    unsafe {
+        if isNull(device) || isNull(surface) { return null<*SwapChain>() }
+        const raw = allocateBlock(sizeOf<SwapChain>())
+        if isNull(raw) { return null<*SwapChain>() }
+        discard clearNative(raw, 0, sizeOf<SwapChain>())
+        const chain = pointerCast<*SwapChain>(raw)
+        const args = *desc
+        const views = createSwapViews(args)
+        if isNull(views) {
+            releaseBlock(raw)
+            return null<*SwapChain>()
+        }
+        bufferDeviceRef(device)
+        SurfaceRef(surface)
+        initSwap(&(*chain), device, surface, args, views)
+        return chain
+    }
+}
+
+/// Retain the swapchain facade.
+/// SAFETY: chain is null or a live facade reference.
+extern c fn SwapChainRef(chain *SwapChain) void as wgpuSwapChainReference {
+    // SAFETY: the facade's reference count is atomic.
+    unsafe {
+        if !isNull(chain) { discard addBufferRef(&(*chain).Refs, 1) }
+    }
+}
+
+/// Release the swapchain and all held imports.
+/// SAFETY: chain is null or a retained swapchain facade.
+extern c fn SwapChainRelease(chain *SwapChain) void as wgpuSwapChainRelease {
+    // SAFETY: the final reference exclusively owns the import slots.
+    unsafe {
+        if isNull(chain) || addBufferRef(&(*chain).Refs, -1) != 1 { return }
+        const current = (*chain).Current
+        if current < 3 { finishSwap(chain, current, false) }
+        resetSwapSlots(swapSlots(chain))
+        releaseBlock((*chain).Views)
+        SurfaceRelease(swapSurface(chain))
+        bufferDeviceRelease((*chain).Device)
+        releaseBlock(chain)
+    }
+}
+
+fn staleSwap(chain *SwapChain) bool {
+    // SAFETY: the chain owns its recorded generation and the live surface.
+    unsafe {
+        const generation = SurfaceGeneration(swapSurface(chain))
+        return !(*chain).Imported || generation != (*chain).Generation
+    }
+}
+
+/// Acquire the Dawn-backed texture for the requested frame.
+/// SAFETY: chain is null or a live facade used serially by WebKit.
+extern c fn SwapChainTexture(chain *SwapChain, frame u32) *void
+    as wgpuSwapChainGetCurrentTexture {
+    // SAFETY: each current slot is bounded by the current import count.
+    unsafe {
+        if isNull(chain) { return null<*void>() }
+        if staleSwap(chain) {
+            const previous = (*chain).Current
+            if previous < 3 { finishSwap(chain, previous, false) }
+            loadSwap(chain)
+        }
+        const count = (*chain).Count
+        if count == 0 { return null<*void>() }
+        const index = usize.From(frame) % count
+        const slot = swapSlots(chain) + index
+        const current = (*chain).Current
+        if current < 3 {
+            if current == index { return (*slot).Texture }
+            finishSwap(chain, current, false)
+        }
+        if !beginSwap(slot) { return null<*void>() }
+        (*chain).Current = index
+        return (*slot).Texture
+    }
+}
+
+/// This WebKit ABI has no direct swapchain texture-view operation.
+/// SAFETY: the handle is accepted without dereferencing.
+extern c fn SwapChainTextureView(chain *SwapChain) *void
+    as wgpuSwapChainGetCurrentTextureView {
+    // SAFETY: an unsupported direct view returns the null native handle.
+    unsafe { return null<*void>() }
+}
+
+/// Complete the current access and deliver its release fence.
+/// SAFETY: chain is null or a live facade used serially by WebKit.
+extern c fn SwapChainPresent(chain *SwapChain, frame u32) void
+    as wgpuSwapChainPresent {
+    if isNull(chain) { return }
+    // SAFETY: the facade serializes acquisition and presentation.
+    unsafe {
+        const current = (*chain).Current
+        if current < 3 { finishSwap(chain, current, true) }
+    }
+}

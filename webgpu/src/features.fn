@@ -1,0 +1,61 @@
+package fotone.webgpu
+
+fn featureLength(value *const u8) usize {
+    // SAFETY: feature spelling is a NUL-terminated static string.
+    unsafe {
+        var length usize = 0
+        while *(value + length) != 0 { length += 1 }
+        return length
+    }
+}
+
+/// Find the Web specification spelling of a WebKit feature enum.
+/// SAFETY: the returned NUL-terminated spelling has process lifetime.
+extern c fn FeatureName(value u32) *const u8 as fotone_webgpu_feature_name {
+    // SAFETY: each spelling is immutable C storage.
+    unsafe {
+        if value > 23 { return cString("") }
+        const names [24]*const u8 = [
+            cString(""),
+            cString("depth-clip-control"),
+            cString("depth32float-stencil8"),
+            cString("timestamp-query"),
+            cString("texture-compression-bc"),
+            cString("texture-compression-bc-sliced-3d"),
+            cString("texture-compression-etc2"),
+            cString("texture-compression-astc"),
+            cString("texture-compression-astc-sliced-3d"),
+            cString("indirect-first-instance"),
+            cString("shader-f16"),
+            cString("rg11b10ufloat-renderable"),
+            cString("bgra8unorm-storage"),
+            cString("float32-filterable"),
+            cString("float32-blendable"),
+            cString("clip-distances"),
+            cString("dual-source-blending"),
+            cString("primitive-index"),
+            cString("float16-renderable"),
+            cString("float32-renderable"),
+            cString("core-features-and-limits"),
+            cString("texture-formats-tier1"),
+            cString("texture-formats-tier2"),
+            cString("subgroups")
+        ]
+        return names[usize.From(value)]
+    }
+}
+
+/// Construct the native WebKit string for a feature enum.
+/// SAFETY: raw points to the caller's indirect WTF::String return slot.
+extern c fn AdapterFeatureName(raw *void, feature u32) *void
+    as wgpuAdapterFeatureName {
+    // SAFETY: the indirect return slot is exclusive to this call.
+    unsafe {
+        const result = pointerCast<*WTString>(raw)
+        (*result).Impl = null<*void>()
+        const name = FeatureName(feature)
+        const size = featureLength(name)
+        WTFFromUTF8(&(*result), name, size)
+        return raw
+    }
+}

@@ -1,0 +1,81 @@
+package fotone.proxy.legacy
+
+extern c fn fillLegacyStep(values *LegacyEnumValue) void
+    as fotone_proxy_legacy_fill_step {
+    // SAFETY: the registrar allocates enough slots for the full enum.
+    unsafe {
+        setLegacyEnum(values, 0, 0,
+            cString("WEBKIT_FORM_SUBMISSION_WILL_SEND_DOM_EVENT"),
+            cString("send-dom-event"))
+        setLegacyEnum(values, 1, 1,
+            cString("WEBKIT_FORM_SUBMISSION_WILL_COMPLETE"),
+            cString("complete"))
+    }
+}
+
+/// Get the legacy FormSubmissionStep type.
+extern c fn LegacyFormSubmissionStepType() usize
+    as webkit_form_submission_step_get_type {
+    // SAFETY: registration names are static NUL-terminated strings.
+    unsafe {
+        return registerLegacyEnum(cString("WebKitFormSubmissionStep"),
+            cString("fotone-legacy-step-type"), 2, fillLegacyStep)
+    }
+}
+
+extern c fn fillLegacyModel(values *LegacyEnumValue) void
+    as fotone_proxy_legacy_fill_model {
+    // SAFETY: the registrar allocates enough slots for the full enum.
+    unsafe {
+        setLegacyEnum(values, 0, 0,
+            cString("WEBKIT_PROCESS_MODEL_SHARED_SECONDARY_PROCESS"),
+            cString("shared-secondary-process"))
+        setLegacyEnum(values, 1, 1,
+            cString("WEBKIT_PROCESS_MODEL_MULTIPLE_SECONDARY_PROCESSES"),
+            cString("multiple-secondary-processes"))
+    }
+}
+
+/// Get the legacy ProcessModel type.
+extern c fn LegacyProcessModelType() usize as webkit_process_model_get_type {
+    // SAFETY: registration names are static NUL-terminated strings.
+    unsafe {
+        return registerLegacyEnum(cString("WebKitProcessModel"),
+            cString("fotone-legacy-model-type"), 2, fillLegacyModel)
+    }
+}
+
+extern c fn fillLegacyPluginError(values *LegacyEnumValue) void
+    as fotone_proxy_legacy_fill_plugin_error {
+    // SAFETY: the registrar allocates enough slots for the full enum.
+    unsafe {
+        setLegacyEnum(values, 0, 299,
+            cString("WEBKIT_PLUGIN_ERROR_FAILED"),
+            cString("failed"))
+        setLegacyEnum(values, 1, 200,
+            cString("WEBKIT_PLUGIN_ERROR_CANNOT_FIND_PLUGIN"),
+            cString("cannot-find-plugin"))
+        setLegacyEnum(values, 2, 201,
+            cString("WEBKIT_PLUGIN_ERROR_CANNOT_LOAD_PLUGIN"),
+            cString("cannot-load-plugin"))
+        setLegacyEnum(values, 3, 202,
+            cString("WEBKIT_PLUGIN_ERROR_JAVA_UNAVAILABLE"),
+            cString("java-unavailable"))
+        setLegacyEnum(values, 4, 203,
+            cString("WEBKIT_PLUGIN_ERROR_CONNECTION_CANCELLED"),
+            cString("connection-cancelled"))
+        setLegacyEnum(values, 5, 204,
+            cString("WEBKIT_PLUGIN_ERROR_WILL_HANDLE_LOAD"),
+            cString("will-handle-load"))
+    }
+}
+
+/// Get the legacy PluginError type.
+extern c fn LegacyPluginErrorType() usize as webkit_plugin_error_get_type {
+    // SAFETY: registration names are static NUL-terminated strings.
+    unsafe {
+        return registerLegacyEnum(cString("WebKitPluginError"),
+            cString("fotone-legacy-plugin_error-type"), 6,
+                fillLegacyPluginError)
+    }
+}

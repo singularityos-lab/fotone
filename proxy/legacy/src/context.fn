@@ -1,0 +1,370 @@
+package fotone.proxy.legacy
+
+/// GTK3 compatibility settings retained by each web context.
+@layout(c)
+struct ProxyContextFlags {
+    /// Legacy sandbox toggle used by the GTK property surface.
+    Sandbox i32
+    /// Whether scrollbars request the system appearance.
+    Scrollbars i32
+    /// Requested web process limit.
+    Limit u32
+    /// Legacy process model.
+    Model i32
+    /// Optional copied favicon path.
+    Favicon *u8
+}
+
+/// Prefix of the GLib array retaining weak context pointers.
+@layout(c)
+struct ProxyContextArray {
+    /// Borrowed native objects.
+    Items **void
+    /// Number of populated entries.
+    Count u32
+}
+
+extern c fn legacyContextNew() *void as webkit_web_context_new
+extern c fn legacyContextDefault() *void as webkit_web_context_get_default
+extern c fn legacyArrayNew() *void as g_ptr_array_new
+extern c fn legacyArrayAppend(array *void, object *void) void as g_ptr_array_add
+extern c fn legacyArrayRemove(array *void, object *void) i32
+as g_ptr_array_remove
+extern c fn legacyWeakRef(
+    object *void,
+    notify extern c fn(*void, *void) void,
+    context *void
+) void as g_object_weak_ref
+extern c fn legacyProcessOwner() *void as g_vfs_get_local
+extern c fn legacySessionIsEphemeral(connection *void) i32
+as webkit_network_session_is_ephemeral
+extern c fn legacySessionDownload(connection *void, address *const u8) *void
+as webkit_network_session_download_uri
+extern c fn legacySessionDNS(connection *void, host *const u8)
+void as webkit_network_session_prefetch_dns
+extern c fn legacySessionAllowTLS(
+    connection *void,
+    certificate *void,
+    host *const u8
+) void as webkit_network_session_allow_tls_certificate_for_host
+extern c fn legacyEnableFavicons(manager *void, enabled i32)
+void as webkit_website_data_manager_set_favicons_enabled
+extern c fn legacyExtensionsDirectory(context *void, path *const u8)
+void as webkit_web_context_set_web_process_extensions_directory
+extern c fn legacyExtensionsData(context *void, data *void)
+void as webkit_web_context_set_web_process_extensions_initialization_user_data
+
+extern c fn freeContextFlags(raw *void) void
+    as fotone_proxy_legacy_flags_free {
+    // SAFETY: this is the owner callback for the context flags.
+    unsafe {
+        const flags = pointerCast<*ProxyContextFlags>(raw)
+        free((*flags).Favicon)
+        free(raw)
+    }
+}
+
+fn contextFlags(context *void) *ProxyContextFlags {
+    // SAFETY: the GTK thread owns the live context and its flag record.
+    unsafe {
+        const object = if isNull(context) { legacyContextDefault() }
+            else { context }
+        const key = cString("fotone-legacy-flags")
+        const existing = legacyDataGet(object, key)
+        if !isNull(existing) {
+            return pointerCast<*ProxyContextFlags>(existing)
+        }
+        const raw = allocate(sizeOf<ProxyContextFlags>())
+        const state = pointerCast<*ProxyContextFlags>(raw)
+        *state = ProxyContextFlags {
+            Sandbox = 1 Scrollbars = 1 Limit = 0 Model = 1 Favicon = null<*u8>()
+        }
+        legacyDataSet(object, key, raw, freeContextFlags)
+        return state
+    }
+}
+
+fn legacyContextSession(context *void) *void {
+    if isNull(context) { return legacySessionDefault() }
+    // SAFETY: the context holds a reference to its selected network session.
+    unsafe {
+        const connection = legacyDataGet(context,
+            cString("fotone-network-session"))
+        if !isNull(connection) { return connection }
+        return legacySessionDefault()
+    }
+}
+
+extern c fn legacyContextGone(array *void, object *void) void
+    as fotone_proxy_legacy_context_gone {
+    discard legacyArrayRemove(array, object)
+}
+
+fn noDestroy(object *void) void {
+    discard object
+}
+
+extern c fn retainLegacyContextArray(array *void) void
+    as fotone_proxy_legacy_context_array_fini {
+    noDestroy(array)
+}
+
+fn contextArray() *void {
+    // SAFETY: GVfs retains the weak array for the lifetime of the process.
+    unsafe {
+        const owner = legacyProcessOwner()
+        const key = cString("fotone-proxy-legacy-context-array")
+        const existing = legacyDataGet(owner, key)
+        if !isNull(existing) { return existing }
+        const array = legacyArrayNew()
+        legacyDataSet(owner, key, array, retainLegacyContextArray)
+        return array
+    }
+}
+
+fn bindLegacySession(context *void, connection *void) void {
+    // SAFETY: the live context takes one retained network session reference.
+    unsafe {
+        const key = cString("fotone-network-session")
+        if isNull(legacyDataGet(context, key)) {
+            const array = contextArray()
+            legacyArrayAppend(array, context)
+            legacyWeakRef(context, legacyContextGone, array)
+        }
+        legacyDataSet(context, key, retain(connection), release)
+    }
+}
+
+/// Associate a legacy context with a data manager's WPE network session.
+/// SAFETY: context and manager are live WebKit objects.
+extern c fn LegacyBindManager(context *void, manager *void) void
+    as fotone_proxy_legacy_bind_manager {
+    if isNull(context) { return }
+    const connection = legacyManagerSession(manager)
+    if !isNull(connection) { bindLegacySession(context, connection) }
+}
+
+/// Borrow the legacy context associated with a network session.
+/// SAFETY: connection is null or live on the GTK thread.
+extern c fn LegacyContextFor(connection *void) *void
+    as fotone_proxy_legacy_context_for {
+    if isNull(connection) { return connection }
+    // SAFETY: weak notifications remove dead context entries synchronously.
+    unsafe {
+        const array = *pointerCast<*ProxyContextArray>(contextArray())
+        var index usize = 0
+        while index < usize.From(array.Count) {
+            const context = *(array.Items + index)
+            if legacyContextSession(context) == connection { return context }
+            index += 1
+        }
+        if connection == legacySessionDefault() {
+            return legacyContextDefault()
+        }
+        return null<*void>()
+    }
+}
+
+/// Create a legacy context owning a temporary network session.
+/// SAFETY: caller runs on the browser toolkit thread.
+extern c fn LegacyContextEphemeral() *void as webkit_web_context_new_ephemeral {
+    const context = legacyContextNew()
+    if isNull(context) { return context }
+    const connection = legacySessionTemporary()
+    if !isNull(connection) {
+        bindLegacySession(context, connection)
+        release(connection)
+    }
+    context
+}
+
+/// Create a legacy context bound to the manager's network session.
+/// SAFETY: manager is null or a valid native data manager.
+extern c fn LegacyContextWithManager(manager *void) *void
+    as webkit_web_context_new_with_website_data_manager {
+    const context = legacyContextNew()
+    LegacyBindManager(context, manager)
+    context
+}
+
+/// Borrow the data manager used by a legacy context.
+/// SAFETY: context is null or a valid native web context.
+extern c fn LegacyContextManager(context *void) *void
+    as webkit_web_context_get_website_data_manager {
+    legacySessionData(legacyContextSession(context))
+}
+
+/// Borrow the data manager used by a GTK3 web view.
+/// SAFETY: object is a valid GTK3 or WPE web view.
+extern c fn LegacyViewManager(object *void) *void
+    as webkit_web_view_get_website_data_manager {
+    // SAFETY: the versioned symbol matches the native view getter.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_network_session"))
+        const call = pointerCast<extern c fn(*void) *void>(address)
+        const connection = call(hostedView(object))
+        if isNull(connection) { return connection }
+        return legacySessionData(connection)
+    }
+}
+
+/// Test whether the legacy context's network session is temporary.
+/// SAFETY: context is null or a valid native web context.
+extern c fn LegacyContextIsTemporary(context *void) i32
+    as webkit_web_context_is_ephemeral {
+    legacySessionIsEphemeral(legacyContextSession(context))
+}
+
+/// Borrow the legacy context's cookie manager.
+/// SAFETY: context is null or valid.
+extern c fn LegacyContextCookies(context *void) *void
+    as webkit_web_context_get_cookie_manager {
+    legacySessionCookies(legacyContextSession(context))
+}
+
+/// Clear memory and disk cache in the legacy context.
+/// SAFETY: context is null or valid.
+extern c fn LegacyClearCache(context *void) void
+    as webkit_web_context_clear_cache {
+    // SAFETY: no optional cancellable or callback is needed.
+    unsafe {
+        const callback = pointerCast<extern c fn(*void, *void, *void) void>(
+            null<*void>())
+        legacyClearData(LegacyContextManager(context), 3, 0,
+            null<*void>(), callback, null<*void>())
+    }
+}
+
+/// Download the URI using the legacy context's session.
+/// SAFETY: context is null or valid and the URL is NUL-terminated.
+extern c fn LegacyDownload(context *void, address *const u8) *void
+    as webkit_web_context_download_uri {
+    legacySessionDownload(legacyContextSession(context), address)
+}
+
+/// Resolve the host using the legacy context's session.
+/// SAFETY: context is null or valid and the host is NUL-terminated.
+extern c fn LegacyDNS(context *void, host *const u8) void
+    as webkit_web_context_prefetch_dns {
+    legacySessionDNS(legacyContextSession(context), host)
+}
+
+/// Allow a TLS certificate for the named host.
+/// SAFETY: context, certificate and host follow the WebKit API.
+extern c fn LegacyTLS(context *void, certificate *void, host *const u8)
+void as webkit_web_context_allow_tls_certificate_for_host {
+    legacySessionAllowTLS(legacyContextSession(context), certificate, host)
+}
+
+/// The engine manages its own cache paths.
+/// SAFETY: accepts but does not dereference either native argument.
+extern c fn LegacyDiskCache(context *void, path *const u8) void
+    as webkit_web_context_set_disk_cache_directory {}
+
+/// The engine no longer loads external NPAPI plugins.
+/// SAFETY: accepts but does not dereference either native argument.
+extern c fn LegacyPlugins(context *void, path *const u8) void
+    as webkit_web_context_set_additional_plugins_directory {}
+
+/// Copy a legacy favicon database path and enable the native database.
+/// SAFETY: context is null or live and path is a NUL-terminated string.
+extern c fn LegacySetFaviconDir(context *void, path *const u8) void
+    as webkit_web_context_set_favicon_database_directory {
+    // SAFETY: the context owns its copied directory and native data manager.
+    unsafe {
+        const flags = contextFlags(context)
+        free((*flags).Favicon)
+        (*flags).Favicon = legacyTextCopy(path)
+        legacyEnableFavicons(LegacyContextManager(context), 1)
+    }
+}
+
+/// Borrow the legacy favicon path belonging to this context.
+/// SAFETY: context is null or live.
+extern c fn LegacyFaviconDir(context *void) *const u8
+    as webkit_web_context_get_favicon_database_directory {
+    // SAFETY: the context owns the stored string.
+    unsafe { return (*contextFlags(context)).Favicon }
+}
+
+/// Set the engine web process extension loading directory.
+/// SAFETY: context is live and path is a NUL-terminated native string.
+extern c fn LegacyExtensionDir(context *void, path *const u8) void
+    as webkit_web_context_set_web_extensions_directory {
+    legacyExtensionsDirectory(context, path)
+}
+
+/// Set the native web process extension initialization value.
+/// SAFETY: context and data follow the WebKit public API.
+extern c fn LegacyExtensionData(context *void, data *void) void
+    as webkit_web_context_set_web_extensions_initialization_user_data {
+    legacyExtensionsData(context, data)
+}
+
+/// Read the context's legacy sandbox enabled value.
+/// SAFETY: context is null or a valid native web context.
+extern c fn LegacyGetSandboxEnabled(context *void) i32
+    as webkit_web_context_get_sandbox_enabled {
+    // SAFETY: the context owns the flag storage.
+    unsafe { return (*contextFlags(context)).Sandbox }
+}
+
+/// Write the context's legacy sandbox enabled value.
+/// SAFETY: context is null or a valid native web context.
+extern c fn LegacySetSandboxEnabled(context *void, value i32) void
+    as webkit_web_context_set_sandbox_enabled {
+    // SAFETY: the GTK thread owns the context's flag storage.
+    unsafe { (*contextFlags(context)).Sandbox = value }
+}
+
+/// Read the context's legacy use system appearance for scrollbars value.
+/// SAFETY: context is null or a valid native web context.
+extern c fn LegacyGetUseSystemAppearanceForScrollbars(context *void) i32
+    as webkit_web_context_get_use_system_appearance_for_scrollbars {
+    // SAFETY: the context owns the flag storage.
+    unsafe { return (*contextFlags(context)).Scrollbars }
+}
+
+/// Write the context's legacy use system appearance for scrollbars value.
+/// SAFETY: context is null or a valid native web context.
+extern c fn LegacySetUseSystemAppearanceForScrollbars(
+    context *void,
+    value i32
+) void
+    as webkit_web_context_set_use_system_appearance_for_scrollbars {
+    // SAFETY: the GTK thread owns the context's flag storage.
+    unsafe { (*contextFlags(context)).Scrollbars = value }
+}
+
+/// Read the context's legacy web process count limit value.
+/// SAFETY: context is null or a valid native web context.
+extern c fn LegacyGetWebProcessCountLimit(context *void) u32
+    as webkit_web_context_get_web_process_count_limit {
+    // SAFETY: the context owns the flag storage.
+    unsafe { return (*contextFlags(context)).Limit }
+}
+
+/// Write the context's legacy web process count limit value.
+/// SAFETY: context is null or a valid native web context.
+extern c fn LegacySetWebProcessCountLimit(context *void, value u32) void
+    as webkit_web_context_set_web_process_count_limit {
+    // SAFETY: the GTK thread owns the context's flag storage.
+    unsafe { (*contextFlags(context)).Limit = value }
+}
+
+/// Read the context's legacy process model value.
+/// SAFETY: context is null or a valid native web context.
+extern c fn LegacyGetProcessModel(context *void) i32
+    as webkit_web_context_get_process_model {
+    // SAFETY: the context owns the flag storage.
+    unsafe { return (*contextFlags(context)).Model }
+}
+
+/// Write the context's legacy process model value.
+/// SAFETY: context is null or a valid native web context.
+extern c fn LegacySetProcessModel(context *void, value i32) void
+    as webkit_web_context_set_process_model {
+    // SAFETY: the GTK thread owns the context's flag storage.
+    unsafe { (*contextFlags(context)).Model = value }
+}

@@ -1,0 +1,114 @@
+package fotone.files
+
+extern c fn itemCount(model *void) u32 as g_list_model_get_n_items
+extern c fn itemAt(model *void, index u32) *void as g_list_model_get_item
+extern c fn filePath(file *void) *u8 as g_file_get_path
+extern c fn fileType() usize as g_file_get_type
+extern c fn listStore(kind usize) *void as g_list_store_new
+extern c fn addItem(store *void, item *void) void as g_list_store_append
+extern c fn exists(file *void, cancel *void) i32 as g_file_query_exists
+
+fn aborted() *u8 {
+    reply("{\"error\":\"AbortError\",\"message\":" +
+        "\"The user aborted a request.\"}")
+}
+
+fn appendPicked(
+    builder *void,
+    owner usize,
+    file *void,
+    directory bool,
+    write bool,
+    first bool
+) bool {
+    // SAFETY: file is live and the GLib-owned path is used before freeing it.
+    unsafe {
+        const path = filePath(file)
+        if isNull(path) return false
+        const name = basename(path)
+        const id = Register(owner, path, directory, write)
+        if !first { appendByte(builder, 44) }
+        appendEntry(builder, id, name, -1, directory)
+        freePath(name)
+        freePath(path)
+        return true
+    }
+}
+
+fn appendSelection(
+    builder *void,
+    owner usize,
+    model *void,
+    directory bool,
+    write bool,
+    wrap bool
+) bool {
+    // SAFETY: the live model owns its files until each item is retained.
+    unsafe {
+        var first = true
+        var i u32 = 0
+        const count = itemCount(model)
+        while i < count {
+            const file = itemAt(model, i)
+            const added = appendPicked(builder, owner, file,
+                directory, write, first)
+            releaseObject(file)
+            if added && !wrap return true
+            if added { first = false }
+            i += 1
+        }
+        return !first
+    }
+}
+
+/// Consume the selected model and return a GLib-owned handle reply.
+/// SAFETY: model is null or an owned GListModel of GFiles.
+extern c fn Picked(
+    owner usize,
+    model *void,
+    directory bool,
+    write bool,
+    wrap bool
+) *u8 as fotone_files_picked {
+    // SAFETY: the model is consumed and the builder holds copied JSON.
+    unsafe {
+        if isNull(model) return aborted()
+        const builder = startBuffer(null<*const u8>())
+        if wrap { appendC(builder, cString("{\"handles\":[")) }
+        const found = appendSelection(builder, owner, model, directory,
+            write, wrap)
+        releaseObject(model)
+        if wrap { appendC(builder, cString("]}")) }
+        if !found && !wrap {
+            finishBuffer(builder, 1)
+            return aborted()
+        }
+        return finishBuffer(builder, 0)
+    }
+}
+
+/// Convert the single selected file into a list model and consume its ref.
+/// SAFETY: file is null or an owned GFile.
+extern c fn Single(file *void) *void as fotone_files_single {
+    // SAFETY: the store retains its own reference before file is released.
+    unsafe {
+        if isNull(file) return null<*void>()
+        const store = listStore(fileType())
+        addItem(store, file)
+        releaseObject(file)
+        return store
+    }
+}
+
+/// Create an empty local file when a save dialog selects a new path.
+/// SAFETY: file is a borrowed live GFile or null.
+extern c fn CreateSelected(file *void) void as fotone_files_create_selected {
+    // SAFETY: a nonnull local path returned by GLib is owned.
+    unsafe {
+        if isNull(file) || exists(file, null<*void>()) != 0 return
+        const path = filePath(file)
+        if isNull(path) return
+        saveFile(path, cString(""), 0, 0, 420, null<*void>())
+        freePath(path)
+    }
+}

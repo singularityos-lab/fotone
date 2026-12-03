@@ -1,0 +1,425 @@
+package fotone.webview
+
+/// Frame state embedded in the GTK view.
+@layout(c)
+struct WebFrames {
+    /// Owning GTK widget.
+    Widget *void
+    /// GDK presentation target's WPE view.
+    Target *void
+    /// Latest owned GTK texture.
+    Texture *void
+    /// Embedded page lifecycle state.
+    Life *void
+    /// Whether WPE still needs a presentation acknowledgement.
+    Fresh i32
+    /// Fallback acknowledgement timer, or zero.
+    Timer u32
+}
+
+/// Four signed coordinates shared by WPE and Cairo rectangles.
+struct FrameRect {
+    /// Left edge.
+    X i32
+    /// Top edge.
+    Y i32
+    /// Rectangle width.
+    Width i32
+    /// Rectangle height.
+    Height i32
+}
+
+/// GError pointer passed as a builder output parameter.
+struct FrameError {
+    /// Owned error, or null when the builder succeeds.
+    Value *void
+}
+
+extern c fn frameDmaType() usize as wpe_buffer_dma_buf_get_type
+extern c fn frameShmType() usize as wpe_buffer_shm_get_type
+extern c fn frameWidth(buffer *void) i32 as wpe_buffer_get_width
+extern c fn frameHeight(buffer *void) i32 as wpe_buffer_get_height
+extern c fn textureWidth(texture *void) i32 as gdk_texture_get_width
+extern c fn textureHeight(texture *void) i32 as gdk_texture_get_height
+extern c fn frameShmFormat(buffer *void) u32 as wpe_buffer_shm_get_format
+extern c fn frameShmData(buffer *void) *void as wpe_buffer_shm_get_data
+extern c fn frameShmStride(buffer *void) u32 as wpe_buffer_shm_get_stride
+extern c fn frameBytes(data *const u8, size usize) *void as g_bytes_new
+extern c fn frameWidgetDisplay(widget *void) *void as gtk_widget_get_display
+extern c fn frameDamage(target *void, &count u32) *const FrameRect
+as fotone_view_get_damage
+extern c fn frameRegion() *void as cairo_region_create
+extern c fn frameRegionAdd(region *void, &rect FrameRect) i32
+as cairo_region_union_rectangle
+extern c fn frameRegionFree(region *void) void as cairo_region_destroy
+
+extern c fn frameNewDma() *void as gdk_dmabuf_texture_builder_new
+extern c fn dmaDisplay(builder *void, display *void)
+void as gdk_dmabuf_texture_builder_set_display
+extern c fn dmaWidth(builder *void, width u32)
+void as gdk_dmabuf_texture_builder_set_width
+extern c fn dmaHeight(builder *void, height u32)
+void as gdk_dmabuf_texture_builder_set_height
+extern c fn dmaFormat(buffer *void) u32 as wpe_buffer_dma_buf_get_format
+extern c fn dmaModifier(buffer *void) u64 as wpe_buffer_dma_buf_get_modifier
+extern c fn dmaCount(buffer *void) u32 as wpe_buffer_dma_buf_get_n_planes
+extern c fn dmaFD(buffer *void, index u32) i32 as wpe_buffer_dma_buf_get_fd
+extern c fn dmaStride(buffer *void, index u32) u32
+as wpe_buffer_dma_buf_get_stride
+extern c fn dmaOffset(buffer *void, index u32) u32
+as wpe_buffer_dma_buf_get_offset
+extern c fn dmaSetFormat(builder *void, format u32)
+void as gdk_dmabuf_texture_builder_set_fourcc
+extern c fn dmaSetModifier(builder *void, modifier u64)
+void as gdk_dmabuf_texture_builder_set_modifier
+extern c fn dmaSetCount(builder *void, count u32)
+void as gdk_dmabuf_texture_builder_set_n_planes
+extern c fn dmaSetFD(builder *void, index u32, fd i32)
+void as gdk_dmabuf_texture_builder_set_fd
+extern c fn dmaSetStride(builder *void, index u32, stride u32)
+void as gdk_dmabuf_texture_builder_set_stride
+extern c fn dmaSetOffset(builder *void, index u32, offset u32)
+void as gdk_dmabuf_texture_builder_set_offset
+extern c fn dmaUpdateTexture(builder *void, texture *void)
+void as gdk_dmabuf_texture_builder_set_update_texture
+extern c fn dmaUpdateRegion(builder *void, region *void)
+void as gdk_dmabuf_texture_builder_set_update_region
+extern c fn dmaBuild(
+    builder *void,
+    destroy extern c fn(*void) void,
+    buffer *void,
+    &errorValue FrameError
+) *void as gdk_dmabuf_texture_builder_build
+
+extern c fn frameNewMemory() *void as gdk_memory_texture_builder_new
+extern c fn memoryWidth(builder *void, width i32)
+void as gdk_memory_texture_builder_set_width
+extern c fn memoryHeight(builder *void, height i32)
+void as gdk_memory_texture_builder_set_height
+extern c fn memoryFormat(builder *void, format u32)
+void as gdk_memory_texture_builder_set_format
+extern c fn memoryBytes(builder *void, bytes *void)
+void as gdk_memory_texture_builder_set_bytes
+extern c fn memoryStride(builder *void, stride usize)
+void as gdk_memory_texture_builder_set_stride
+extern c fn memoryUpdateTexture(builder *void, texture *void)
+void as gdk_memory_texture_builder_set_update_texture
+extern c fn memoryUpdateRegion(builder *void, region *void)
+void as gdk_memory_texture_builder_set_update_region
+extern c fn memoryBuild(builder *void) *void as gdk_memory_texture_builder_build
+extern c fn cursorName(widget *void, name *const u8)
+void as gtk_widget_set_cursor_from_name
+extern c fn cursorTexture(texture *void, x i32, y i32, fallback *void)
+*void as gdk_cursor_new_from_texture
+extern c fn cursorSet(widget *void, cursor *void) void as gtk_widget_set_cursor
+extern c fn frameDraw(widget *void) void as gtk_widget_queue_draw
+extern c fn framePresented(target *void) void as fotone_view_frame_presented
+extern c fn frameTimer(ms u32, callback extern c fn(*void) i32, data *void)
+u32 as g_timeout_add
+
+fn damageRegion(state *WebFrames, buffer *void) *void {
+    // SAFETY: WPE keeps the damage array valid during the frame callback.
+    unsafe {
+        const none = null<*void>()
+        const previous = (*state).Texture
+        if isNull(previous) return none
+        if textureWidth(previous) != frameWidth(buffer) return none
+        if textureHeight(previous) != frameHeight(buffer) return none
+        const target = (*state).Target
+        if isNull(target) return none
+        var count u32 = 0
+        const rects = frameDamage(target, &count)
+        if count == 0 return none
+        const region = frameRegion()
+        var index usize = 0
+        while index < usize.From(count) {
+            var rect = *(rects + index)
+            discard frameRegionAdd(region, &rect)
+            index += 1
+        }
+        return region
+    }
+}
+
+fn describeDma(builder *void, buffer *void) void {
+    // SAFETY: the live DMABuf owns the file descriptors during builder setup.
+    unsafe {
+        dmaSetFormat(builder, dmaFormat(buffer))
+        dmaSetModifier(builder, dmaModifier(buffer))
+        const count = dmaCount(buffer)
+        dmaSetCount(builder, count)
+        var index u32 = 0
+        while index < count {
+            dmaSetFD(builder, index, dmaFD(buffer, index))
+            dmaSetStride(builder, index, dmaStride(buffer, index))
+            dmaSetOffset(builder, index, dmaOffset(buffer, index))
+            index += 1
+        }
+    }
+}
+
+/// Release WPE's reference retained by a DMA texture.
+/// SAFETY: the builder transfers this reference to the texture on success.
+extern c fn ReleaseDmaBuffer(buffer *void) void
+as fotone_webview_release_dma_buffer {
+    // SAFETY: the texture releases its reference exactly once.
+    unsafe { nativeUnref(buffer) }
+}
+
+fn buildDma(builder *void, buffer *void) *void {
+    // SAFETY: on failure GTK leaves the retained reference with the caller.
+    unsafe {
+        var errorValue = FrameError { Value = null<*void>() }
+        const texture = dmaBuild(
+            builder, ReleaseDmaBuffer, nativeRef(buffer), &errorValue)
+        if isNull(texture) {
+            frameWarn(errorValue.Value)
+            if !isNull(errorValue.Value) { devtoolsFreeError(errorValue.Value) }
+            nativeUnref(buffer)
+        }
+        return texture
+    }
+}
+
+fn dmaTexture(state *WebFrames, buffer *void) *void {
+    // SAFETY: both the original buffer and GTK's builder are live here.
+    unsafe {
+        const width = u32.From(frameWidth(buffer)) else { return null<*void>() }
+        const height = u32.From(frameHeight(buffer)) else {
+            return null<*void>()
+        }
+        const builder = frameNewDma()
+        dmaDisplay(builder, frameWidgetDisplay((*state).Widget))
+        dmaWidth(builder, width)
+        dmaHeight(builder, height)
+        describeDma(builder, buffer)
+        const region = damageRegion(state, buffer)
+        if !isNull(region) {
+            dmaUpdateTexture(builder, (*state).Texture)
+            dmaUpdateRegion(builder, region)
+        }
+        const texture = buildDma(builder, buffer)
+        if !isNull(region) { frameRegionFree(region) }
+        nativeUnref(builder)
+        return texture
+    }
+}
+
+fn memoryTexture(
+    width i32,
+    height i32,
+    stride usize,
+    bytes *void,
+    previous *void,
+    region *void
+) *void {
+    // SAFETY: the builder retains the byte storage and any previous texture.
+    unsafe {
+        const builder = frameNewMemory()
+        memoryWidth(builder, width)
+        memoryHeight(builder, height)
+        memoryFormat(builder, 0)
+        memoryBytes(builder, bytes)
+        memoryStride(builder, stride)
+        if !isNull(region) {
+            memoryUpdateTexture(builder, previous)
+            memoryUpdateRegion(builder, region)
+        }
+        const texture = memoryBuild(builder)
+        nativeUnref(builder)
+        return texture
+    }
+}
+
+fn shmTexture(state *WebFrames, buffer *void) *void {
+    // SAFETY: copy WPE's byte storage before it can reuse the shared buffer.
+    unsafe {
+        const none = null<*void>()
+        if frameShmFormat(buffer) != 0 return none
+        const source = frameShmData(buffer)
+        if isNull(source) return none
+        var size usize = 0
+        const storage = devtoolsBytes(source, &size)
+        const copy = frameBytes(storage, size)
+        const region = damageRegion(state, buffer)
+        const texture = memoryTexture(frameWidth(buffer), frameHeight(buffer),
+            usize.From(frameShmStride(buffer)), copy, (*state).Texture, region)
+        if !isNull(region) { frameRegionFree(region) }
+        devtoolsUnrefBytes(copy)
+        return texture
+    }
+}
+
+fn textureFor(state *WebFrames, buffer *void) *void {
+    // SAFETY: inspect the runtime type before using format-specific APIs.
+    unsafe {
+        if formIsA(buffer, frameDmaType()) != 0 {
+            return dmaTexture(state, buffer)
+        }
+        if formIsA(buffer, frameShmType()) != 0 {
+            return shmTexture(state, buffer)
+        }
+        return null<*void>()
+    }
+}
+
+fn retainingFrame(state *WebFrames) bool {
+    // SAFETY: the widget embeds this lifecycle state until frame teardown.
+    unsafe {
+        const life = pointerCast<*Lifecycle>((*state).Life)
+        return (*life).Holding != 0
+    }
+}
+
+fn presentFresh(state *WebFrames) void {
+    // SAFETY: target belongs to the widget and is live until cancellation.
+    unsafe {
+        if (*state).Fresh == 0 return
+        (*state).Fresh = 0
+        const target = (*state).Target
+        if !isNull(target) { framePresented(target) }
+    }
+}
+
+/// Acknowledge a frame even when GTK has not painted it yet.
+/// SAFETY: teardown cancels this callback before freeing the frame state.
+extern c fn PresentLate(data *void) i32 as fotone_webview_present_late {
+    // SAFETY: GLib supplies the original callback data on the GTK thread.
+    unsafe {
+        const state = pointerCast<*WebFrames>(data)
+        (*state).Timer = 0
+        presentFresh(state)
+        return 0
+    }
+}
+
+/// Cancel the fallback timer without changing the displayed frame.
+/// SAFETY: state is embedded in the widget and belongs to the GTK thread.
+extern c fn CancelFrame(state *WebFrames)
+void as fotone_webview_cancel_frame {
+    // SAFETY: the timer ID belongs to this state until callback or removal.
+    unsafe {
+        const timer = (*state).Timer
+        if timer != 0 { discard devtoolsRemoveTimer(timer) }
+        (*state).Timer = 0
+    }
+}
+
+/// Acknowledge the newest texture after GTK paints it.
+/// SAFETY: data belongs to the widget subscribed to the frame clock.
+extern c fn AfterFramePaint(clock *void, data *void)
+void as fotone_webview_after_paint {
+    // SAFETY: the frame clock callback is disconnected on widget unmap.
+    unsafe {
+        const state = pointerCast<*WebFrames>(data)
+        if (*state).Fresh == 0 return
+        CancelFrame(state)
+        presentFresh(state)
+    }
+}
+
+fn queueFrame(state *WebFrames, data *void) void {
+    // SAFETY: the GTK widget owns state until it cancels the timer.
+    unsafe {
+        (*state).Fresh = 1
+        frameDraw((*state).Widget)
+        if (*state).Timer == 0 {
+            (*state).Timer = frameTimer(100, PresentLate, data)
+        }
+    }
+}
+
+/// Convert the next WPE buffer and queue a GTK redraw.
+/// SAFETY: WPE supplies live native arguments and the embedded frame state.
+extern c fn WebViewFrame(target *void, buffer *void, data *void)
+void as fotone_webview_frame {
+    if isNull(buffer) return
+    // SAFETY: the old texture is still owned until its replacement is ready.
+    unsafe {
+        const state = pointerCast<*WebFrames>(data)
+        if retainingFrame(state) {
+            framePresented(target)
+            return
+        }
+        const texture = textureFor(state, buffer)
+        if isNull(texture) {
+            framePresented(target)
+            return
+        }
+        const previous = (*state).Texture
+        if !isNull(previous) { nativeUnref(previous) }
+        (*state).Texture = texture
+        queueFrame(state, data)
+    }
+}
+
+/// Release the widget's texture after disconnecting its frame callbacks.
+/// SAFETY: disposal owns this state and has cancelled its fallback timer.
+extern c fn ClearFrame(state *WebFrames) void as fotone_webview_clear_frame {
+    // SAFETY: take the old texture out of the state before releasing it.
+    unsafe {
+        const texture = (*state).Texture
+        if !isNull(texture) {
+            (*state).Texture = null<*void>()
+            nativeUnref(texture)
+        }
+    }
+}
+
+fn imageCursor(
+    widget *void,
+    bytes *void,
+    width u32,
+    height u32,
+    stride u32,
+    x u32,
+    y u32
+) void {
+    const w = i32.From(width) else { return }
+    const h = i32.From(height) else { return }
+    const hotX = i32.From(x) else { return }
+    const hotY = i32.From(y) else { return }
+    // SAFETY: GDK retains the cursor texture and bytes for their lifetimes.
+    unsafe {
+        const none = null<*void>()
+        const texture = memoryTexture(w, h, usize.From(stride), bytes,
+            none, none)
+        if isNull(texture) return
+        const cursor = cursorTexture(texture, hotX, hotY, none)
+        nativeUnref(texture)
+        if !isNull(cursor) {
+            cursorSet(widget, cursor)
+            nativeUnref(cursor)
+        }
+    }
+}
+
+/// Set a GTK cursor from WPE's name or a premultiplied pixel image.
+/// SAFETY: cursor arguments are borrowed for this call and may be absent.
+extern c fn WebViewCursor(
+    target *void,
+    name *const u8,
+    bytes *void,
+    width u32,
+    height u32,
+    stride u32,
+    x u32,
+    y u32,
+    data *void
+) void as fotone_webview_cursor {
+    // SAFETY: WPE owns the name or byte storage through the callback.
+    unsafe {
+        const state = pointerCast<*WebFrames>(data)
+        const widget = (*state).Widget
+        if !isNull(name) {
+            const selected = if devtoolsCompare(name, cString("default")) == 0 {
+                null<*const u8>()
+            } else { name }
+            cursorName(widget, selected)
+            return
+        }
+        if !isNull(bytes) {
+            imageCursor(widget, bytes, width, height, stride, x, y)
+        }
+    }
+}

@@ -1,0 +1,318 @@
+package fotone.proxy
+
+/// Retained native property accessors for a type extended by the proxy.
+@layout(c)
+struct ProxyAccessors {
+    /// Original GObject getter.
+    Get extern c fn(*void, u32, *void, *void) void
+    /// Original GObject setter.
+    Set extern c fn(*void, u32, *const void, *void) void
+}
+
+extern c fn proxyParentType(kind usize) usize as g_type_parent
+extern c fn proxyTypeGetQuark(kind usize, key u32) *void as g_type_get_qdata
+extern c fn proxyTypeSetQuark(kind usize, key u32, data *void)
+void as g_type_set_qdata
+extern c fn proxyStoreData(
+    object *void,
+    key *const u8,
+    data *void,
+    destroy extern c fn(*void) void
+) void as g_object_set_data_full
+extern c fn proxyValuePutEnum(value *void, data i32) void as g_value_set_enum
+extern c fn proxyFilterType() usize as gtk_file_filter_get_type
+extern c fn proxyNewFilter() *void as gtk_file_filter_new
+extern c fn proxyAddMime(filter *void, mime *const u8)
+void as gtk_file_filter_add_mime_type
+
+/// Convert a point size to pixels at WebKitGTK's fixed 96 DPI.
+extern c fn FontPixels(points u32) u32
+    as webkit_settings_font_size_to_pixels {
+    const scaled = (u64.From(points) * 4 + 1) / 3
+    const converted = u32.From(scaled) else { return 4294967295 }
+    converted
+}
+
+/// Convert pixels to a point size at WebKitGTK's fixed 96 DPI.
+extern c fn FontPoints(pixels u32) u32
+    as webkit_settings_font_size_to_points {
+    const scaled = (u64.From(pixels) * 3 + 2) / 4
+    const converted = u32.From(scaled) else { return 4294967295 }
+    converted
+}
+
+/// Return whether the proxy setting enables navigation gestures.
+/// SAFETY: settings is a live WebKitSettings object.
+extern c fn NavigationGestures(settings *void) i32
+    as webkit_settings_get_enable_back_forward_navigation_gestures {
+    // SAFETY: no ownership transfers for this GObject data lookup.
+    unsafe {
+        const data = engineGetData(settings,
+            cString("fotone-webkitgtk-gestures"))
+        return if isNull(data) { 0 } else { 1 }
+    }
+}
+
+/// Set the proxy's navigation gesture compatibility flag.
+/// SAFETY: settings is a live WebKitSettings object.
+extern c fn SetNavigationGestures(settings *void, enabled i32) void
+    as webkit_settings_set_enable_back_forward_navigation_gestures {
+    // SAFETY: the stored pointer is a sentinel owned by the settings object.
+    unsafe {
+        const marker = if enabled != 0 { settings } else { null<*void>() }
+        engineSetData(settings, cString("fotone-webkitgtk-gestures"), marker)
+    }
+}
+
+/// Return WebKitGTK's stored acceleration compatibility setting.
+/// SAFETY: settings is a live WebKitSettings object.
+extern c fn AccelerationPolicy(settings *void) i32
+    as webkit_settings_get_hardware_acceleration_policy {
+    // SAFETY: only the policy setter owns writes to this GObject data.
+    unsafe {
+        const slot = engineGetData(settings,
+            cString("fotone-webkitgtk-acceleration"))
+        if isNull(slot) { return 0 }
+        return *pointerCast<*i32>(slot)
+    }
+}
+
+/// Store WebKitGTK's acceleration compatibility setting.
+/// SAFETY: settings is a live WebKitSettings object.
+extern c fn SetAccelerationPolicy(settings *void, policy i32) void
+    as webkit_settings_set_hardware_acceleration_policy {
+    // SAFETY: GObject releases the previous value when data is replaced.
+    unsafe {
+        const key = cString("fotone-webkitgtk-acceleration")
+        if policy <= 0 {
+            engineSetData(settings, key, null<*void>())
+            return
+        }
+        const data = engineAllocate(sizeOf<i32>())
+        *pointerCast<*i32>(data) = policy
+        proxyStoreData(settings, key, data, engineFree)
+    }
+}
+
+/// Read the geometry mirrored by WebKitGTK.
+/// SAFETY: properties is live and a non-null rectangle is writable.
+extern c fn WindowGeometry(properties *void, rectangle *void) void
+    as webkit_window_properties_get_geometry {
+    if isNull(rectangle) { return }
+    // SAFETY: GdkRectangle consists of four native 32-bit coordinates.
+    unsafe {
+        const data = engineGetData(properties,
+            cString("fotone-webkitgtk-geometry"))
+        if isNull(data) { discard proxyFill(rectangle, 0, 16) } else {
+            discard proxyCopy(rectangle, data, 16)
+        }
+    }
+}
+
+fn objectKind(object *void) usize {
+    // SAFETY: the GType instance and class both begin with the queried field.
+    unsafe {
+        const klass = *pointerCast<**void>(object)
+        return *pointerCast<*usize>(klass)
+    }
+}
+
+fn savedAccessors(object *void) *ProxyAccessors {
+    // SAFETY: the type owns callback storage while the class remains loaded.
+    unsafe {
+        var kind = objectKind(object)
+        const key = proxyQuark(cString("fotone-proxy-extended-accessors"))
+        while kind != 0 {
+            const data = proxyTypeGetQuark(kind, key)
+            if !isNull(data) { return pointerCast<*ProxyAccessors>(data) }
+            kind = proxyParentType(kind)
+        }
+        return null<*ProxyAccessors>()
+    }
+}
+
+fn getGeometryValue(object *void, value *void) void {
+    // SAFETY: g_value_set_boxed copies the temporary GdkRectangle.
+    unsafe {
+        const memory = engineAllocate(16)
+        WindowGeometry(object, memory)
+        signalSetBoxed(pointerCast<*PropertyValue>(value), memory)
+        engineFree(memory)
+    }
+}
+
+fn setGeometryValue(object *void, value *const void) void {
+    // SAFETY: GObject owns the independent copy of the boxed rectangle.
+    unsafe {
+        const boxed = signalGetBoxed(pointerCast<*const PropertyValue>(value))
+        if isNull(boxed) { return }
+        const copy = engineAllocate(16)
+        discard proxyCopy(copy, boxed, 16)
+        proxyStoreData(object, cString("fotone-webkitgtk-geometry"), copy,
+            engineFree)
+    }
+}
+
+extern c fn gtkCompatibilityGet(
+    object *void,
+    id u32,
+    value *void,
+    spec *void
+) void as fotone_proxy_gtk_compatibility_get {
+    // SAFETY: this callback is installed on classes with retained accessors.
+    unsafe {
+        if id == 16384 {
+            propertyPutBool(value, NavigationGestures(object))
+            return
+        }
+        if id == 16385 {
+            proxyValuePutEnum(value, AccelerationPolicy(object))
+            return
+        }
+        if id == 16386 {
+            getGeometryValue(object, value)
+            return
+        }
+        if id == 16387 {
+            propertyPutObject(pointerCast<*PropertyValue>(value),
+                FileChooserFilter(object))
+            return
+        }
+        const saved = savedAccessors(object)
+        if !isNull(saved) {
+            const get = (*saved).Get
+            if !isNull(get) { get(object, id, value, spec) }
+        }
+    }
+}
+
+extern c fn gtkCompatibilitySet(
+    object *void,
+    id u32,
+    value *const void,
+    spec *void
+) void as fotone_proxy_gtk_compatibility_set {
+    // SAFETY: this callback is installed on classes with retained accessors.
+    unsafe {
+        if id == 16384 {
+            SetNavigationGestures(object, valueBool(value))
+            return
+        }
+        if id == 16385 {
+            SetAccelerationPolicy(object, valueEnum(value))
+            return
+        }
+        if id == 16386 {
+            setGeometryValue(object, value)
+            return
+        }
+        const saved = savedAccessors(object)
+        if !isNull(saved) {
+            const set = (*saved).Set
+            if !isNull(set) { set(object, id, value, spec) }
+        }
+    }
+}
+
+fn extendGTKClass(kind usize, &klass ProxyObjectClass) void {
+    // SAFETY: type qdata retains the two original property function pointers.
+    unsafe {
+        const raw = engineAllocate(sizeOf<ProxyAccessors>())
+        const access = pointerCast<*ProxyAccessors>(raw)
+        *access = ProxyAccessors { Get = klass.GetProperty
+            Set = klass.SetProperty }
+        const key = proxyQuark(cString("fotone-proxy-extended-accessors"))
+        proxyTypeSetQuark(kind, key, raw)
+    }
+    klass.GetProperty = gtkCompatibilityGet
+    klass.SetProperty = gtkCompatibilitySet
+}
+
+fn extendGTKSettings(kind usize, klass *void) void {
+    // SAFETY: the type is initialized before installing either property.
+    unsafe {
+        const native = pointerCast<*ProxyObjectClass>(klass)
+        extendGTKClass(kind, &(*native))
+        const none = null<*const u8>()
+        proxyInstallProperty(klass, 16384, boolSpec(
+            cString("enable-back-forward-navigation-gestures"),
+            none, none, 0, 231))
+        proxyInstallProperty(klass, 16385, enumSpec(
+            cString("hardware-acceleration-policy"), none, none,
+            AccelerationType(), 0, 231))
+    }
+}
+
+/// Return the engine settings type with WebKitGTK's extra properties.
+extern c fn GTKSettingsType() usize as webkit_settings_get_type {
+    // SAFETY: the once slot serializes extension of the shared class.
+    unsafe {
+        const kind = engineGetType(cString("webkit_settings_get_type"))
+        const slot = proxyTypeSlot(cString("fotone-proxy-gtk-settings"))
+        if proxyOnceEnter(slot) != 0 {
+            extendGTKSettings(kind, proxyTypeClassRef(kind))
+            proxyOnceLeave(slot, 1)
+        }
+        return kind
+    }
+}
+
+/// Return the engine window-properties type with the GTK geometry property.
+extern c fn GTKWindowType() usize as webkit_window_properties_get_type {
+    // SAFETY: the once slot serializes extension of the shared class.
+    unsafe {
+        const kind = engineGetType(cString("webkit_window_properties_get_type"))
+        const slot = proxyTypeSlot(cString("fotone-proxy-gtk-window"))
+        if proxyOnceEnter(slot) != 0 {
+            const klass = proxyTypeClassRef(kind)
+            const native = pointerCast<*ProxyObjectClass>(klass)
+            extendGTKClass(kind, &(*native))
+            const none = null<*const u8>()
+            proxyInstallProperty(klass, 16386, boxedSpec(
+                cString("geometry"), none, none, gtkRectangle(), 235))
+            proxyOnceLeave(slot, 1)
+        }
+        return kind
+    }
+}
+
+/// Return the WPE file chooser type with the GTK file filter property.
+extern c fn GTKFileChooserType() usize as webkit_file_chooser_request_get_type {
+    // SAFETY: the once slot serializes extension of the shared class.
+    unsafe {
+        const kind = engineGetType(cString(
+            "webkit_file_chooser_request_get_type"))
+        const slot = proxyTypeSlot(cString("fotone-proxy-gtk-chooser"))
+        if proxyOnceEnter(slot) != 0 {
+            const klass = proxyTypeClassRef(kind)
+            const native = pointerCast<*ProxyObjectClass>(klass)
+            extendGTKClass(kind, &(*native))
+            const none = null<*const u8>()
+            proxyInstallProperty(klass, 16387, objectSpec(
+                cString("filter"), none, none, proxyFilterType(), 225))
+            proxyOnceLeave(slot, 1)
+        }
+        return kind
+    }
+}
+
+/// Build a GTK filter containing all native chooser MIME types.
+/// SAFETY: chooser is a live engine request.
+extern c fn FileChooserFilter(chooser *void) *void
+    as webkit_file_chooser_request_get_mime_types_filter {
+    // SAFETY: the engine lends a null-terminated MIME type vector.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_file_chooser_request_get_mime_types"))
+        const call = pointerCast<extern c fn(*void) *const *const u8>(address)
+        const types = call(chooser)
+        if isNull(types) || isNull(*types) { return null<*void>() }
+        const filter = proxyNewFilter()
+        var i usize = 0
+        while !isNull(*(types + i)) {
+            proxyAddMime(filter, *(types + i))
+            i += 1
+        }
+        return filter
+    }
+}

@@ -1,0 +1,178 @@
+package fotone.hooks
+
+/// C-compatible H.264 sequence parameter set retained by the decoder.
+@layout(c)
+struct VaSps {
+    /// Stream profile identifier.
+    Profile u8 = 0
+    /// Constrained-baseline compatibility flag.
+    Constrained bool = false
+    /// Stream level.
+    Level u8 = 0
+    /// Chroma format, one for 4:2:0.
+    Chroma u32 = 1
+    /// Luma bit depth relative to eight.
+    LumaDepth u32 = 0
+    /// Chroma bit depth relative to eight.
+    ChromaDepth u32 = 0
+    /// Frame number width.
+    FrameBits u8 = 4
+    /// Picture-order count mode.
+    OrderType u32 = 0
+    /// Picture-order count LSB width.
+    OrderBits u8 = 4
+    /// Deltas are implicit zero.
+    ZeroDeltas bool = false
+    /// Offset added to non-reference pictures.
+    NonReferenceOffset i32 = 0
+    /// Offset from the top to bottom field.
+    BottomOffset i32 = 0
+    /// Signed offsets in a POC cycle.
+    OrderOffsets [255]i32
+    /// Number of valid POC cycle offsets.
+    OrderCount u32 = 0
+    /// Maximum reference pictures retained.
+    References u32 = 0
+    /// Permit gaps in frame numbering.
+    Gaps bool = false
+    /// Coded macroblocks per row.
+    Width u32 = 0
+    /// Coded macroblock rows.
+    Height u32 = 0
+    /// Direct 8x8 prediction inference.
+    Direct bool = false
+    /// Left crop in chroma samples.
+    Left u32 = 0
+    /// Right crop in chroma samples.
+    Right u32 = 0
+    /// Top crop in chroma samples.
+    Top u32 = 0
+    /// Bottom crop in chroma samples.
+    Bottom u32 = 0
+    /// Complete and usable parameter set.
+    Valid bool = false
+}
+
+fn vaHighProfile(profile u8) bool {
+    const profiles [13]u8 = [
+        44, 83, 86, 100, 110, 118, 122, 128, 134, 135, 138, 139, 244
+    ]
+    for candidate in profiles {
+        if profile == candidate return true
+    }
+    false
+}
+
+fn vaSpsFormat(&reader VaParameterReader, &sps VaSps) bool {
+    if !vaHighProfile(sps.Profile) return reader.Failure == 0
+    sps.Chroma = vaParameterExp(&reader)
+    if sps.Chroma != 1 return false
+    sps.LumaDepth = vaParameterExp(&reader)
+    sps.ChromaDepth = vaParameterExp(&reader)
+    if sps.LumaDepth != 0 || sps.ChromaDepth != 0 return false
+    discard vaParameterWord(&reader, 1)
+    vaParameterWord(&reader, 1) == 0 && reader.Failure == 0
+}
+
+fn vaSpsOrderCycle(&reader VaParameterReader, &sps VaSps) bool {
+    sps.ZeroDeltas = vaParameterWord(&reader, 1) != 0
+    sps.NonReferenceOffset = vaParameterSigned(&reader)
+    sps.BottomOffset = vaParameterSigned(&reader)
+    sps.OrderCount = vaParameterExp(&reader)
+    if sps.OrderCount > 255 return false
+    var index usize = 0
+    while index < usize.From(sps.OrderCount) {
+        sps.OrderOffsets[index] = vaParameterSigned(&reader)
+        if reader.Failure != 0 return false
+        index += 1
+    }
+    reader.Failure == 0
+}
+
+fn vaSpsOrder(&reader VaParameterReader, &sps VaSps) bool {
+    const limit = vaParameterExp(&reader)
+    if limit > 12 || reader.Failure != 0 return false
+    const frameBits = u8.From(limit + 4) else { return false }
+    sps.FrameBits = frameBits
+    sps.OrderType = vaParameterExp(&reader)
+    if sps.OrderType == 0 {
+        const lsb = vaParameterExp(&reader)
+        if lsb > 12 || reader.Failure != 0 return false
+        const orderBits = u8.From(lsb + 4) else { return false }
+        sps.OrderBits = orderBits
+        return true
+    }
+    if sps.OrderType == 1 return vaSpsOrderCycle(&reader, &sps)
+    sps.OrderType == 2 && reader.Failure == 0
+}
+
+fn vaSpsCrop(&reader VaParameterReader, &sps VaSps) void {
+    if vaParameterWord(&reader, 1) == 0 return
+    sps.Left = vaParameterExp(&reader)
+    sps.Right = vaParameterExp(&reader)
+    sps.Top = vaParameterExp(&reader)
+    sps.Bottom = vaParameterExp(&reader)
+}
+
+fn vaSpsDimensions(&sps VaSps) bool {
+    if sps.Width > 256 || sps.Height > 256 return false
+    const cropX u64 = 2 * (u64.From(sps.Left) + u64.From(sps.Right))
+    const cropY u64 = 2 * (u64.From(sps.Top) + u64.From(sps.Bottom))
+    cropX < u64.From(sps.Width) * 16 && cropY < u64.From(sps.Height) * 16
+}
+
+fn vaSpsGeometry(&reader VaParameterReader, &sps VaSps) bool {
+    sps.References = vaParameterExp(&reader)
+    if sps.References > 16 return false
+    sps.Gaps = vaParameterWord(&reader, 1) != 0
+    sps.Width = vaParameterExp(&reader) + 1
+    sps.Height = vaParameterExp(&reader) + 1
+    if vaParameterWord(&reader, 1) == 0 return false
+    sps.Direct = vaParameterWord(&reader, 1) != 0
+    vaSpsCrop(&reader, &sps)
+    reader.Failure == 0 && vaSpsDimensions(&sps)
+}
+
+fn vaSpsPayload(&reader VaParameterReader, &sps VaSps) bool {
+    if !vaSpsFormat(&reader, &sps) return false
+    if !vaSpsOrder(&reader, &sps) return false
+    vaSpsGeometry(&reader, &sps)
+}
+
+/// Parse and publish one H.264 sequence set, or return a negative status.
+/// SAFETY: data borrows length bytes and output borrows count sequence sets.
+extern c fn ParseVaSps(data *const u8, length usize, output *void, count usize)
+i64 as fotone_vadec_parse_sps {
+    var reader = VaParameterReader {
+        Cursor = VaBitCursor { Data = data Length = length Position = 8 }
+    }
+    const profile = u8.From(vaParameterWord(&reader, 8)) else { return -2 }
+    const constraints = vaParameterWord(&reader, 8)
+    const level = u8.From(vaParameterWord(&reader, 8)) else { return -2 }
+    const id = vaParameterExp(&reader)
+    if reader.Failure != 0 return vaParameterFailure(reader.Failure)
+    if usize.From(id) >= count return -2
+    var sps = VaSps { Profile = profile Level = level
+        Constrained = (constraints & 64) != 0 OrderOffsets = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ] }
+    if !vaSpsPayload(&reader, &sps) return vaParameterFailure(reader.Failure)
+    sps.Valid = true
+    // SAFETY: id is within the writable native sequence-set array.
+    unsafe {
+        const sets = pointerCast<*VaSps>(output)
+        *(sets + usize.From(id)) = sps
+    }
+    i64.From(id)
+}

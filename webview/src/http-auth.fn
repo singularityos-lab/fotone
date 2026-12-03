@@ -1,0 +1,66 @@
+package fotone.webview
+
+extern c fn authCancel(request *void) void
+as webkit_authentication_request_cancel
+extern c fn authApply(request *void, credential *void) void
+as webkit_authentication_request_authenticate
+extern c fn authHost(request *void) *const u8
+as webkit_authentication_request_get_host
+extern c fn authRealm(request *void) *const u8
+as webkit_authentication_request_get_realm
+extern c fn authProposed(request *void) *void
+as webkit_authentication_request_get_proposed_credential
+extern c fn authUsername(credential *void) *const u8
+as webkit_credential_get_username
+extern c fn authCredential(name *const u8, password *const u8, scope i32)
+*void as webkit_credential_new
+extern c fn authCredentialFree(credential *void)
+void as webkit_credential_free
+
+/// Apply the entered credential for this session or cancel the challenge.
+/// SAFETY: data points to a live form that owns a request reference.
+extern c fn AuthFinished(data *void, accepted bool)
+void as fotone_http_auth_finished {
+    // SAFETY: the form holds its input strings through credential creation.
+    unsafe {
+        const form = pointerCast<*Form>(data)
+        const request = FormData(form)
+        if accepted {
+            const credential = authCredential(
+                FormText(form, 0), FormText(form, 1), 1)
+            authApply(request, credential)
+            authCredentialFree(credential)
+        } else {
+            authCancel(request)
+        }
+        nativeUnref(request)
+    }
+}
+
+/// Open the GTK form for a WebKit HTTP authentication challenge.
+/// SAFETY: widget is live; request is null or live on the GTK thread.
+extern c fn Authenticate(web *void, request *void, widget *void)
+i32 as fotone_http_authenticate {
+    if isNull(request) return 0
+    // SAFETY: the form completion releases the retained request.
+    unsafe {
+        discard nativeRef(request)
+        const host = authHost(request)
+        const realm = authRealm(request)
+        const message = devtoolsString(host)
+        discard devtoolsAppendChar(message, 10)
+        if !isNull(realm) { discard devtoolsAppendBytes(message, realm, -1) }
+        const label = devtoolsFreeString(message, 0)
+        const form = FormNew(widget, host, pointerCast<*const u8>(label),
+            AuthFinished, request)
+        nativeFree(label)
+        const proposed = authProposed(request)
+        const username = if isNull(proposed) { null<*const u8>() }
+        else { authUsername(proposed) }
+        FormEntry(form, 0, username, false)
+        if !isNull(proposed) { authCredentialFree(proposed) }
+        FormEntry(form, 1, null<*const u8>(), true)
+        FormShow(form, formTranslate(cString("gtk40"), cString("_OK")))
+        return 1
+    }
+}

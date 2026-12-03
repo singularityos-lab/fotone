@@ -1,0 +1,761 @@
+package fotone.webgpu
+
+extern c fn setDawnLabel(
+    procedure *void,
+    object *void,
+    text *const u8
+) void as fotone_webgpu_buffer_label_native
+
+fn callDawnObject(handle *void, name *const u8) void {
+    // SAFETY: name selects a single-object native command.
+    unsafe {
+        const run = pointerCast<extern c fn(*void) void>(
+            requiredBufferSymbol(name)
+        )
+        run(handle)
+    }
+}
+
+fn labelDawnObject(handle *void, name *const u8, value *const u8) void {
+    const procedure = requiredBufferSymbol(name)
+    setDawnLabel(procedure, handle, value)
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn BindGroupReference(handle *void) void
+    as wgpuBindGroupReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuBindGroupAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn BindGroupRelease(handle *void) void
+    as wgpuBindGroupRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuBindGroupRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn BindGroupIsValid(handle *void) u32 as wgpuBindGroupIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn BindGroupSetLabel(handle *void, label *const u8) void
+    as wgpuBindGroupSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuBindGroupSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn BindGroupLayoutReference(handle *void) void
+    as wgpuBindGroupLayoutReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuBindGroupLayoutAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn BindGroupLayoutRelease(handle *void) void
+    as wgpuBindGroupLayoutRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuBindGroupLayoutRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn BindGroupLayoutIsValid(handle *void) u32
+    as wgpuBindGroupLayoutIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn BindGroupLayoutSetLabel(handle *void, label *const u8) void
+    as wgpuBindGroupLayoutSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuBindGroupLayoutSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn CommandBufferReference(handle *void) void
+    as wgpuCommandBufferReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuCommandBufferAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn CommandBufferRelease(handle *void) void
+    as wgpuCommandBufferRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuCommandBufferRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn CommandBufferIsValid(handle *void) u32 as wgpuCommandBufferIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn CommandBufferSetLabel(handle *void, label *const u8) void
+    as wgpuCommandBufferSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuCommandBufferSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn CommandEncoderReference(handle *void) void
+    as wgpuCommandEncoderReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuCommandEncoderAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn CommandEncoderRelease(handle *void) void
+    as wgpuCommandEncoderRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuCommandEncoderRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn CommandEncoderIsValid(handle *void) u32
+    as wgpuCommandEncoderIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn CommandEncoderSetLabel(handle *void, label *const u8) void
+    as wgpuCommandEncoderSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuCommandEncoderSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn ComputePassEncoderReference(handle *void) void
+    as wgpuComputePassEncoderReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuComputePassEncoderAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn ComputePassEncoderRelease(handle *void) void
+    as wgpuComputePassEncoderRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuComputePassEncoderRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn ComputePassEncoderIsValid(handle *void) u32
+    as wgpuComputePassEncoderIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn ComputePassEncoderSetLabel(handle *void, label *const u8) void
+    as wgpuComputePassEncoderSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        const name = cString("wgpuComputePassEncoderSetLabel")
+        labelDawnObject(handle, name, label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn ComputePipelineReference(handle *void) void
+    as wgpuComputePipelineReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuComputePipelineAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn ComputePipelineRelease(handle *void) void
+    as wgpuComputePipelineRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuComputePipelineRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn ComputePipelineIsValid(handle *void) u32
+    as wgpuComputePipelineIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn ComputePipelineSetLabel(handle *void, label *const u8) void
+    as wgpuComputePipelineSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuComputePipelineSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn PipelineLayoutReference(handle *void) void
+    as wgpuPipelineLayoutReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuPipelineLayoutAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn PipelineLayoutRelease(handle *void) void
+    as wgpuPipelineLayoutRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuPipelineLayoutRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn PipelineLayoutIsValid(handle *void) u32
+    as wgpuPipelineLayoutIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn PipelineLayoutSetLabel(handle *void, label *const u8) void
+    as wgpuPipelineLayoutSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuPipelineLayoutSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn QuerySetReference(handle *void) void
+    as wgpuQuerySetReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuQuerySetAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn QuerySetRelease(handle *void) void
+    as wgpuQuerySetRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuQuerySetRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn QuerySetIsValid(handle *void) u32 as wgpuQuerySetIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn QuerySetSetLabel(handle *void, label *const u8) void
+    as wgpuQuerySetSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuQuerySetSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderBundleReference(handle *void) void
+    as wgpuRenderBundleReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuRenderBundleAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderBundleRelease(handle *void) void
+    as wgpuRenderBundleRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuRenderBundleRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn RenderBundleIsValid(handle *void) u32 as wgpuRenderBundleIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderBundleSetLabel(handle *void, label *const u8) void
+    as wgpuRenderBundleSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuRenderBundleSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderBundleEncoderReference(handle *void) void
+    as wgpuRenderBundleEncoderReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuRenderBundleEncoderAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderBundleEncoderRelease(handle *void) void
+    as wgpuRenderBundleEncoderRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuRenderBundleEncoderRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn RenderBundleEncoderIsValid(handle *void) u32
+    as wgpuRenderBundleEncoderIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderBundleEncoderSetLabel(handle *void, label *const u8) void
+    as wgpuRenderBundleEncoderSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderSetLabel")
+        labelDawnObject(handle, name, label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderPassEncoderReference(handle *void) void
+    as wgpuRenderPassEncoderReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuRenderPassEncoderAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderPassEncoderRelease(handle *void) void
+    as wgpuRenderPassEncoderRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuRenderPassEncoderRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn RenderPassEncoderIsValid(handle *void) u32
+    as wgpuRenderPassEncoderIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderPassEncoderSetLabel(handle *void, label *const u8) void
+    as wgpuRenderPassEncoderSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuRenderPassEncoderSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderPipelineReference(handle *void) void
+    as wgpuRenderPipelineReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuRenderPipelineAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderPipelineRelease(handle *void) void
+    as wgpuRenderPipelineRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuRenderPipelineRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn RenderPipelineIsValid(handle *void) u32
+    as wgpuRenderPipelineIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn RenderPipelineSetLabel(handle *void, label *const u8) void
+    as wgpuRenderPipelineSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuRenderPipelineSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn SamplerReference(handle *void) void
+    as wgpuSamplerReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuSamplerAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn SamplerRelease(handle *void) void
+    as wgpuSamplerRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuSamplerRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn SamplerIsValid(handle *void) u32 as wgpuSamplerIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn SamplerSetLabel(handle *void, label *const u8) void
+    as wgpuSamplerSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuSamplerSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn TextureReference(handle *void) void
+    as wgpuTextureReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuTextureAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn TextureRelease(handle *void) void
+    as wgpuTextureRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuTextureRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn TextureIsValid(handle *void) u32 as wgpuTextureIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn TextureSetLabel(handle *void, label *const u8) void
+    as wgpuTextureSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuTextureSetLabel"), label)
+    }
+}
+
+/// Retain a live Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn TextureViewReference(handle *void) void
+    as wgpuTextureViewReference {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuTextureViewAddRef"))
+    }
+}
+
+/// Release one Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn TextureViewRelease(handle *void) void
+    as wgpuTextureViewRelease {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        callDawnObject(handle, cString("wgpuTextureViewRelease"))
+    }
+}
+
+/// Test whether the facade contains a Dawn handle.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn TextureViewIsValid(handle *void) u32 as wgpuTextureViewIsValid {
+    if isNull(handle) { 0 } else { 1 }
+}
+
+/// Set the diagnostic label on a Dawn handle.
+/// SAFETY: non-null values are live Dawn handles of the declared kind.
+extern c fn TextureViewSetLabel(handle *void, label *const u8) void
+    as wgpuTextureViewSetLabel {
+    if isNull(handle) { return }
+    // SAFETY: the name names the matching native Dawn procedure.
+    unsafe {
+        labelDawnObject(handle, cString("wgpuTextureViewSetLabel"), label)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn CommandEncoderInsertDebugMarker(handle *void, label *const u8) void
+    as wgpuCommandEncoderInsertDebugMarker {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuCommandEncoderInsertDebugMarker")
+        labelDawnObject(handle, name, label)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn CommandEncoderPushDebugGroup(handle *void, label *const u8) void
+    as wgpuCommandEncoderPushDebugGroup {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuCommandEncoderPushDebugGroup")
+        labelDawnObject(handle, name, label)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn CommandEncoderPopDebugGroup(handle *void) void
+    as wgpuCommandEncoderPopDebugGroup {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuCommandEncoderPopDebugGroup")
+        callDawnObject(handle, name)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn ComputePassEncoderInsertDebugMarker(
+    handle *void,
+    label *const u8
+) void
+    as wgpuComputePassEncoderInsertDebugMarker {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuComputePassEncoderInsertDebugMarker")
+        labelDawnObject(handle, name, label)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn ComputePassEncoderPushDebugGroup(handle *void, label *const u8) void
+    as wgpuComputePassEncoderPushDebugGroup {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuComputePassEncoderPushDebugGroup")
+        labelDawnObject(handle, name, label)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn ComputePassEncoderPopDebugGroup(handle *void) void
+    as wgpuComputePassEncoderPopDebugGroup {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuComputePassEncoderPopDebugGroup")
+        callDawnObject(handle, name)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn RenderPassEncoderInsertDebugMarker(
+    handle *void,
+    label *const u8
+) void
+    as wgpuRenderPassEncoderInsertDebugMarker {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderInsertDebugMarker")
+        labelDawnObject(handle, name, label)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn RenderPassEncoderPushDebugGroup(handle *void, label *const u8) void
+    as wgpuRenderPassEncoderPushDebugGroup {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderPushDebugGroup")
+        labelDawnObject(handle, name, label)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn RenderPassEncoderPopDebugGroup(handle *void) void
+    as wgpuRenderPassEncoderPopDebugGroup {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderPopDebugGroup")
+        callDawnObject(handle, name)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn RenderBundleEncoderInsertDebugMarker(
+    handle *void,
+    label *const u8
+) void
+    as wgpuRenderBundleEncoderInsertDebugMarker {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderInsertDebugMarker")
+        labelDawnObject(handle, name, label)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn RenderBundleEncoderPushDebugGroup(
+    handle *void,
+    label *const u8
+) void
+    as wgpuRenderBundleEncoderPushDebugGroup {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderPushDebugGroup")
+        labelDawnObject(handle, name, label)
+    }
+}
+
+/// Forward a debug group operation to Dawn.
+/// SAFETY: handle is live and label, when present, is a NUL-terminated string.
+extern c fn RenderBundleEncoderPopDebugGroup(handle *void) void
+    as wgpuRenderBundleEncoderPopDebugGroup {
+    // SAFETY: the name selects the matching Dawn encoder procedure.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderPopDebugGroup")
+        callDawnObject(handle, name)
+    }
+}

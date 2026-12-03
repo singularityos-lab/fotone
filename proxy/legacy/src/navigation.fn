@@ -1,0 +1,126 @@
+package fotone.proxy.legacy
+
+extern c fn legacyDecisionAction(decision *void) *void
+as webkit_navigation_policy_decision_get_navigation_action
+extern c fn legacyModifiers(state u32) u32 as fotone_proxy3_gdk_modifiers
+extern c fn legacyActionFrameName(actionObject *void) *const u8
+as webkit_navigation_action_get_frame_name
+
+/// Get the navigation action property for a GTK3 decision.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyNavigationPolicyDecisionGetFrameName(decision *void) *const u8
+    as webkit_navigation_policy_decision_get_frame_name {
+    legacyActionFrameName(legacyDecisionAction(decision))
+}
+
+extern c fn legacyActionModifiers(actionObject *void) u32
+as webkit_navigation_action_get_modifiers
+
+/// Get the navigation action property for a GTK3 decision.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyNavigationPolicyDecisionGetModifiers(decision *void) u32
+    as webkit_navigation_policy_decision_get_modifiers {
+    legacyModifiers(legacyActionModifiers(legacyDecisionAction(decision)))
+}
+
+extern c fn legacyActionMouseButton(actionObject *void) u32
+as webkit_navigation_action_get_mouse_button
+
+/// Get the navigation action property for a GTK3 decision.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyNavigationPolicyDecisionGetMouseButton(decision *void) u32
+    as webkit_navigation_policy_decision_get_mouse_button {
+    legacyActionMouseButton(legacyDecisionAction(decision))
+}
+
+extern c fn legacyActionNavigationType(actionObject *void) u32
+as webkit_navigation_action_get_navigation_type
+
+/// Get the navigation action property for a GTK3 decision.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyNavigationPolicyDecisionGetNavigationType(decision *void) u32
+    as webkit_navigation_policy_decision_get_navigation_type {
+    legacyActionNavigationType(legacyDecisionAction(decision))
+}
+
+extern c fn legacyActionRequest(actionObject *void) *void
+as webkit_navigation_action_get_request
+
+/// Get the navigation action property for a GTK3 decision.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyNavigationPolicyDecisionGetRequest(decision *void) *void
+    as webkit_navigation_policy_decision_get_request {
+    legacyActionRequest(legacyDecisionAction(decision))
+}
+
+fn legacyRegisterScript(manager *void, channel *const u8, world *const u8) i32 {
+    // SAFETY: WPE accepts the world argument on its native version.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_user_content_manager_register_script_message_handler"))
+        const invoke = pointerCast<extern c fn(
+            *void, *const u8, *const u8
+        ) i32>(address)
+        return invoke(manager, channel, world)
+    }
+}
+
+/// Use the default script world.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyUserContentManagerRegisterScriptMessageHandler(
+    manager *void,
+    channel *const u8
+) i32
+    as webkit_user_content_manager_register_script_message_handler {
+    // SAFETY: null selects the default script world.
+    unsafe { return legacyRegisterScript(manager, channel, null<*const u8>()) }
+}
+
+/// Use the provided script world.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyUserContentManagerRegisterScriptMessageHandlerInWorld(
+    manager *void,
+    channel *const u8,
+    world *const u8
+) i32
+    as webkit_user_content_manager_register_script_message_handler_in_world {
+    legacyRegisterScript(manager, channel, world)
+}
+
+fn legacyUnregisterScript(
+    manager *void,
+    channel *const u8,
+    world *const u8
+) void {
+    // SAFETY: WPE accepts the world argument on its native version.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_user_content_manager_unregister_script_message_handler"))
+        const invoke = pointerCast<extern c fn(
+            *void, *const u8, *const u8
+        ) void>(address)
+        invoke(manager, channel, world)
+    }
+}
+
+/// Use the default script world.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyUserContentManagerUnregisterScriptMessageHandler(
+    manager *void,
+    channel *const u8
+) void
+    as webkit_user_content_manager_unregister_script_message_handler {
+    // SAFETY: null selects the default script world.
+    unsafe { legacyUnregisterScript(manager, channel, null<*const u8>()) }
+}
+
+/// Use the provided script world.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyUserContentManagerUnregisterScriptMessageHandlerInWorld(
+    manager *void,
+    channel *const u8,
+    world *const u8
+) void
+    as webkit_user_content_manager_unregister_script_message_handler_in_world {
+    legacyUnregisterScript(manager, channel, world)
+}

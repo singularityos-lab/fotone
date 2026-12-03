@@ -1,0 +1,183 @@
+package fotone.webview
+
+import std.json as json
+import std.text as text
+
+/// Manifest fields used for background loading and localization.
+struct ExtensionManifest {
+    /// Optional owned GString holding the worker path.
+    Worker *void
+    /// Owned GString holding the selected locale catalog.
+    Messages *void
+    /// Whether the worker script uses ES modules.
+    Module bool
+}
+
+extern c fn extensionLanguages() *const DevtoolsDirectory
+as g_get_language_names
+
+fn extensionLocalePath(root *const u8, locale *const u8) *void {
+    // SAFETY: root and locale borrow C strings through the path copies.
+    unsafe {
+        const base = nativePath(root, cString("_locales"), locale)
+        const file = nativePath(base, cString("messages.json"),
+            null<*const u8>())
+        nativeFree(base)
+        return file
+    }
+}
+
+fn extensionReadLocale(root *const u8, locale *const u8) *void {
+    // SAFETY: locale is a C string and GLib owns each returned file buffer.
+    unsafe {
+        const size = devtoolsLength(locale)
+        if size != 0 && !ExtensionPathSafe(locale, size) return null<*void>()
+        const file = extensionLocalePath(root, locale)
+        var data = DevtoolsText { Data = null<*u8>() }
+        var length usize = 0
+        const ok = devtoolsRead(pointerCast<*const u8>(file), &data, &length,
+            null<*void>())
+        nativeFree(file)
+        if ok == 0 return null<*void>()
+        var catalog = devtoolsString(cString("{}"))
+        const source = copyNativeText(data.Data, length)
+        match parseExtensionJSON(source) {
+            Ok(_): {
+                ReleaseRuleBuffer(catalog)
+                catalog = copyExtensionBytes(data.Data, length)
+            }
+            Err(_): {}
+        }
+        nativeFree(pointerCast<*void>(data.Data))
+        return catalog
+    }
+}
+
+fn extensionQualifiedLanguage(language *const u8) bool {
+    // SAFETY: GLib supplies a terminated locale name.
+    unsafe {
+        if devtoolsCompare(language, cString("C")) == 0 return false
+        const length = nativeStringLength(language)
+        var i usize = 0
+        while i < length {
+            const letter = *(language + i)
+            if letter == 46 || letter == 64 return false
+            i += 1
+        }
+        return true
+    }
+}
+
+fn extensionLanguageCatalog(root *const u8, language *const u8) *void {
+    if extensionQualifiedLanguage(language) {
+        return extensionReadLocale(root, language)
+    }
+    // SAFETY: NULL skips names with locale conversion or modifier suffixes.
+    unsafe { return null<*void>() }
+}
+
+fn extensionSystemCatalog(root *const u8) *void {
+    // SAFETY: GLib supplies a null-terminated vector of borrowed languages.
+    unsafe {
+        var cursor = extensionLanguages()
+        while !isNull((*cursor).Path) {
+            const catalog = extensionLanguageCatalog(root, (*cursor).Path)
+            if !isNull(catalog) return catalog
+            cursor = cursor + 1
+        }
+        return null<*void>()
+    }
+}
+
+fn extensionCatalog(root *const u8, &fields json.Object) *void {
+    // SAFETY: a nonnull catalog is owned by the caller.
+    unsafe {
+        const system = extensionSystemCatalog(root)
+        if !isNull(system) return system
+        match stringField(&fields, "default_locale") {
+            Some(name): {
+                const locale = newRuleBuffer()
+                ruleAppend(locale, name)
+                const catalog = extensionReadLocale(root, storageData(locale))
+                ReleaseRuleBuffer(locale)
+                if !isNull(catalog) return catalog
+            }
+            None: {}
+        }
+        return devtoolsString(cString("{}"))
+    }
+}
+
+fn extensionWorkerPath(&background json.Object) *void {
+    // SAFETY: the buffer owns a copy of the decoded manifest string.
+    unsafe {
+        match stringField(&background, "service_worker") {
+            Some(name): {
+                const out = newRuleBuffer()
+                ruleAppend(out, name)
+                const length = (*pointerCast<*RuleBuffer>(out)).Length
+                if ExtensionPathSafe(storageData(out), length) return out
+                ReleaseRuleBuffer(out)
+            }
+            None: {}
+        }
+        return null<*void>()
+    }
+}
+
+fn extensionWorkerModule(&background json.Object) bool {
+    match stringField(&background, "type") {
+        Some(name): text.Equal(name, "module")
+        None: false
+    }
+}
+
+fn validExtensionVersion(&fields json.Object) bool {
+    match fields.Take("manifest_version") {
+        Some(value): match value {
+            Number(number): text.Equal(number, "3")
+            _: false
+        }
+        None: false
+    }
+}
+
+/// Read the loader metadata from a Manifest V3 document.
+/// SAFETY: root and result are live; result owns any returned GStrings.
+extern c fn ReadExtensionManifest(
+    source String,
+    root *const u8,
+    &result ExtensionManifest
+) i32 as fotone_extension_manifest {
+    if !validDocument(source) return 4
+    const options = json.ParseOptions { MaxDepth = text.ByteLen(source) }
+    const parsed = json.ParseWithOptions(source, options) else error {
+        return extensionManifestError(error)
+    }
+    var fields = match parsed {
+        Object(fields): fields
+        _: { return 3 }
+    }
+    if !validExtensionVersion(&fields) return 3
+    result.Messages = extensionCatalog(root, &fields)
+    result.Module = false
+    // SAFETY: absent background metadata is represented by NULL.
+    unsafe { result.Worker = null<*void>() }
+    match objectField(&fields, "background") {
+        Some(values): {
+            var background = values
+            result.Worker = extensionWorkerPath(&background)
+            result.Module = extensionWorkerModule(&background)
+        }
+        None: {}
+    }
+    0
+}
+
+fn extensionManifestError(errorValue json.Error) i32 {
+    match errorValue.Kind {
+        UnexpectedEnd: 5
+        DuplicateKey: 6
+        _: 4
+    }
+}

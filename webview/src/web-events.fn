@@ -1,0 +1,197 @@
+package fotone.webview
+
+/// GLib GValue storage for one instance or boolean signal result.
+struct SignalValue {
+    /// Runtime GLib type ID. A zero value is uninitialized.
+    TypeID usize
+    /// First GValue data slot.
+    First u64
+    /// Second GValue data slot.
+    Second u64
+}
+
+extern c fn eventManager(web *void) *void
+as webkit_web_view_get_user_content_manager
+extern c fn eventScript(
+    script *const u8,
+    frames u32,
+    start u32,
+    allow *void,
+    block *void
+) *void as webkit_user_script_new
+extern c fn eventAddScript(manager *void, script *void) void
+as webkit_user_content_manager_add_script
+extern c fn eventReleaseScript(script *void) void as webkit_user_script_unref
+
+extern c fn eventTrueHandled(
+    hint *void,
+    accumulator *void,
+    result *const void,
+    data *void
+) i32 as g_signal_accumulator_true_handled
+extern c fn eventMarshal(
+    closure *void,
+    result *void,
+    size u32,
+    values *const void,
+    hint *void,
+    data *void
+) void as g_cclosure_marshal_generic
+extern c fn eventSignal(
+    name *const u8,
+    typeID usize,
+    flags u32,
+    closure *void,
+    accumulator extern c fn(*void, *void, *const void, *void) i32,
+    data *void,
+    marshal extern c fn(*void, *void, u32, *const void, *void, *void) void,
+    resultType usize,
+    count u32,
+    types *void
+) u32 as g_signal_newv
+extern c fn eventSignalID(name *const u8, typeID usize) u32
+as g_signal_lookup
+extern c fn eventEmit(
+    &values SignalValue,
+    id u32,
+    detail u32,
+    &result SignalValue
+) void as g_signal_emitv
+extern c fn eventInstance(&value SignalValue, object *void) void
+as g_value_init_from_instance
+extern c fn eventValue(&value SignalValue, typeID usize) *void
+as g_value_init
+extern c fn eventBoolean(&value SignalValue) i32 as g_value_get_boolean
+extern c fn eventUnset(&value SignalValue) void as g_value_unset
+extern c fn eventPrint(
+    widget *void,
+    web *void,
+    parent *void,
+    settings *void,
+    setup *void,
+    dialog bool,
+    done extern c fn(*void, i32) void,
+    data *void
+) void as fotone_print_start
+
+fn applyMaterialResult(widget *void, value *void) void {
+    // SAFETY: the live script value returns an owned NUL-terminated string.
+    unsafe {
+        const text = devtoolsJSCText(value)
+        if isNull(text) return
+        if ApplyNativeMaterial(widget, text) { SitSetTransparent(widget, 1) }
+        nativeFree(pointerCast<*void>(text))
+    }
+}
+
+/// Apply the web application's material from the page metadata.
+/// SAFETY: WebKit supplies an async result and the retained widget.
+extern c fn NavigationMaterialRead(web *void, result *void, widget *void)
+void as fotone_navigation_material_read {
+    // SAFETY: this callback holds the widget reference until it finishes.
+    unsafe {
+        const value = contextEvaluateFinish(web, result, null<*void>())
+        if !isNull(value) {
+            applyMaterialResult(widget, value)
+            nativeUnref(value)
+        }
+        nativeUnref(widget)
+    }
+}
+
+/// Apply web application material and fill passwords after navigation.
+/// SAFETY: the signal supplies a live view and widget.
+extern c fn NavigationFinished(
+    web *void,
+    widget *void,
+    script *const u8
+)
+void as fotone_navigation_finished {
+    if isNull(web) return
+    // SAFETY: the async material callback retains its own widget reference.
+    unsafe {
+        if !isNull(permissionApp(web)) && SitTransparent(widget) == 0 {
+            contextEvaluate(web, script, -1, null<*const u8>(),
+                null<*const u8>(), null<*void>(), NavigationMaterialRead,
+                nativeRef(widget))
+        }
+        if SitPasswords(widget) != 0 { PasswordFill(web) }
+    }
+}
+
+/// Submit a form to the password bridge when enabled on this view.
+/// SAFETY: the widget and any nonnull WebKit arguments are live.
+extern c fn NavigationSubmit(web *void, request *void, widget *void)
+void as fotone_navigation_submit {
+    if isNull(web) || isNull(request) return
+    // SAFETY: the window and request are borrowed for the synchronous call.
+    unsafe {
+        if SitPasswords(widget) != 0 {
+            PasswordSubmit(web, request, FormParent(widget))
+        }
+    }
+}
+
+/// Define the boolean print request signal on SitWebView.
+/// SAFETY: typeID is the SitWebView class currently being initialized.
+extern c fn RegisterPrint(typeID usize) void as fotone_print_register {
+    // SAFETY: the marshaller accepts a boolean result and zero parameters.
+    unsafe {
+        const none = null<*void>()
+        discard eventSignal(cString("print-requested"), typeID, 2, none,
+            eventTrueHandled, none, eventMarshal, 20, 0, none)
+    }
+}
+
+fn printHandled(widget *void) bool {
+    // SAFETY: the values are initialized before emission and unset once.
+    unsafe {
+        const id = eventSignalID(cString("print-requested"), SitType())
+        var object = SignalValue { TypeID = 0 First = 0 Second = 0 }
+        var result = SignalValue { TypeID = 0 First = 0 Second = 0 }
+        eventInstance(&object, widget)
+        discard eventValue(&result, 20)
+        eventEmit(&object, id, 0, &result)
+        const handled = eventBoolean(&result) != 0
+        eventUnset(&result)
+        eventUnset(&object)
+        return handled
+    }
+}
+
+/// Emit the print request and open the default dialog when unhandled.
+/// SAFETY: the script message belongs to the widget's content manager.
+extern c fn PrintRequested(manager *void, value *void, widget *void)
+void as fotone_print_requested {
+    if printHandled(widget) return
+    // SAFETY: the print job retains the live widget before going async.
+    unsafe {
+        const web = SitPage(widget)
+        if isNull(web) return
+        const none = null<*void>()
+        eventPrint(widget, web, FormParent(widget), none, none, true,
+            pointerCast<extern c fn(*void, i32) void>(none), none)
+    }
+}
+
+/// Bridge window.print from all frames to the SitWebView signal.
+/// SAFETY: the widget is disconnected from the manager on disposal.
+extern c fn HookPrint(web *void, widget *void, source *const u8)
+void as fotone_print_hook {
+    // SAFETY: WebKit copies the script and the manager retains it.
+    unsafe {
+        const manager = eventManager(web)
+        if isNull(manager) return
+        if devtoolsRegister(manager, cString("fotonePrint"),
+            null<*const u8>()) == 0 { return }
+        const none = null<*void>()
+        const script = eventScript(source, 0, 0, none, none)
+        eventAddScript(manager, script)
+        eventReleaseScript(script)
+        const callback extern c fn(*void, *void, *void) void = PrintRequested
+        discard formSignal(manager,
+            cString("script-message-received::fotonePrint"),
+            pointerCast<extern c fn() void>(callback),
+            pointerCast<*Form>(widget), none, 0)
+    }
+}

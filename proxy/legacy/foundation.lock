@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.proxy.legacy 0.1.0
+target linux
+native c fotone_proxy_legacy - sha256:1da19bfd9a633a58c7ab184ebb8376e1c0b1f6ae1048dbb422e66251f0532a7d

@@ -1,0 +1,149 @@
+package fotone.im
+
+/// Native state stored after the WPE parent object.
+struct State {
+    /// Owned GTK input context.
+    Gtk *void
+    /// Weak pointer to the bound GTK widget.
+    Widget *void
+    /// Owned surrounding text and byte offsets.
+    Selection Surrounding
+}
+
+extern c fn createGtk() *void as gtk_im_multicontext_new
+extern c fn setClient(gtk *void, widget *void)
+    void as gtk_im_context_set_client_widget
+extern c fn filterKey(gtk *void, event *void)
+    i32 as gtk_im_context_filter_keypress
+extern c fn getData(object *void, key *const u8)
+    *void as g_object_get_data
+extern c fn setData(object *void, key *const u8, value *void)
+    void as g_object_set_data
+extern c fn getView(context *void) *void as wpe_input_method_context_get_view
+extern c fn getPurpose(context *void) u32
+    as wpe_input_method_context_get_input_purpose
+extern c fn getHints(context *void) u32
+    as wpe_input_method_context_get_input_hints
+extern c fn gtkFocusIn(gtk *void) void as gtk_im_context_focus_in
+extern c fn releaseGtk(gtk *void) void as g_object_unref
+fn byteLength(text *const u8) usize {
+    var size usize = 0
+    // SAFETY: text is the live terminated copy retained for GTK.
+    unsafe { while *(text + size) != 0 { size += 1 } }
+    size
+}
+
+/// Create the GTK context before connecting its native signals.
+/// SAFETY: state is live GObject instance storage.
+extern c fn Initialize(state *State) void as fotone_im_initialize {
+    // SAFETY: the GTK context is owned by state from this point.
+    unsafe { (*state).Gtk = createGtk() }
+}
+
+/// Associate a newly constructed context with its view.
+/// SAFETY: view is null or live, and context will outlive the binding.
+extern c fn Remember(ownerView *void, context *void)
+    void as fotone_im_remember {
+    // SAFETY: WPE retains the association until disposal overrides it.
+    unsafe {
+        if !isNull(ownerView) { setData(ownerView, cString("sit-im"), context) }
+    }
+}
+
+/// Borrow the input context associated with a view.
+/// SAFETY: view is null or live on its owning thread.
+extern c fn Lookup(ownerView *void) *void as fotone_im_lookup {
+    // SAFETY: object data is borrowed on the view's owning thread.
+    unsafe {
+        if isNull(ownerView) return null<*void>()
+        return getData(ownerView, cString("sit-im"))
+    }
+}
+
+/// Switch the GTK context's weakly referenced widget.
+/// SAFETY: state and widget are live on their owning thread.
+extern c fn Bind(state *State, widget *void) void as fotone_im_bind_state {
+    // SAFETY: weak notifications update the pointer while state is live.
+    unsafe {
+        if (*state).Widget == widget return
+        if !isNull((*state).Widget) { watchWidget(state, false) }
+        (*state).Widget = widget
+        watchWidget(state, true)
+        setClient((*state).Gtk, widget)
+    }
+}
+
+/// Forward a GTK key event to the input method.
+/// SAFETY: state and event belong to the owning thread.
+extern c fn Filter(state *State, event *void) bool
+    as fotone_im_filter_state {
+    // SAFETY: GTK borrows event for this call.
+    unsafe { return filterKey((*state).Gtk, event) != 0 }
+}
+
+/// Copy the purpose and hints into the GTK context.
+/// SAFETY: both objects are live on the owning thread.
+extern c fn SyncPurpose(context *void, gtk *void) void
+    as fotone_im_sync_purpose {
+    // SAFETY: WPE and GTK share values up through terminal (10).
+    unsafe {
+        const purpose = getPurpose(context)
+        const gtkPurpose = if purpose <= 10 { purpose } else { 0 }
+        setPurpose(gtk, gtkPurpose, getHints(context))
+    }
+}
+
+/// Update purpose and hints before notifying GTK of focus.
+/// SAFETY: both objects are live on the owning thread.
+extern c fn Focus(context *void, gtk *void) void as fotone_im_focus {
+    SyncPurpose(context, gtk)
+    gtkFocusIn(gtk)
+}
+
+/// Translate GTK's deletion request and send the WPE signal.
+/// SAFETY: state and context remain live throughout this call.
+extern c fn Delete(context *void, state *State, offset i32, count i32)
+    i32 as fotone_im_delete {
+    // SAFETY: text is null or a valid terminated UTF-8 string.
+    unsafe {
+        const text = (*state).Selection.Text
+        const size usize = if isNull(text) { 0 } else { byteLength(text) }
+        var span = DeleteSpan { Offset = 0 Length = 0 }
+        DeleteRange(text, size, (*state).Selection.Cursor, offset,
+            count, &span)
+        emitDelete(context, span.Offset, span.Length)
+    }
+    1
+}
+
+/// Detach signals and weak bindings before running the parent dispose.
+/// SAFETY: GObject still owns state and context.
+extern c fn Dispose(context *void, state *State) void
+    as fotone_im_dispose {
+    // SAFETY: each owned reference is released after disconnecting signals.
+    unsafe {
+        const none = null<*void>()
+        const gtk = (*state).Gtk
+        if !isNull(gtk) {
+            disconnectGtk(gtk, context)
+            setClient(gtk, none)
+            releaseGtk(gtk)
+            (*state).Gtk = none
+        }
+        if !isNull((*state).Widget) {
+            watchWidget(state, false)
+            (*state).Widget = none
+        }
+        const ownerView = getView(context)
+        if !isNull(ownerView) && Lookup(ownerView) == context {
+            setData(ownerView, cString("sit-im"), none)
+        }
+    }
+}
+
+/// Release the retained text before running the parent finalize.
+/// SAFETY: GObject calls finalize once while state is still live.
+extern c fn Finalize(state *State) void as fotone_im_finalize {
+    // SAFETY: text is null or owned by this state.
+    unsafe { freeText((*state).Selection.Text) }
+}

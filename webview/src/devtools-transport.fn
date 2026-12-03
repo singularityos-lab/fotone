@@ -1,0 +1,154 @@
+package fotone.webview
+
+extern c fn devtoolsEscape(
+    value *const u8,
+    reserved *const u8,
+    allowUTF8 i32
+) *u8 as g_uri_escape_string
+extern c fn devtoolsSocket(
+    family i32,
+    kind i32,
+    protocol i32,
+    errorOut *void
+) *void as g_socket_new
+extern c fn devtoolsLoopback(family i32) *void as g_inet_address_new_loopback
+extern c fn devtoolsAddress(address *void, port u16) *void
+as g_inet_socket_address_new
+extern c fn devtoolsBind(
+    socket *void,
+    address *void,
+    reuse i32,
+    errorOut *void
+) i32 as g_socket_bind
+extern c fn devtoolsLocalAddress(socket *void, errorOut *void) *void
+as g_socket_get_local_address
+extern c fn devtoolsPort(address *void) u16 as g_inet_socket_address_get_port
+extern c fn devtoolsFileInfo(
+    file *void,
+    fields *const u8,
+    flags u32,
+    cancel *void,
+    errorOut *void
+) *void as g_file_query_info
+extern c fn devtoolsInfoSize(info *void) i64 as g_file_info_get_size
+extern c fn devtoolsErrorLiteral(
+    domain u32,
+    code i32,
+    message *const u8
+) *void as g_error_new_literal
+
+fn devtoolsFetch(
+    session *void,
+    address *const u8,
+    cancel *void,
+    callback extern c fn(*void, *void, *DevtoolsWindow) void,
+    window *DevtoolsWindow
+) bool {
+    // SAFETY: Soup copies the index URI and retains the queued message.
+    unsafe {
+        const url = devtoolsString(cString("http://"))
+        ruleRaw(url, address)
+        ruleByte(url, 47)
+        const message = widevineMessage(cString("GET"), storageData(url))
+        ReleaseRuleBuffer(url)
+        if isNull(message) return false
+        widevineSend(session, message, 0, cancel,
+            pointerCast<extern c fn(*void, *void, *void) void>(callback),
+            pointerCast<*void>(window))
+        nativeUnref(message)
+        return true
+    }
+}
+
+fn devtoolsLoad(
+    web *void,
+    address *const u8,
+    marker *const u8,
+    targets *void
+) void {
+    // SAFETY: the arguments remain alive through WebKit's URI copy.
+    unsafe {
+        const none = null<*const u8>()
+        const server = devtoolsEscape(address, none, 0)
+        const list = devtoolsEscape(storageData(targets), none, 0)
+        const base = cString("fotone-devtools://frontend/devtools_app.html")
+        const uri = devtoolsString(base)
+        ruleRaw(uri, cString("?can_dock=false&server="))
+        ruleRaw(uri, server)
+        ruleRaw(uri, cString("&targets="))
+        ruleRaw(uri, list)
+        ruleRaw(uri, cString("&marker="))
+        ruleRaw(uri, marker)
+        lifeLoad(web, storageData(uri))
+        ReleaseRuleBuffer(uri)
+        nativeFree(list)
+        nativeFree(server)
+    }
+}
+
+fn devtoolsBoundAddress(socket *void) *u8 {
+    // SAFETY: socket is bound and owns the returned IPv4 socket address.
+    unsafe {
+        const bound = devtoolsLocalAddress(socket, null<*void>())
+        if isNull(bound) return null<*u8>()
+        const port = devtoolsPort(bound)
+        nativeUnref(bound)
+        if port == 0 return null<*u8>()
+        const number = portalVariantTime(i64.From(port))
+        const decimal = portalPrint(number, 0)
+        accentVariantUnref(number)
+        const out = devtoolsString(cString("127.0.0.1:"))
+        ruleRaw(out, decimal)
+        nativeFree(decimal)
+        return pointerCast<*u8>(devtoolsFreeString(out, 0))
+    }
+}
+
+/// Allocate a GLib-owned inspector address, or return null if binding fails.
+extern c fn devtoolsLoopbackAddress() *u8 as fotone_devtools_loopback_address {
+    // SAFETY: each constructed GObject is released before returning.
+    unsafe {
+        const none = null<*void>()
+        const ipv4 i32 = 2
+        const socket = devtoolsSocket(ipv4, 1, 6, none)
+        if isNull(socket) return null<*u8>()
+        const address = devtoolsLoopback(ipv4)
+        const any = devtoolsAddress(address, 0)
+        const bound = devtoolsBind(socket, any, 1, none) != 0
+        const result = if bound { devtoolsBoundAddress(socket) } else {
+            null<*u8>()
+        }
+        nativeUnref(any)
+        nativeUnref(address)
+        nativeUnref(socket)
+        return result
+    }
+}
+
+fn devtoolsExists(path *const u8) bool {
+    // SAFETY: the path is terminated and borrowed for the existence check.
+    unsafe { return storageFileTest(path, 16) != 0 }
+}
+
+fn devtoolsFileSize(file *void) i64 {
+    // SAFETY: GIO returns an owned info object for the live file.
+    unsafe {
+        const none = null<*void>()
+        const info = devtoolsFileInfo(file, cString("standard::size"), 0,
+            none, none)
+        if isNull(info) return -1
+        const size = devtoolsInfoSize(info)
+        nativeUnref(info)
+        return size
+    }
+}
+
+fn devtoolsNotFound(request *void) void {
+    // SAFETY: WebKit copies the GError before we release it.
+    unsafe {
+        const errorValue = devtoolsErrorLiteral(widgetIOError(), 1,
+            cString("Not found"))
+        devtoolsAssetError(request, errorValue)
+        devtoolsFreeError(errorValue)
+    }
+}

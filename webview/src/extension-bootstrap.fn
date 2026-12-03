@@ -1,0 +1,177 @@
+package fotone.webview
+
+extern c fn extensionRegisterReply(
+    manager *void,
+    name *const u8,
+    world *const u8
+) i32 as webkit_user_content_manager_register_script_message_handler_with_reply
+extern c fn extensionUnregisterReply(
+    manager *void,
+    name *const u8,
+    world *const u8
+) void as webkit_user_content_manager_unregister_script_message_handler
+extern c fn extensionDisconnect(
+    object *void,
+    mask u32,
+    id u32,
+    detail u32,
+    closure *void,
+    handler *void,
+    data *void
+) u32 as g_signal_handlers_disconnect_matched
+fn extensionNewView(manager *void, display *void) *void {
+    // SAFETY: the name is a process-lifetime WebKit property string.
+    unsafe {
+        return widgetPageWithObject(display, cString("user-content-manager"),
+            ruleManagerType(), manager)
+    }
+}
+extern c fn extensionRefSink(viewObject *void) *void as g_object_ref_sink
+extern c fn extensionTerminate(web *void) void
+as webkit_web_view_terminate_web_process
+
+fn extensionBootstrap(
+    extension *InstalledExtension,
+    manifest *void,
+    messages *void,
+    shim *const u8,
+    background bool
+) *void {
+    const out = newRuleBuffer()
+    // SAFETY: all inputs are retained through construction of the bootstrap.
+    unsafe {
+        ruleRaw(out, cString("(function () {\n"))
+        ruleRaw(out, cString("if (globalThis.chrome && "))
+        ruleRaw(out, cString("globalThis.chrome.runtime && "))
+        ruleRaw(out, cString("globalThis.chrome.runtime.id) return;\n"))
+        ruleRaw(out, cString("const ID = "))
+        const id = (*extension).ID
+        ruleText(out, copyNativeText(id, devtoolsLength(id)))
+        ruleRaw(out, cString(", ROLE = "))
+        const role = "background" if background else "content"
+        ruleText(out, role)
+        ruleRaw(out, cString(", MANIFEST = "))
+        ruleCopy(out, manifest)
+        ruleRaw(out, cString(", MESSAGES = "))
+        ruleCopy(out, messages)
+        ruleRaw(out, cString(";\n"))
+        ruleRaw(out, shim)
+        ruleRaw(out, cString("})();\n"))
+    }
+    out
+}
+
+fn extensionRemoveSignal(manager *void, port *void) void {
+    // SAFETY: disconnect matches only callbacks carrying this owned port.
+    unsafe {
+        const none = null<*void>()
+        discard extensionDisconnect(manager, 16, 0, 0, none, none, port)
+    }
+}
+
+fn extensionConnectReply(
+    manager *void,
+    extension *InstalledExtension,
+    port *void,
+    world *const u8
+) bool {
+    // SAFETY: callbacks borrow port until explicitly disconnected.
+    unsafe {
+        if extensionRegisterReply(manager, (*extension).Handler, world) == 0 {
+            return false
+        }
+        const receiver extern c fn(*void, *void, *void, *void) i32 =
+            ReceiveExtensionMessage
+        const signal = connectOutput(manager, (*extension).Signal,
+            pointerCast<extern c fn() void>(receiver), port)
+        if signal == 0 {
+            extensionUnregisterReply(manager, (*extension).Handler, world)
+            return false
+        }
+        return true
+    }
+}
+
+fn extensionStartWorker(
+    extension *InstalledExtension,
+    manager *void,
+    display *void,
+    uri *const u8
+) void {
+    // SAFETY: manager and ports live until the worker is disconnected.
+    unsafe {
+        const web = extensionRefSink(extensionNewView(manager, display))
+        (*extension).Worker = web
+        const background = pointerCast<*ExtensionPort>(
+            (*extension).BackgroundPort)
+        const ready extern c fn(*void, i32, *void) void =
+            ExtensionBackgroundLoaded
+        const handler = connectOutput(web, cString("load-changed"),
+            pointerCast<extern c fn() void>(ready),
+            pointerCast<*void>(background))
+        (*background).LoadHandler = handler
+        const content = pointerCast<*ExtensionPort>((*extension).ContentPort)
+        (*content).Worker = web
+        lifeLoad(web, uri)
+    }
+}
+
+fn extensionAddWorkerScript(
+    extension *InstalledExtension,
+    manager *void,
+    prelude *void
+) void {
+    // SAFETY: WebKit copies the one-element origin allow-list.
+    unsafe {
+        const pattern = extensionAffix(cString("fotone-extension://"),
+            (*extension).ID, cString("/*"))
+        const allowed = ruleArray(nativeFree)
+        ptrArrayAdd(allowed, pointerCast<*void>(pattern))
+        ptrArrayAdd(allowed, null<*void>())
+        const script = eventScript(storageData(prelude), 1, 0,
+            (*allowed).Entries, null<*void>())
+        eventAddScript(manager, script)
+        eventReleaseScript(script)
+        ruleArrayFree(allowed)
+    }
+}
+
+fn extensionRunWorker(
+    extension *InstalledExtension,
+    display *void,
+    prelude *void
+) bool {
+    const manager = devtoolsManager()
+    extensionAddWorkerScript(extension, manager, prelude)
+    // SAFETY: the URI and content manager survive until WebKit copies them.
+    unsafe {
+        const port = (*extension).BackgroundPort
+        const ready = extensionConnectReply(manager, extension, port,
+            null<*const u8>())
+        if ready {
+            const uri = extensionAffix(cString("fotone-extension://"),
+                (*extension).ID, cString("/_generated_background_page.html"))
+            extensionStartWorker(extension, manager, display, uri)
+            nativeFree(pointerCast<*void>(uri))
+        }
+        nativeUnref(manager)
+        return ready
+    }
+}
+
+fn extensionStopWorker(extension *InstalledExtension) void {
+    // SAFETY: the runtime owns the worker and both of its callback contexts.
+    unsafe {
+        const worker = (*extension).Worker
+        if isNull(worker) return
+        const port = (*extension).BackgroundPort
+        const handler = (*pointerCast<*ExtensionPort>(port)).LoadHandler
+        if handler != 0 { windowDisconnect(worker, handler) }
+        const manager = eventManager(worker)
+        extensionRemoveSignal(manager, port)
+        extensionUnregisterReply(manager, (*extension).Handler,
+            null<*const u8>())
+        extensionTerminate(worker)
+        nativeUnref(worker)
+    }
+}

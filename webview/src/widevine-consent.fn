@@ -1,0 +1,306 @@
+package fotone.webview
+
+/// Consent and dialog toolkit state on the WebKit UI thread.
+struct WidevineState {
+    /// Whether a prompt or download is already active.
+    Busy bool
+    /// Whether the user declined during this process.
+    Declined bool
+    /// Whether the optional dialog toolkit was resolved.
+    KitChecked bool
+    /// Optional toolkit confirmation constructor.
+    Confirm *void
+    /// Optional toolkit message constructor.
+    Message *void
+    /// Optional toolkit focus helper.
+    Focus *void
+}
+
+extern c fn widevineOpenLibrary(name *const u8, flags i32) *void as dlopen
+extern c fn widevineSymbol(library *void, name *const u8) *void as dlsym
+extern c fn widevineCloseLibrary(library *void) i32 as dlclose
+fn widevineParent(web *void) *void {
+    // SAFETY: the WebView retains the widget until it is detached.
+    unsafe {
+        const widget = nativeObjectData(web, cString("fotone-widget"))
+        if isNull(widget) return null<*void>()
+        return FormParent(widget)
+    }
+}
+extern c fn widevineWindowApplication(window *void) *void
+as gtk_window_get_application
+extern c fn widevineClass(widget *void, className *const u8) i32
+as gtk_widget_has_css_class
+extern c fn widevineAlertDetail(alert *void, detail *const u8)
+void as gtk_alert_dialog_set_detail
+extern c fn widevineAlertShow(alert *void, parent *void)
+void as gtk_alert_dialog_show
+
+fn widevineState() *WidevineState {
+    // SAFETY: the WebKit UI thread owns and serializes the process state.
+    unsafe {
+        const kind = ruleManagerType()
+        const key = authnKey(cString("fotone-widevine-state"))
+        var state = pointerCast<*WidevineState>(permissionData(kind, key))
+        if isNull(state) {
+            state = pointerCast<*WidevineState>(
+                nativeAllocate(sizeOf<WidevineState>()))
+            permissionSetData(kind, key, pointerCast<*void>(state))
+        }
+        return state
+    }
+}
+
+fn widevineLoadKit(state *WidevineState) void {
+    // SAFETY: the library stays loaded whenever function addresses are kept.
+    unsafe {
+        (*state).KitChecked = true
+        const library = widevineOpenLibrary(cString("libsingularity.so.0"), 1)
+        if isNull(library) return
+        const confirm = widevineSymbol(library,
+            cString("singularity_widgets_confirm_dialog_new"))
+        const message = widevineSymbol(library,
+            cString("singularity_widgets_confirm_dialog_new_message"))
+        const focus = widevineSymbol(library,
+            cString("singularity_widgets_confirm_dialog_focus_primary"))
+        if isNull(confirm) || isNull(message) || isNull(focus) {
+            discard widevineCloseLibrary(library)
+            return
+        }
+        *state = WidevineState {
+            Busy = (*state).Busy
+            Declined = (*state).Declined
+            KitChecked = true
+            Confirm = confirm
+            Message = message
+            Focus = focus
+        }
+    }
+}
+
+fn widevineKitApplication(parent *void) *void {
+    // SAFETY: a live GTK window owns the associated application reference.
+    unsafe {
+        if isNull(parent) return null<*void>()
+        if widevineClass(parent, cString("singularity")) == 0 {
+            return null<*void>()
+        }
+        const state = widevineState()
+        if !(*state).KitChecked { widevineLoadKit(state) }
+        if isNull((*state).Confirm) return null<*void>()
+        return widevineWindowApplication(parent)
+    }
+}
+
+fn widevineTranslate(message *const u8) *const u8 {
+    // SAFETY: gettext keeps its result valid for the dialog call.
+    unsafe { return formTranslate(cString("fotone"), message) }
+}
+
+fn widevineShowWindow(dialog *void, parent *void) void {
+    devtoolsParent(dialog, parent)
+    formModal(dialog, 1)
+    devtoolsPresent(dialog)
+}
+
+fn widevineKitMessage(
+    parent *void,
+    title *const u8,
+    detail *const u8
+) bool {
+    const app = widevineKitApplication(parent)
+    // SAFETY: the symbol is retained by the toolkit library.
+    unsafe {
+        if isNull(app) return false
+        const state = widevineState()
+        const show = pointerCast<extern c fn(
+            *void, *const u8, *const u8, *const u8, *const u8
+        ) *void>((*state).Message)
+        const none = null<*const u8>()
+        const dialog = show(app, title, none, detail, none)
+        if isNull(dialog) return false
+        widevineShowWindow(dialog, parent)
+        return true
+    }
+}
+
+fn newWidevineAlert(message *const u8, detail *const u8) *void {
+    // SAFETY: GTK copies both strings into the alert.
+    unsafe {
+        const empty = null<*void>()
+        const alert = scriptObject(alertType())
+        alertMessage(alert, message)
+        widevineAlertDetail(alert, detail)
+        return alert
+    }
+}
+
+fn widevineShowError(web *void, message *const u8) void {
+    const parent = widevineParent(web)
+    // SAFETY: the message remains live until GTK copies it.
+    unsafe {
+        const title = widevineTranslate(cString("Could not install Widevine"))
+        const detail = widevineTranslate(message)
+        if widevineKitMessage(parent, title, detail) return
+        const alert = newWidevineAlert(title, detail)
+        widevineAlertShow(alert, parent)
+        nativeUnref(alert)
+    }
+}
+
+fn decideWidevine(web *void, accept bool) void {
+    if accept {
+        startWidevineJob(web)
+        return
+    }
+    // SAFETY: the callback owns one WebView reference.
+    unsafe {
+        const state = widevineState()
+        (*state).Declined = true
+        if (*state).Busy { (*state).Busy = false }
+        nativeUnref(web)
+    }
+}
+
+/// Transfer the WebView reference after the optional toolkit answers.
+/// SAFETY: data owns the reference retained when connecting the dialog.
+extern c fn WidevineAnswered(dialog *void, response i32, data *void)
+void as fotone_widevine_answered {
+    extensionRemoveSignal(dialog, data)
+    decideWidevine(data, response == 0)
+}
+
+/// Transfer the WebView reference after the GTK alert answers.
+/// SAFETY: data owns the reference retained for the asynchronous alert.
+extern c fn WidevineChosen(alert *void, result *void, data *void)
+void as fotone_widevine_chosen {
+    // SAFETY: result belongs to this alert instance.
+    unsafe {
+        const accepted = alertResult(alert, result, null<*void>()) == 1
+        decideWidevine(data, accepted)
+    }
+}
+
+fn widevineKitConsent(
+    web *void,
+    parent *void,
+    title *const u8,
+    detail *const u8
+) bool {
+    const app = widevineKitApplication(parent)
+    // SAFETY: optional toolkit callbacks remain loaded for the dialog lifetime.
+    unsafe {
+        if isNull(app) return false
+        const state = widevineState()
+        const confirm = pointerCast<extern c fn(
+            *void, *const u8, *const u8, *const u8, *const u8, i32
+        ) *void>((*state).Confirm)
+        const download = widevineTranslate(cString("Download"))
+        const dialog = confirm(app, title, null<*const u8>(), detail,
+            download, 1)
+        if isNull(dialog) return false
+        const handler extern c fn(*void, i32, *void) void = WidevineAnswered
+        discard connectOutput(dialog, cString("response"),
+            pointerCast<extern c fn() void>(handler), nativeRef(web))
+        widevineShowWindow(dialog, parent)
+        const focus = pointerCast<extern c fn(*void) void>((*state).Focus)
+        focus(dialog)
+        return true
+    }
+}
+
+fn widevineGtkConsent(
+    web *void,
+    parent *void,
+    title *const u8,
+    detail *const u8
+) void {
+    const alert = newWidevineAlert(title, detail)
+    // SAFETY: GTK copies labels; the callback owns the retained WebView.
+    unsafe {
+        var labels = AlertButtons {
+            First = widevineTranslate(cString("_Not Now"))
+            Second = widevineTranslate(cString("_Download"))
+            End = null<*const u8>()
+        }
+        alertButtons(alert, &labels)
+        alertCancel(alert, 0)
+        alertDefault(alert, 1)
+        alertChoose(alert, parent, null<*void>(), WidevineChosen,
+            nativeRef(web))
+        nativeUnref(alert)
+    }
+}
+
+fn widevineConsentDetail() *void {
+    const out = newRuleBuffer()
+    // SAFETY: each string is static and the buffer copies its bytes.
+    unsafe {
+        ruleRaw(out, cString("Fotone can download the Widevine module "))
+        ruleRaw(out, cString("from Google to play it. The module is closed "))
+        ruleRaw(out, cString("source and is covered by Google's terms."))
+    }
+    out
+}
+
+fn widevineConsent(web *void, host *const u8) void {
+    const parent = widevineParent(web)
+    // SAFETY: the dialog copies title before the GLib allocation is freed.
+    unsafe {
+        const summary = cString("%s wants to play protected content")
+        const title = nativeFormat(widevineTranslate(summary), host)
+        const description = widevineConsentDetail()
+        const detail = widevineTranslate(storageData(description))
+        if !widevineKitConsent(web, parent, title, detail) {
+            widevineGtkConsent(web, parent, title, detail)
+        }
+        ReleaseRuleBuffer(description)
+        nativeFree(pointerCast<*void>(title))
+    }
+}
+
+fn widevineCanAsk(state *WidevineState) bool {
+    // SAFETY: state is live on the UI thread.
+    unsafe {
+        return !(*state).Declined && !(*state).Busy && !WidevineInstalled()
+    }
+}
+
+/// Show consent when an installed page requests the Widevine key system.
+/// SAFETY: data borrows the WebView owning the content manager.
+extern c fn WidevineRequested(manager *void, value *void, data *void)
+void as fotone_widevine_requested {
+    discard manager
+    const state = widevineState()
+    if !widevineCanAsk(state) return
+    // SAFETY: the JSC string stays live through the synchronous dialog setup.
+    unsafe {
+        if isNull(value) return
+        const host = devtoolsJSCText(value)
+        if isNull(host) return
+        (*state).Busy = true
+        widevineConsent(data, host)
+        nativeFree(pointerCast<*void>(host))
+    }
+}
+
+/// Register the media-key-system probe on a new WebView.
+/// SAFETY: web is live; script is a static, terminated program.
+extern c fn HookWidevine(web *void, script *const u8)
+void as fotone_widevine_hook {
+    if WidevineInstalled() return
+    // SAFETY: WebKit copies the script and signal data borrows its owner.
+    unsafe {
+        const manager = eventManager(web)
+        if isNull(manager) return
+        const name = cString("fotoneWidevine")
+        if devtoolsRegister(manager, name, null<*const u8>()) == 0 return
+        const code = eventScript(script, 0, 0, null<*void>(), null<*void>())
+        eventAddScript(manager, code)
+        eventReleaseScript(code)
+        const handler extern c fn(*void, *void, *void) void = WidevineRequested
+        const detailed = cString("script-message-received::fotoneWidevine")
+        discard connectOutput(manager, detailed,
+            pointerCast<extern c fn() void>(handler), web)
+    }
+}

@@ -1,4 +1,0 @@
-pub const c = @cImport({
-    @cUndef("_FORTIFY_SOURCE");
-    @cInclude("compat.h");
-});

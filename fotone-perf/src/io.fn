@@ -1,21 +1,7 @@
 package fotone.perf
 
+import std.bytes as bytes
 import std.io as io
-import std.text as text
-
-extern c fn getPage(index usize) String as fotone_perf_page
-extern c fn mkdir(path String) void as fotone_perf_mkdir
-extern c fn readFile(path String, &data String) bool as fotone_perf_read
-extern c fn writeFile(path String, data String, &error String) bool
-    as fotone_perf_write
-extern c fn spawnViewer(
-    viewer String,
-    uri String,
-    cache String,
-    &output String,
-    &error String,
-    &status i32
-) bool as fotone_perf_spawn
 
 fn stderr(value String) void {
     // A diagnostic cannot change the exit status.
@@ -33,26 +19,42 @@ fn writeInput(path String, data String) bool {
     false
 }
 
-fn lastLine(output String) String {
-    var end = text.ByteLen(output)
+fn reportError(prefix String, line bytes.Bytes) void {
+    stderr("error: fotone-perf: " + prefix)
+    // A diagnostic cannot change the exit status.
+    discard io.WriteStderrBytes(line)
+    stderr("\n")
+}
+
+fn lastLine(output bytes.Bytes) own bytes.Bytes {
+    const size = output.Len() else { return bytes.FromText("") }
+    var end = size
     while end > 0 {
-        const c = text.ByteAt(output, end - 1) else { break }
+        const c = output.At(end - 1) else { break }
         if c != 10 && c != 32 { break }
         end -= 1
     }
     var start = end
     while start > 0 {
-        const c = text.ByteAt(output, start - 1) else { break }
+        const c = output.At(start - 1) else { break }
         if c == 10 { break }
         start -= 1
     }
     if start == 0 {
         while start < end {
-            const c = text.ByteAt(output, start) else { break }
+            const c = output.At(start) else { break }
             if c != 32 { break }
             start += 1
         }
     }
-    const last = text.Slice(output, start, end) else { return "" }
+    reportSlice(output, start, end)
+}
+
+fn reportSlice(output bytes.Bytes, start u64, end u64) own bytes.Bytes {
+    if start < end {
+        const first = output.At(start) else { return bytes.FromText("") }
+        if (first & 192) == 128 { return bytes.FromText("") }
+    }
+    const last = output.Slice(start, end) else { return bytes.FromText("") }
     last
 }

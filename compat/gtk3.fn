@@ -1,0 +1,70 @@
+package fotone.compat
+
+import std.format as format
+
+extern c fn initializeGTK(argc *void, argv *void) void as gtk_init
+extern c fn createWindow(kind i32) *void as gtk_window_new
+extern c fn addChild(window *void, child *void) void as gtk_container_add
+extern c fn show(window *void) void as gtk_widget_show_all
+extern c fn destroy(window *void) void as gtk_widget_destroy
+extern c fn width(page *void) i32 as gtk_widget_get_allocated_width
+extern c fn height(page *void) i32 as gtk_widget_get_allocated_height
+extern c fn image(kind i32, width i32, height i32) *void
+as cairo_image_surface_create
+extern c fn cairo(surface *void) *void as cairo_create
+extern c fn draw(page *void, brush *void) void as gtk_widget_draw
+extern c fn brushFree(brush *void) void as cairo_destroy
+extern c fn imageFree(surface *void) void as cairo_surface_destroy
+extern c fn saveImage(surface *void, path *const u8) u32
+as cairo_surface_write_to_png
+
+fn gtkStart() void {
+    // SAFETY: GTK accepts null argc/argv for programmatic initialization.
+    unsafe { initializeGTK(null<*void>(), null<*void>()) }
+}
+
+fn gtkCreate() *void {
+    // SAFETY: GTK was initialized on the calling thread.
+    unsafe { return createWindow(0) }
+}
+
+fn gtkAttach(window *void, page *void) void {
+    // SAFETY: both objects belong to GTK on this thread.
+    unsafe {
+        addChild(window, page)
+        show(window)
+    }
+}
+
+fn gtkClose(window *void) void {
+    // SAFETY: the window is still owned by GTK.
+    unsafe { destroy(window) }
+}
+
+/// SAFETY: GLib supplies the live context held by the running loop.
+extern c fn Screenshot(state *RunPage) i32 as fotone_compat_screenshot {
+    // SAFETY: the GTK page remains live until the screenshot quits the loop.
+    unsafe {
+        (*state).Shot = 0
+        const page = (*state).View
+        const surface = image(0, width(page), height(page))
+        const brush = cairo(surface)
+        draw(page, brush)
+        brushFree(brush)
+        const status = saveImage(surface,
+            environment(cString("FOTONE_COMPAT_SHOT")))
+        imageFree(surface)
+        output("run shot " + format.U64(u64.From(status)) + "\n")
+        loopQuit((*state).Loop)
+    }
+    0
+}
+
+fn tryScreenshot(state *RunPage) bool {
+    // SAFETY: the state's screenshot source is removed before it is freed.
+    unsafe {
+        if isNull(environment(cString("FOTONE_COMPAT_SHOT"))) return false
+        (*state).Shot = timerAfter(1500, Screenshot, state)
+        return true
+    }
+}

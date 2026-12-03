@@ -1,0 +1,47 @@
+package fotone.bump
+
+import std.text as text
+
+test "the newest stable release wins over development snapshots" {
+    const index = "<a href=\"wpewebkit-2.52.3.tar.xz\"></a>" +
+        "<a href=\"wpewebkit-2.54.2.tar.xz\"></a>" +
+        "<a href=\"wpewebkit-2.55.1.tar.xz\"></a>" +
+        "<a href=\"wpewebkit-2.54.10.tar.xz.sums\"></a>"
+    // SAFETY: gText returns a terminated copy owned by the test.
+    unsafe {
+        const raw = gText(index)
+        const found = latest(nativeSpan(raw))
+        drop(raw)
+        const label = match found {
+            Some(value): versionText(value)
+            None: ""
+        }
+        expect(text.Equal(label, "2.54.10"))
+    }
+}
+
+test "sums and pins parse" {
+    const digest = "f3284e19e47fcb5ac8c63c2e1c113dbd" +
+        "65b2423eb8a545f5b345707829004f56"
+    // SAFETY: each borrowed range is consumed before its native data is freed.
+    unsafe {
+        const source = gText("wpewebkit-2.54.2.tar.xz (47.3 MiB)\n" +
+            "   sha256sum: " + digest + "\n")
+        const got = match checksum(nativeSpan(source)) {
+            Some(value): asText(value)
+            None: ""
+        }
+        drop(source)
+        expect(text.Equal(got, digest))
+        const installed = pinned(nativeSpan(cString("version 2.54.2\nurl x\n")))
+        const label = match installed {
+            Some(value): versionText(value)
+            None: ""
+        }
+        expect(text.Equal(label, "2.54.2"))
+        expect(match version(nativeSpan(cString("2.54"))) {
+            None: true
+            Some(value): false
+        })
+    }
+}

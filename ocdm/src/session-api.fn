@@ -1,0 +1,261 @@
+package fotone.ocdm
+
+fn openClearKey(
+    s *OcdmSession,
+    kind *const u8,
+    kindSize usize,
+    init *const u8,
+    size usize
+) u32 {
+    // SAFETY: both owned buffers are released before returning.
+    unsafe {
+        const rawIDs = allocateOcdm(16 * sizeOf<CencBlock>())
+        if isNull(rawIDs) { return 2147483653 }
+        const ids = pointerCast<*CencBlock>(rawIDs)
+        const result = ClearKeyIDs(kind, kindSize, init, size, ids, 16)
+        const count = usize.From(result) else {
+            ocdmFree(rawIDs)
+            return 2147942487
+        }
+        if count == 0 {
+            ocdmFree(rawIDs)
+            return 2147942487
+        }
+        const code = challengeClearKey(s, ids, count)
+        ocdmFree(rawIDs)
+        return code
+    }
+}
+
+fn challengeClearKey(s *OcdmSession, ids *const CencBlock, count usize) u32 {
+    // SAFETY: IDs and the challenge buffer are borrowed only during callbacks.
+    unsafe {
+        const raw = pointerCast<*const u8>(ids)
+        const none = null<*const u8>()
+        var i usize = 0
+        while i < count {
+            SetSessionKey(s, raw + i * 16, none, 6)
+            i += 1
+        }
+        const challenge = pointerCast<*u8>(allocateOcdm(1024))
+        if isNull(challenge) { return 2147483653 }
+        const result = ClearKeyChallenge(ids, count, (*s).Persistent,
+            challenge, 1024)
+        const length = usize.From(result) else {
+            ocdmFree(challenge)
+            return 4
+        }
+        SendSessionChallenge(s, 0, challenge, length)
+        ocdmFree(challenge)
+        return 0
+    }
+}
+
+fn requestLicense(
+    s *OcdmSession,
+    kind *const u8,
+    init *const u8,
+    count u16
+) u32 {
+    // SAFETY: the system and input buffers outlive the license request.
+    unsafe {
+        if isNull(kind) { return 0 }
+        const kindSize = stringLength(kind)
+        if kindSize == 0 { return 0 }
+        const size = usize.From(count)
+        const system = sessionSystem(s)
+        const result = if (*system).Kind == 0 {
+            openClearKey(s, kind, kindSize, init, size)
+        } else {
+            widevineSessionOpen(s, (*system).Certificate,
+                (*system).CertificateSize, kind, kindSize, init, size)
+        }
+        if result != 0 {
+            SendSessionError(s, cString("license request failed"))
+        }
+        return result
+    }
+}
+
+/// Create a session and issue its initial license request.
+/// SAFETY: the output and all additional non-null arguments are live.
+extern c fn ConstructSession(
+    system *OcdmSystem,
+    license u32,
+    kind *const u8,
+    init *const u8,
+    count u16,
+    unusedData *const u8,
+    unusedCount u16,
+    callbacks *const OcdmCallbacks,
+    context *void,
+    out **void
+) u32 as opencdm_construct_session {
+    if isNull(out) { return 2147942487 }
+    // SAFETY: the caller supplies a writable session pointer.
+    unsafe {
+        *out = null<*void>()
+        if isNull(system) { return 2147942487 }
+        const s = allocateSession(system, license, callbacks, context)
+        if isNull(s) { return 2147483653 }
+        *out = s
+        return requestLicense(s, kind, init, count)
+    }
+}
+
+/// Wait for a session holding a usable key.
+/// SAFETY: id is null or has the stated number of readable bytes.
+extern c fn GetSystemSession(
+    system *OcdmSystem,
+    id *const u8,
+    length u8,
+    waitMillis u32
+) *void as opencdm_get_system_session {
+    // SAFETY: the locked registry holds the returned reference for the caller.
+    unsafe {
+        if isNull(id) { return null<*void>() }
+        const registry = processRegistry()
+        if isNull(registry) { return null<*void>() }
+        const deadline = registryNow() + i64.From(waitMillis) * 1000
+        lockRegistry(registry)
+        const s = waitForHolder(registry, id, usize.From(length), deadline)
+        unlockRegistry(registry)
+        return s
+    }
+}
+
+/// Drop a reference returned by OpenCDM.
+/// SAFETY: s is null or a caller-owned reference to a live session.
+extern c fn DestroySession(s *OcdmSession) u32 as opencdm_destruct_session {
+    if isNull(s) { return 2147942487 }
+    dropSession(s)
+    0
+}
+
+/// Borrow the NUL-terminated session identifier.
+/// SAFETY: s is null or stays live while the returned string is read.
+extern c fn SessionID(s *OcdmSession) *const u8 as opencdm_session_id {
+    // SAFETY: the identifier is stored in the live session.
+    unsafe {
+        if isNull(s) { return null<*const u8>() }
+        return sessionName(s)
+    }
+}
+
+/// Get the current status for a key ID.
+/// SAFETY: s is null or live, and id is readable for length bytes if present.
+extern c fn SessionStatus(s *OcdmSession, id *const u8, length u8)
+u32 as opencdm_session_status {
+    if isNull(s) || isNull(id) { return 7 }
+    // SAFETY: key lookup and status copy share the registry lock.
+    unsafe {
+        const registry = sessionRegistry(s)
+        lockRegistry(registry)
+        const key = FindOcdmKey(sessionKeys(s), id, usize.From(length))
+        const status u32 = if isNull(key) { 6 } else { (*key).Status }
+        unlockRegistry(registry)
+        return status
+    }
+}
+
+fn installClearKeys(s *OcdmSession, keys *ClearKey, count usize) void {
+    // SAFETY: keys contains the counted JWK records for both loops.
+    unsafe {
+        const base = pointerCast<*const u8>(keys)
+        var i usize = 0
+        while i < count {
+            const row = base + i * sizeOf<ClearKey>()
+            SetSessionKey(s, row, row + offsetOf<ClearKey>("Value"), 0)
+            i += 1
+        }
+        i = 0
+        while i < count {
+            SendSessionKey(s, base + i * sizeOf<ClearKey>())
+            i += 1
+        }
+        SendSessionUpdated(s)
+    }
+}
+
+fn updateClearKey(s *OcdmSession, message *const u8, size usize) u32 {
+    // SAFETY: the key buffer is cleared and released on every outcome.
+    unsafe {
+        const bytes usize = 64 * sizeOf<ClearKey>()
+        const raw = allocateOcdm(bytes)
+        if isNull(raw) { return 2147483653 }
+        const keys = pointerCast<*ClearKey>(raw)
+        const result = ClearKeyLicense(message, size, keys, 64)
+        const count = usize.From(result) else {
+            wipeOcdm(pointerCast<*u8>(raw), bytes)
+            ocdmFree(raw)
+            SendSessionError(s, cString("license is not a JSON web key set"))
+            return 2147942487
+        }
+        installClearKeys(s, keys, count)
+        wipeOcdm(pointerCast<*u8>(raw), bytes)
+        ocdmFree(raw)
+        return 0
+    }
+}
+
+/// Deliver a license response to the selected backend.
+/// SAFETY: the message bytes and session are live through the call.
+extern c fn UpdateSession(s *OcdmSession, message *const u8, length u32)
+u32 as opencdm_session_update {
+    if isNull(s) { return 2147483651 }
+    if isNull(message) || length == 0 { return 2147942487 }
+    // SAFETY: the session keeps its selected system live.
+    unsafe {
+        const system = sessionSystem(s)
+        const size = usize.From(length)
+        if (*system).Kind == 0 { return updateClearKey(s, message, size) }
+        return widevineSessionUpdate(s, message, size)
+    }
+}
+
+/// Report the backend's current persistent load support.
+/// SAFETY: s is null or a live session.
+extern c fn LoadSession(s *OcdmSession) u32 as opencdm_session_load {
+    if isNull(s) { return 2147483651 }
+    2147483654
+}
+
+/// Remove a license and deliver key release notifications.
+/// SAFETY: s is null or a live session.
+extern c fn RemoveSession(s *OcdmSession) u32 as opencdm_session_remove {
+    if isNull(s) { return 2147483651 }
+    // SAFETY: the session keeps its selected system live.
+    unsafe {
+        const system = sessionSystem(s)
+        if (*system).Kind == 1 { return widevineSessionRemove(s) }
+    }
+    ReleaseSessionKeys(s, false)
+    0
+}
+
+fn detachSession(&s OcdmSession) *void {
+    const handle = s.Widevine
+    s.Closed = true
+    // SAFETY: ownership of the session handle moves to the caller.
+    unsafe { s.Widevine = null<*void>() }
+    handle
+}
+
+fn closeSession(s *OcdmSession) void {
+    // SAFETY: detach under the lock, then close without blocking the registry.
+    unsafe {
+        const registry = sessionRegistry(s)
+        lockRegistry(registry)
+        const handle = detachSession(&(*s))
+        unlockRegistry(registry)
+        if !isNull(handle) { widevineSessionClose(handle) }
+    }
+}
+
+/// Close a live session while retaining the caller's reference.
+/// SAFETY: s is null or a live session.
+extern c fn CloseSession(s *OcdmSession) u32 as opencdm_session_close {
+    if isNull(s) { return 2147483651 }
+    closeSession(s)
+    0
+}

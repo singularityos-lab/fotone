@@ -1,0 +1,90 @@
+package fotone.webview
+
+import std.text as text
+
+fn ruleRaw(out *void, bytes *const u8) void {
+    discard devtoolsAppendBytes(out, bytes, -1)
+}
+
+fn ruleByte(out *void, byte u64) void {
+    const wide = i16.From(byte) else { return }
+    const signed = wide if wide < 128 else wide - 256
+    const narrow = i8.From(signed) else { return }
+    discard devtoolsAppendChar(out, narrow)
+}
+
+fn ruleHex(out *void, digit u64) void {
+    ruleByte(out, (digit + 48) if digit < 10 else (digit + 87))
+}
+
+fn ruleQuotedByte(out *void, byte u64) void {
+    // SAFETY: literal strings passed to GLib are NUL-terminated.
+    unsafe {
+        if byte == 34 {
+            ruleRaw(out, cString("\\\""))
+            return
+        }
+        if byte == 92 {
+            ruleRaw(out, cString("\\\\"))
+            return
+        }
+        if byte == 10 {
+            ruleRaw(out, cString("\\n"))
+            return
+        }
+        if byte < 32 {
+            ruleRaw(out, cString("\\u00"))
+            ruleHex(out, byte / 16)
+            ruleHex(out, byte % 16)
+        } else { ruleByte(out, byte) }
+    }
+}
+
+fn ruleText(out *void, value String) void {
+    ruleByte(out, 34)
+    var index u64 = 0
+    const length = text.ByteLen(value)
+    while index < length {
+        const byte = text.ByteAt(value, index) else { return }
+        ruleQuotedByte(out, byte)
+        index += 1
+    }
+    ruleByte(out, 34)
+}
+
+fn ruleField(out *void, name String) void {
+    ruleText(out, name)
+    ruleByte(out, 58)
+}
+
+/// Readable prefix of a GLib GString.
+struct RuleBuffer {
+    /// Byte array owned by GLib.
+    Data *const u8
+    /// Length excluding the terminating NUL.
+    Length usize
+}
+
+fn ruleAppend(out *void, value String) void {
+    var index u64 = 0
+    const length = text.ByteLen(value)
+    while index < length {
+        const byte = text.ByteAt(value, index) else { return }
+        ruleByte(out, byte)
+        index += 1
+    }
+}
+
+fn ruleCopy(out *void, source *void) void {
+    // SAFETY: source borrows a live GString separate from out.
+    unsafe {
+        const buffer = pointerCast<*RuleBuffer>(source)
+        const length = isize.From((*buffer).Length) else { return }
+        discard devtoolsAppendBytes(out, (*buffer).Data, length)
+    }
+}
+
+fn newRuleBuffer() *void {
+    // SAFETY: GLib accepts NULL as the initial contents of a GString.
+    unsafe { return devtoolsString(null<*const u8>()) }
+}

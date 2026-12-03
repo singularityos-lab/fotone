@@ -1,0 +1,94 @@
+package fotone.files
+
+extern c fn contentManager(web *void)
+    *void as webkit_web_view_get_user_content_manager
+extern c fn registerHandler(manager *void, name *const u8, world *const u8) i32
+    as webkit_user_content_manager_register_script_message_handler_with_reply
+extern c fn newScript(
+    source *const u8,
+    frames u32,
+    injection u32,
+    include *const void,
+    exclude *const void
+) *void as webkit_user_script_new
+extern c fn addScript(manager *void, script *void)
+    void as webkit_user_content_manager_add_script
+extern c fn releaseScript(script *void) void as webkit_user_script_unref
+extern c fn connectSignal(
+    manager *void,
+    signal *const u8,
+    receive extern c fn(*void, *void, *void, *void) i32,
+    data *void,
+    destroy *void,
+    flags u32
+) usize as g_signal_connect_data
+extern c fn weakRef(
+    object *void,
+    notify extern c fn(*void, *void) void,
+    data *void
+) void as g_object_weak_ref
+
+extern c fn copyIdentity(dst *void, src *const void, bytes usize)
+*void as memcpy
+
+fn copyIdentityBytes(&target [usize], &source [*void]) void {
+    // SAFETY: both slices have one live element of the native pointer width.
+    unsafe { discard copyIdentity(target.pointer, source.pointer,
+        sizeOf<usize>()) }
+}
+
+fn viewIdentity(web *void) usize {
+    var source [1]*void = [web]
+    var target [1]usize = [0]
+    copyIdentityBytes(&target, &source)
+    target[0]
+}
+
+/// Release grants when their owning view is destroyed.
+/// SAFETY: object identifies a finalized view and is never dereferenced.
+extern c fn ViewGone(data *void, object *void)
+    void as fotone_files_view_gone {
+    discard data
+    Revoke(viewIdentity(object))
+}
+
+/// Retain and prepare a reply to the current script message.
+/// SAFETY: WebKit supplies the objects on the view's owning thread.
+extern c fn Receive(manager *void, value *void, response *void, web *void)
+    i32 as fotone_files_receive {
+    discard manager
+    if isNull(value) return 0
+    // SAFETY: BeginCall retains the live objects for the pending reply.
+    unsafe {
+        const call = BeginCall(web, response, value, viewIdentity(web))
+        prepareRequest(web, call)
+    }
+    1
+}
+
+/// Register the Files bridge once and inject its script in the owning view.
+/// SAFETY: the view is live on the GTK thread and source is a C string.
+extern c fn Attach(
+    web *void,
+    source *const u8,
+    frames u32,
+    injection u32
+) void as fotone_files_attach {
+    // SAFETY: WebKit owns the borrowed manager and copies the script source.
+    unsafe {
+        const manager = contentManager(web)
+        if isNull(manager) return
+        const world = null<*const u8>()
+        if registerHandler(manager, cString("fotoneFiles"), world) == 0 return
+        const lists = null<*const void>()
+        const script = newScript(source, frames, injection, lists, lists)
+        addScript(manager, script)
+        const signal = cString(
+            "script-message-with-reply-received::fotoneFiles"
+        )
+        const data = null<*void>()
+        discard connectSignal(manager, signal, Receive, web, data, 0)
+        weakRef(web, ViewGone, data)
+        releaseScript(script)
+    }
+}

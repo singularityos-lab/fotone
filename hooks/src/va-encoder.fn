@@ -1,0 +1,248 @@
+package fotone.hooks
+
+/// Resources owned by one open VA encoder.
+@layout(c)
+struct VaEncoder {
+    /// Immutable process dispatch table.
+    Loader *void
+    /// Open render node.
+    Fd i32
+    /// Display initialized on the render node.
+    Display *void
+    /// Encoder configuration.
+    Config u32 = 4294967295
+    /// Context for the three surfaces.
+    Context u32 = 4294967295
+    /// Upload surface followed by two reconstruction surfaces.
+    Surfaces [3]u32 = [4294967295, 4294967295, 4294967295]
+    /// Mappable coded buffer.
+    Coded u32 = 4294967295
+    /// Visible luma columns.
+    Width u32
+    /// Visible luma rows.
+    Height u32
+    /// Coded macroblocks per row.
+    BlocksWide u16
+    /// Coded macroblock rows.
+    BlocksHigh u16
+    /// Target bit rate.
+    Bitrate u32
+    /// Target frames per second.
+    Fps u32
+    /// Frame index since the last keyframe.
+    Frame u16 = 0
+    /// IDR picture identifier.
+    Idr u16 = 0
+    /// Index of the current reconstruction slot.
+    Current usize = 1
+    /// Whether a reconstruction can be referenced.
+    Referenced bool = false
+    /// Whether the next submit carries fresh rate controls.
+    RatesPending bool = true
+    /// Aligned VA parameter storage following the encoder allocation.
+    Scratch *u8
+    /// Retained contiguous coded output.
+    Data *u8
+    /// Bytes in the current coded output.
+    Length usize = 0
+    /// Allocated capacity of the coded output.
+    Capacity usize = 0
+}
+
+fn vaEntry(loader *void, index usize) *void {
+    // SAFETY: the encoder retains the initialized immutable table.
+    unsafe { return (*pointerCast<*VaLoader>(loader)).Entries[index] }
+}
+
+fn vaBlocks(pixels u32) u16 {
+    const blocks = u16.From((pixels + 15) / 16) else { return 0 }
+    blocks
+}
+
+fn initialVaEncoder(
+    loader *VaLoader,
+    device VaDevice,
+    width u32,
+    height u32,
+    fps u32,
+    bitrate u32,
+    scratch *u8,
+    data *u8
+) VaEncoder {
+    VaEncoder {
+        Loader = loader Fd = device.Fd Display = device.Display
+        Width = width Height = height Scratch = scratch Data = data
+        BlocksWide = vaBlocks(width) BlocksHigh = vaBlocks(height)
+        Bitrate = if bitrate < 100000 { 100000 } else { bitrate }
+        Fps = if fps == 0 { 1 } else { fps }
+    }
+}
+
+fn configureVaEncoder(&e VaEncoder, device VaDevice, &flags [VaAttribute])
+bool {
+    // SAFETY: the attributes and ID slot belong to this initialization.
+    unsafe {
+        const address = vaEntry(e.Loader, 6)
+        const create = pointerCast<extern c fn(*void, i32, i32,
+            *VaAttribute, i32, &u32) i32>(address)
+        return create(e.Display, 13, device.Entry, flags.pointer, 2,
+            &e.Config) == 0
+    }
+}
+
+fn setupVaSurfaces(&e VaEncoder, &surfaces [u32], width u32, height u32) bool {
+    // SAFETY: the API writes three exclusive surface slots, then borrows them.
+    unsafe {
+        const address = vaEntry(e.Loader, 8)
+        const create = pointerCast<extern c fn(*void, u32, u32, u32, *u32,
+            u32, *void, u32) i32>(address)
+        if create(e.Display, 1, width, height, surfaces.pointer, 3,
+            null<*void>(), 0) != 0 { return false }
+        e.Surfaces[0] = surfaces[0]
+        e.Surfaces[1] = surfaces[1]
+        e.Surfaces[2] = surfaces[2]
+        return createVaContext(&e, surfaces.pointer, width, height)
+    }
+}
+
+fn createVaContext(&e VaEncoder, surfaces *u32, width u32, height u32) bool {
+    const w = i32.From(width) else { return false }
+    const h = i32.From(height) else { return false }
+    // SAFETY: the three native IDs are live and context is writable.
+    unsafe {
+        const address = vaEntry(e.Loader, 10)
+        const create = pointerCast<extern c fn(*void, u32, i32, i32,
+            i32, *u32, i32, &u32) i32>(address)
+        return create(e.Display, e.Config, w, h, 1, surfaces, 3,
+            &e.Context) == 0
+    }
+}
+
+fn createVaBuffer(
+    &e VaEncoder,
+    kind i32,
+    size u32,
+    data *const void,
+    &out u32
+) bool {
+    // SAFETY: data is either absent or borrows size bytes; out is exclusive.
+    unsafe {
+        const address = vaEntry(e.Loader, 12)
+        const create = pointerCast<extern c fn(*void, u32, i32, u32,
+            u32, *const void, &u32) i32>(address)
+        return create(e.Display, e.Context, kind, size, 1, data, &out) == 0
+    }
+}
+
+fn setupVaEncoder(&e VaEncoder, device VaDevice) bool {
+    var flags [2]VaAttribute = [VaAttribute { Kind = 0 Value = 1 },
+        VaAttribute { Kind = 5 Value = device.Rate }]
+    if !configureVaEncoder(&e, device, &flags) return false
+    const width = u32.From(e.BlocksWide) * 16
+    const height = u32.From(e.BlocksHigh) * 16
+    var surfaces [3]u32 = [0, 0, 0]
+    if !setupVaSurfaces(&e, &surfaces, width, height) return false
+    // SAFETY: the driver allocates the coded buffer without initial data.
+    unsafe {
+        var id = e.Coded
+        const created = createVaBuffer(&e, 21, width * height * 3 / 2 + 4096,
+            null<*const void>(), &id)
+        e.Coded = id
+        return created
+    }
+}
+
+fn destroyVaId(loader *void, display *void, id u32, entry usize) void {
+    // SAFETY: the selected destroy function receives its own object ID.
+    unsafe {
+        const destroy = pointerCast<extern c fn(*void, u32) i32>(
+            vaEntry(loader, entry))
+        discard destroy(display, id)
+    }
+}
+
+fn destroyVaSurfaces(&e VaEncoder, &surfaces [u32]) void {
+    // SAFETY: the driver receives the three still-live surface IDs.
+    unsafe {
+        const destroy = pointerCast<extern c fn(*void, *u32, i32) i32>(
+            vaEntry(e.Loader, 9))
+        discard destroy(e.Display, surfaces.pointer, 3)
+    }
+}
+
+fn releaseVaEncoder(&e VaEncoder) void {
+    const invalid u32 = 4294967295
+    if e.Coded != invalid { destroyVaId(e.Loader, e.Display, e.Coded, 13) }
+    if e.Context != invalid {
+        destroyVaId(e.Loader, e.Display, e.Context, 11)
+    }
+    if e.Surfaces[0] != invalid {
+        var surfaces = e.Surfaces
+        destroyVaSurfaces(&e, &surfaces)
+    }
+    if e.Config != invalid {
+        destroyVaId(e.Loader, e.Display, e.Config, 7)
+    }
+    // SAFETY: the encoder owns its display, descriptor and retained output.
+    unsafe {
+        closeVaDevice(pointerCast<*VaLoader>(e.Loader), e.Display, e.Fd)
+        freeBuffer(e.Data)
+    }
+}
+
+/// Open the constrained-baseline encoder and take ownership of its VA objects.
+/// SAFETY: the returned handle is owned by the caller until close.
+extern c fn OpenVaEncoder(width u32, height u32, fps u32, bitrate u32)
+*void as fotone_vaenc_open {
+    // SAFETY: successful discovery transfers the descriptor and display.
+    unsafe {
+        if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+            return null<*void>()
+        }
+        const loader = loadedVa()
+        if isNull(loader) return null<*void>()
+        var device = VaDevice { Fd = -1 Display = null<*void>()
+            Entry = 0 Rate = 0 Baseline = false Main = false High = false }
+        if !DiscoverVa(&device, true, width, height) return null<*void>()
+        const bytes = sizeOf<VaEncoder>() + 3788
+        const e = pointerCast<*VaEncoder>(reserve(bytes))
+        if isNull(e) {
+            closeVaDevice(loader, device.Display, device.Fd)
+            return e
+        }
+        const scratch = pointerCast<*u8>(e) + sizeOf<VaEncoder>()
+        *e = initialVaEncoder(loader, device, width, height, fps, bitrate,
+            scratch, null<*u8>())
+        if setupVaEncoder(&(*e), device) return e
+        CloseVaEncoder(e)
+        return null<*void>()
+    }
+}
+
+/// Apply frame rate and bit rate on the next picture submission.
+/// SAFETY: the caller holds exclusive access to an open encoder.
+extern c fn SetVaRates(e *void, bitrate u32, fps u32)
+void as fotone_vaenc_set_rates {
+    // SAFETY: the C handle borrows one live encoder.
+    unsafe {
+        const encoder = pointerCast<*VaEncoder>(e)
+        setVaRateValues(&(*encoder), bitrate, fps)
+    }
+}
+
+fn setVaRateValues(&e VaEncoder, bitrate u32, fps u32) void {
+    e.Bitrate = if bitrate < 100000 { 100000 } else { bitrate }
+    e.Fps = if fps == 0 { 1 } else { fps }
+    e.RatesPending = true
+}
+
+/// Close the encoder and release all native resources.
+/// SAFETY: the caller transfers a live or partially initialized encoder.
+extern c fn CloseVaEncoder(e *void) void as fotone_vaenc_close {
+    // SAFETY: no other call uses the encoder during teardown.
+    unsafe {
+        const encoder = pointerCast<*VaEncoder>(e)
+        releaseVaEncoder(&(*encoder))
+        freeBuffer(e)
+    }
+}

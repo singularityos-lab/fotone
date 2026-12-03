@@ -1,0 +1,254 @@
+package fotone.webview
+
+import std.json as json
+import std.parse as parse
+import std.text as text
+
+fn foldASCII(c u8) u8 {
+    if c >= 65 && c <= 90 return c + 32
+    c
+}
+
+fn matchesDomain(
+    domain *const u8,
+    size usize,
+    host *const u8,
+    length usize
+) bool {
+    if size > length return false
+    const start = length - size
+    // SAFETY: every byte read belongs to the supplied domain or host span.
+    unsafe {
+        if start != 0 {
+            if start == 1 || *(host + (start - 1)) != 46 return false
+        }
+        var index usize = 0
+        while index < size {
+            const a = *(domain + index)
+            const b = *(host + (start + index))
+            if foldASCII(a) != foldASCII(b) return false
+            index += 1
+        }
+        return true
+    }
+}
+
+fn agentPrefix(name String) String {
+    match text.Find(name, "\0") {
+        Some(end): {
+            const prefix = text.Slice(name, 0, end) else { return "" }
+            prefix
+        }
+        None: text.Copy(name)
+    }
+}
+
+fn agentFor(name String, arch String) String {
+    const chromeTail = " AppleWebKit/537.36 (KHTML, like Gecko)" +
+        " Chrome/141.0.0.0 Safari/537.36"
+    if text.Equal(name, "chrome") {
+        return "Mozilla/5.0 (X11; Linux " + arch + ")" + chromeTail
+    }
+    if text.Equal(name, "chromeos") {
+        return "Mozilla/5.0 (X11; CrOS " + arch + " 16181.61.0)" + chromeTail
+    }
+    if text.Equal(name, "firefox") {
+        return "Mozilla/5.0 (X11; Linux " + arch +
+            "; rv:144.0) Gecko/20100101 Firefox/144.0"
+    }
+    if text.Equal(name, "safari") {
+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" +
+            " AppleWebKit/605.1.15 " +
+            "(KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    }
+    text.Copy(name)
+}
+
+fn autoplayFor(textValue String) i32 {
+    if text.Equal(textValue, "allow") return 1
+    if text.Equal(textValue, "muted") return 2
+    if text.Equal(textValue, "deny") return 3
+    0
+}
+
+fn objectField(&object json.Object, name String) Option<own json.Object> {
+    match object.Take(name) {
+        Some(value): match value {
+            Object(child): .Some(child)
+            _: .None
+        }
+        None: .None
+    }
+}
+
+fn arrayField(&object json.Object, name String) Option<own json.Array> {
+    match object.Take(name) {
+        Some(value): match value {
+            Array(items): .Some(items)
+            _: .None
+        }
+        None: .None
+    }
+}
+
+fn stringField(&object json.Object, name String) Option<String> {
+    match object.Take(name) {
+        Some(value): match value {
+            Text(raw): .Some(raw)
+            _: .None
+        }
+        None: .None
+    }
+}
+
+fn autoplayField(&object json.Object) i32 {
+    match stringField(&object, "autoplay") {
+        Some(raw): autoplayFor(raw)
+        None: 0
+    }
+}
+
+fn addNumber(site *SiteRule, name String, raw String) void {
+    const number = parse.I64(raw) else { return }
+    const positive i64 = 0 if number < 0 else number
+    const value = u32.From(positive) else { return }
+    addUint(site, name, value)
+}
+
+fn addSetting(site *SiteRule, name String, $value json.Value) void {
+    match value {
+        Bool(flag): { addBool(site, name, flag) }
+        Number(raw): { addNumber(site, name, raw) }
+        Text(raw): { addString(site, name, raw) }
+        _: {}
+    }
+}
+
+fn addSettings(site *SiteRule, &settings json.Object) void {
+    while settings.Len() > 0 {
+        match settings.FirstKey() {
+            Some(name): match settings.Take(name) {
+                Some(value): { addSetting(site, name, $value) }
+                None: { return }
+            }
+            None: { return }
+        }
+    }
+}
+
+fn addDomains(site *SiteRule, &domains json.Array) void {
+    while domains.Len() > 0 {
+        match domains.PopFront() {
+            Some(value): match value {
+                Text(name): { addDomain(site, name) }
+                _: {}
+            }
+            None: { return }
+        }
+    }
+}
+
+fn addPolicy(
+    rules *PointerArray,
+    &object json.Object,
+    index usize,
+    arch String
+) void {
+    match arrayField(&object, "domains") {
+        Some(items): {
+            var domains = items
+            const site = addSite(rules, index, autoplayField(&object))
+            addDomains(site, &domains)
+            match stringField(&object, "user-agent") {
+                Some(agent): {
+                    setAgent(site, agentFor(agentPrefix(agent), arch))
+                }
+                None: {}
+            }
+            match objectField(&object, "settings") {
+                Some(item): {
+                    var settings = item
+                    addSettings(site, &settings)
+                }
+                None: {}
+            }
+        }
+        None: {}
+    }
+}
+
+fn addPolicies(
+    rules *PointerArray,
+    &items json.Array,
+    table usize,
+    arch String
+) void {
+    var index usize = 0
+    while items.Len() > 0 {
+        match items.PopFront() {
+            Some(value): match value {
+                Object(item): {
+                    var object = item
+                    addPolicy(rules, &object, (table << 20) + index + 1, arch)
+                }
+                _: {}
+            }
+            None: { return }
+        }
+        index += 1
+    }
+}
+
+fn loadSiteTable(
+    rules *PointerArray,
+    source String,
+    table usize,
+    arch String
+) bool {
+    const options = json.ParseOptions { MaxDepth = text.ByteLen(source) }
+    const parsed = json.ParseWithOptions(source, options)
+        else { return false }
+    match parsed {
+        Object(value): {
+            var root = value
+            match arrayField(&root, "sites") {
+                Some(array): {
+                    var sites = array
+                    addPolicies(rules, &sites, table, arch)
+                }
+                None: {}
+            }
+        }
+        _: {}
+    }
+    true
+}
+
+fn lookupSite(rules *PointerArray, host *const u8, length usize)
+*SiteRule {
+    // SAFETY: the configured table owns each rule during navigation.
+    unsafe {
+        var index usize = 0
+        while index < ptrArrayLength(rules) {
+            const site = pointerCast<*SiteRule>(ptrArrayAt(rules, index))
+            if matchesSite(site, host, length) return site
+            index += 1
+        }
+        return null<*SiteRule>()
+    }
+}
+
+fn decideSite(
+    web *void,
+    decision *void,
+    request *void,
+    site *SiteRule,
+    redirect bool
+) bool {
+    const next = siteID(site)
+    if next == previousSite(web) return proceedSite(decision, site)
+    if !applySite(web, site, next) return false
+    if redirect return proceedSite(decision, site)
+    reloadSite(web, decision, request)
+    true
+}

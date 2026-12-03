@@ -1,0 +1,284 @@
+package fotone.webgpu
+
+fn copyTextureFormats(source *const u32, count usize) *u32 {
+    // SAFETY: the source mask count and vector are borrowed until conversion.
+    unsafe {
+        if count == 0 || isNull(source) { return null<*u32>() }
+        if count > 4611686018427387903 { return null<*u32>() }
+        const formats = pointerCast<*u32>(
+            allocateBlock(count * sizeOf<u32>())
+        )
+        if isNull(formats) { return formats }
+        var index usize = 0
+        while index < count {
+            *(formats + index) = dawnTextureFormat(*(source + index))
+            index += 1
+        }
+        return formats
+    }
+}
+
+fn copyNativeLabel(text WTString) *u8 {
+    // SAFETY: the native string remains retained while its UTF-8 bytes copy.
+    unsafe {
+        const length = WTFEncode(text.Impl, null<*u8>())
+        const data = pointerCast<*u8>(allocateBlock(length + 1))
+        if isNull(data) { return data }
+        discard WTFEncode(text.Impl, data)
+        *(data + length) = 0
+        return data
+    }
+}
+
+fn countedNativeLabel(text WTString, copy *u8) DawnText {
+    // SAFETY: the string implementation and its UTF-8 copy are still live.
+    unsafe {
+        if isNull(copy) { return dawnText(null<*const u8>()) }
+        const length = WTFEncode(text.Impl, null<*u8>())
+        return DawnText { Data = copy Length = length }
+    }
+}
+
+/// Create a Dawn texture from the WebKit texture descriptor.
+/// SAFETY: device and its descriptor remain live through native creation.
+extern c fn DeviceCreateTexture(device *void, desc *WebKitTextureDescriptor)
+    *void as wgpuDeviceCreateTexture {
+    // SAFETY: the native call borrows the converted descriptor and format list.
+    unsafe {
+        const value = *desc
+        const count = value.ViewFormatCount
+        const views = copyTextureFormats(value.ViewFormats, count)
+        if count != 0 && isNull(views) { return null<*void>() }
+        var native = DawnTextureDescriptor {
+            NextInChain = null<*void>() Label = dawnText(value.Label)
+            Usage = u64.From(value.Usage)
+            Dimension = convertTextureDimension(value.Dimension)
+            Size = value.Size Format = dawnTextureFormat(value.Format)
+            MipLevelCount = value.MipLevelCount SampleCount = value.SampleCount
+            ViewFormatCount = value.ViewFormatCount ViewFormats = views
+        }
+        const sym = requiredBufferSymbol(cString("wgpuDeviceCreateTexture"))
+        const create = pointerCast<extern c fn(
+            *void, &DawnTextureDescriptor
+        ) *void>(sym)
+        const result = create(bufferNativeDevice(device), &native)
+        releaseBlock(views)
+        return result
+    }
+}
+
+/// Create a Dawn texture view, optionally with a WebKit descriptor.
+/// SAFETY: texture and any non-null descriptor stay live throughout creation.
+extern c fn TextureCreateView(texture *void, desc *WebKitTextureViewDescriptor)
+    *void as wgpuTextureCreateView {
+    // SAFETY: the Dawn entry point receives either null or the matching layout.
+    unsafe {
+        const sym = requiredBufferSymbol(cString("wgpuTextureCreateView"))
+        if isNull(desc) {
+            const create = pointerCast<extern c fn(*void, *void) *void>(sym)
+            return create(texture, null<*void>())
+        }
+        const value = *desc
+        var native = DawnTextureViewDescriptor {
+            NextInChain = null<*void>() Label = dawnText(value.Label)
+            Format = dawnTextureFormat(value.Format)
+            Dimension = convertTextureViewDimension(value.Dimension)
+            BaseMipLevel = value.BaseMipLevel
+            MipLevelCount = value.MipLevelCount
+            BaseArrayLayer = value.BaseArrayLayer
+            ArrayLayerCount = value.ArrayLayerCount
+            Aspect = convertTextureAspect(value.Aspect)
+            Usage = u64.From(value.Usage)
+        }
+        const create = pointerCast<extern c fn(
+            *void, &DawnTextureViewDescriptor
+        ) *void>(sym)
+        return create(texture, &native)
+    }
+}
+
+/// Undo destruction is unsupported for native Dawn textures.
+/// SAFETY: the texture is not dereferenced.
+extern c fn TextureUndestroy(texture *void) void as wgpuTextureUndestroy {}
+
+/// Create a Dawn sampler from a native WebKit descriptor.
+/// SAFETY: device is live, and a descriptor is null or live WebKit storage.
+extern c fn DeviceCreateSampler(device *void, desc *WebKitSamplerDescriptor)
+    *void as wgpuDeviceCreateSampler {
+    // SAFETY: the descriptor and converted label are borrowed only in the call.
+    unsafe {
+        const target = bufferNativeDevice(device)
+        const sym = requiredBufferSymbol(cString("wgpuDeviceCreateSampler"))
+        if isNull(desc) {
+            const create = pointerCast<extern c fn(*void, *void) *void>(sym)
+            return create(target, null<*void>())
+        }
+        const value = *desc
+        const label = copyNativeLabel(value.Label)
+        var native = DawnSamplerDescriptor {
+            NextInChain = null<*void>()
+            Label = countedNativeLabel(value.Label, label)
+            AddressModeU = convertAddressMode(value.AddressModeU)
+            AddressModeV = convertAddressMode(value.AddressModeV)
+            AddressModeW = convertAddressMode(value.AddressModeW)
+            MagFilter = convertFilterMode(value.MagFilter)
+            MinFilter = convertFilterMode(value.MinFilter)
+            MipmapFilter = convertMipmapFilterMode(value.MipmapFilter)
+            LodMinClamp = value.LodMinClamp LodMaxClamp = value.LodMaxClamp
+            Compare = convertCompareFunction(value.Compare)
+            MaxAnisotropy = value.MaxAnisotropy
+        }
+        const create = pointerCast<extern c fn(
+            *void, &DawnSamplerDescriptor
+        ) *void>(sym)
+        const result = create(target, &native)
+        releaseBlock(label)
+        return result
+    }
+}
+
+/// Create a Dawn pipeline layout for borrowed bind group layout handles.
+/// SAFETY: device and descriptor-owned counted handles live through the call.
+extern c fn DeviceCreatePipelineLayout(
+    device *void,
+    desc *WebKitPipelineLayoutDescriptor
+) *void as wgpuDeviceCreatePipelineLayout {
+    // SAFETY: WebKit and Dawn share the representation of native handles.
+    unsafe {
+        const value = *desc
+        var native = DawnPipelineLayoutDescriptor {
+            NextInChain = null<*void>() Label = dawnText(value.Label)
+            BindGroupLayoutCount = value.BindGroupLayoutCount
+            BindGroupLayouts = value.BindGroupLayouts ImmediateSize = 0
+        }
+        const name = cString("wgpuDeviceCreatePipelineLayout")
+        const create = pointerCast<extern c fn(
+            *void, &DawnPipelineLayoutDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        return create(bufferNativeDevice(device), &native)
+    }
+}
+
+/// Create a native Dawn query set.
+/// SAFETY: the live device and WebKit descriptor outlive the native call.
+extern c fn DeviceCreateQuerySet(device *void, desc *WebKitQuerySetDescriptor)
+    *void as wgpuDeviceCreateQuerySet {
+    // SAFETY: the descriptor is initialized and exclusively borrowed by Dawn.
+    unsafe {
+        const value = *desc
+        var native = DawnQuerySetDescriptor {
+            NextInChain = null<*void>() Label = dawnText(value.Label)
+            Type = convertQueryType(value.Type) Count = value.Count
+        }
+        const sym = requiredBufferSymbol(cString("wgpuDeviceCreateQuerySet"))
+        const create = pointerCast<extern c fn(
+            *void, &DawnQuerySetDescriptor
+        ) *void>(sym)
+        return create(bufferNativeDevice(device), &native)
+    }
+}
+
+/// Create a native Dawn command encoder.
+/// SAFETY: device is retained and descriptor is null or valid borrowed memory.
+extern c fn DeviceCreateCommandEncoder(
+    device *void,
+    desc *WebKitCommandEncoderDescriptor
+) *void as wgpuDeviceCreateCommandEncoder {
+    // SAFETY: only the optional borrowed label is passed through to Dawn.
+    unsafe {
+        const label = if isNull(desc) {
+            null<*const u8>()
+        } else {
+            (*desc).Label
+        }
+        var native = DawnCommandEncoderDescriptor {
+            NextInChain = null<*void>() Label = dawnText(label)
+        }
+        const name = cString("wgpuDeviceCreateCommandEncoder")
+        const create = pointerCast<extern c fn(
+            *void, &DawnCommandEncoderDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        return create(bufferNativeDevice(device), &native)
+    }
+}
+
+/// Finish a native Dawn render bundle encoder.
+/// SAFETY: encoder is live and an optional label is borrowed.
+extern c fn RenderBundleEncoderFinish(
+    encoder *void,
+    desc *WebKitRenderBundleDescriptor
+) *void as wgpuRenderBundleEncoderFinish {
+    // SAFETY: the descriptor layout and optional label follow the Dawn ABI.
+    unsafe {
+        const label = if isNull(desc) {
+            null<*const u8>()
+        } else {
+            (*desc).Label
+        }
+        var native = DawnRenderBundleDescriptor {
+            NextInChain = null<*void>() Label = dawnText(label)
+        }
+        const name = cString("wgpuRenderBundleEncoderFinish")
+        const finish = pointerCast<extern c fn(
+            *void, &DawnRenderBundleDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        return finish(encoder, &native)
+    }
+}
+
+/// Finish a native command encoder with an optional WebKit label.
+/// SAFETY: encoder and any supplied descriptor stay live.
+extern c fn CommandEncoderFinish(
+    encoder *void,
+    desc *WebKitCommandBufferDescriptor
+) *void as wgpuCommandEncoderFinish {
+    // SAFETY: the converted descriptor and label stay live through the call.
+    unsafe {
+        var label = null<*u8>()
+        var text = dawnText(null<*const u8>())
+        if !isNull(desc) {
+            const value = (*desc).Label
+            label = copyNativeLabel(value)
+            text = countedNativeLabel(value, label)
+        }
+        var native = DawnCommandBufferDescriptor {
+            NextInChain = null<*void>() Label = text
+        }
+        const name = cString("wgpuCommandEncoderFinish")
+        const finish = pointerCast<extern c fn(
+            *void, &DawnCommandBufferDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        const commands = finish(encoder, &native)
+        releaseBlock(label)
+        return commands
+    }
+}
+
+/// Create a native render bundle encoder from WebKit attachment formats.
+/// SAFETY: device and its descriptor, including the formats, stay live.
+extern c fn DeviceCreateRenderBundleEncoder(
+    device *void,
+    desc *WebKitRenderBundleEncoderDescriptor
+) *void as wgpuDeviceCreateRenderBundleEncoder {
+    // SAFETY: the converted formats and descriptor stay live through creation.
+    unsafe {
+        const value = *desc
+        const formats = copyTextureFormats(
+            value.ColorFormats, value.ColorFormatCount
+        )
+        var native = DawnRenderBundleEncoderDescriptor {
+            NextInChain = null<*void>() Label = dawnText(value.Label)
+            ColorFormatCount = value.ColorFormatCount ColorFormats = formats
+            DepthStencilFormat = dawnTextureFormat(value.DepthStencilFormat)
+            SampleCount = value.SampleCount DepthReadOnly = value.DepthReadOnly
+            StencilReadOnly = value.StencilReadOnly
+        }
+        const name = cString("wgpuDeviceCreateRenderBundleEncoder")
+        const create = pointerCast<extern c fn(
+            *void, &DawnRenderBundleEncoderDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        const result = create(bufferNativeDevice(device), &native)
+        releaseBlock(formats)
+        return result
+    }
+}

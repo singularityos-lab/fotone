@@ -1,0 +1,213 @@
+package fotone.proxy.legacy
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyPluginGetName(unused0 *void) *const u8
+    as webkit_plugin_get_name {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*const u8>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyPluginGetDescription(unused0 *void) *const u8
+    as webkit_plugin_get_description {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*const u8>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyPluginGetPath(unused0 *void) *const u8
+    as webkit_plugin_get_path {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*const u8>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyPluginGetMimeInfoList(unused0 *void) *void
+    as webkit_plugin_get_mime_info_list {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*void>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyMimeInfoGetMimeType(unused0 *void) *const u8
+    as webkit_mime_info_get_mime_type {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*const u8>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyMimeInfoGetDescription(unused0 *void) *const u8
+    as webkit_mime_info_get_description {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*const u8>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyMimeInfoGetExtensions(unused0 *void) *void
+    as webkit_mime_info_get_extensions {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*void>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyInstallMissingMediaPluginsPermissionRequestGetDescription(
+    unused0 *void
+) *const u8
+    as webkit_install_missing_media_plugins_permission_request_get_description {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*const u8>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyFrameGetJavascriptGlobalContext(unused0 *void) *void
+    as webkit_frame_get_javascript_global_context {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*void>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyFrameGetJavascriptContextForScriptWorld(
+    unused0 *void,
+    unused1 *void
+) *void
+    as webkit_frame_get_javascript_context_for_script_world {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*void>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyFrameGetJsValueForDomObject(
+    unused0 *void,
+    unused1 *void
+) *void
+    as webkit_frame_get_js_value_for_dom_object {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*void>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyFrameGetJsValueForDomObjectInScriptWorld(
+    unused0 *void,
+    unused1 *void,
+    unused2 *void
+) *void
+    as webkit_frame_get_js_value_for_dom_object_in_script_world {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*void>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyWebHitTestResultGetNode(unused0 *void) *void
+    as webkit_web_hit_test_result_get_node {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*void>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyWebPageGetDomDocument(unused0 *void) *void
+    as webkit_web_page_get_dom_document {
+    // SAFETY: this unavailable API returns a null pointer.
+    unsafe { return null<*void>() }
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacySecurityOriginIsOpaque(unused0 *void) i32
+    as webkit_security_origin_is_opaque {
+    0
+}
+
+/// Keep the legacy return value for an unavailable feature.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyInputMethodContextFilterKeyEvent(
+    unused0 *void,
+    unused1 *void
+) i32
+    as webkit_input_method_context_filter_key_event {
+    0
+}
+
+/// Return the borrowed legacy MIME record.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyMimeInfoRef(info *void) *void
+    as webkit_mime_info_ref {
+    info
+}
+
+/// Accept release of a borrowed legacy MIME record.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyMimeInfoUnref(unused *void) void
+    as webkit_mime_info_unref {}
+
+/// Forward the GTK3 request to WPE.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyWebExtensionGetPage(extension *void, id u64) *void
+    as webkit_web_extension_get_page {
+    // SAFETY: the upstream symbol has the declared native signature.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_web_process_extension_get_page"))
+        const invoke = pointerCast<extern c fn(*void, u64) *void>(address)
+        return invoke(extension, id)
+    }
+}
+
+/// Forward the GTK3 request to WPE.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyWebExtensionSendMessageToContext(
+    extension *void,
+    message *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void
+    as webkit_web_extension_send_message_to_context {
+    // SAFETY: the upstream symbol has the declared native signature.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_web_process_extension_send_message_to_context"))
+        const invoke = pointerCast<extern c fn(
+            *void,
+            *void,
+            *void,
+            extern c fn(*void, *void, *void) void,
+            *void
+        ) void>(address)
+        invoke(extension, message, cancel, callback, data)
+    }
+}
+
+/// Forward the GTK3 request to WPE.
+/// SAFETY: arguments follow the public GTK3 ABI.
+extern c fn LegacyWebExtensionSendMessageToContextFinish(
+    extension *void,
+    result *void,
+    errorOut **void
+) *void
+    as webkit_web_extension_send_message_to_context_finish {
+    // SAFETY: the upstream symbol has the declared native signature.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_web_process_extension_send_message_to_context_finish"))
+        const invoke = pointerCast<extern c fn(
+            *void,
+            *void,
+            **void
+        ) *void>(address)
+        return invoke(extension, result, errorOut)
+    }
+}

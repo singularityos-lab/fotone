@@ -1,7 +1,6 @@
 const std = @import("std");
 
 pub const FLAG_8BIT: u32 = 1 << 2;
-pub const REF_STEP: u32 = 2;
 
 pub const StringImpl = extern struct {
     refs: u32,
@@ -66,60 +65,24 @@ pub fn ConstSpan(comptime T: type) type {
     };
 }
 
+extern fn fotone_webgpu_wtf_encode(?*const StringImpl, ?[*]u8) usize;
+extern fn fotone_webgpu_wtf_drop(*String) void;
+extern fn fotone_webgpu_wtf_from_utf8(*String, ?[*]const u8, usize) void;
+
 pub fn utf8(gpa: std.mem.Allocator, s: String) ![:0]u8 {
-    const impl = s.impl orelse return gpa.dupeZ(u8, "");
-    const data = impl.data orelse return gpa.dupeZ(u8, "");
-    if (impl.hash_flags & FLAG_8BIT != 0) {
-        const bytes: [*]const u8 = @ptrCast(data);
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(gpa);
-        for (bytes[0..impl.len]) |ch| {
-            if (ch < 0x80) {
-                try out.append(gpa, ch);
-            } else {
-                try out.append(gpa, 0xc0 | (ch >> 6));
-                try out.append(gpa, 0x80 | (ch & 0x3f));
-            }
-        }
-        return out.toOwnedSliceSentinel(gpa, 0);
-    }
-    const units: [*]const u16 = @ptrCast(@alignCast(data));
-    return std.unicode.utf16LeToUtf8AllocZ(gpa, units[0..impl.len]) catch |e| switch (e) {
-        error.OutOfMemory => e,
-        else => gpa.dupeZ(u8, ""),
-    };
+    const size = fotone_webgpu_wtf_encode(s.impl, null);
+    const out = try gpa.allocSentinel(u8, size, 0);
+    if (size != 0) _ = fotone_webgpu_wtf_encode(s.impl, out.ptr);
+    return out;
 }
 
 pub fn deref(s: *String) void {
-    const impl = s.impl orelse return;
-    s.impl = null;
-    const old = @atomicRmw(u32, &impl.refs, .Sub, REF_STEP, .monotonic);
-    if (old == REF_STEP) destroy(impl);
-}
-
-const DESTROY = "_ZN3WTF10StringImpl7destroyEPS0_";
-const FROM_UTF8 = "_ZN3WTF6String33fromUTF8ReplacingInvalidSequencesESt4spanIKDuLm18446744073709551615EE";
-
-fn lookup(comptime F: type, comptime name: []const u8) ?*const F {
-    const S = struct {
-        const symbol = name;
-        var p = std.atomic.Value(?*const anyopaque).init(null);
-    };
-    if (S.p.load(.acquire)) |p| return @ptrCast(@alignCast(p));
-    const p = std.c.dlsym(null, @ptrCast((name ++ "\x00").ptr)) orelse return null;
-    S.p.store(p, .release);
-    return @ptrCast(@alignCast(p));
-}
-
-fn destroy(impl: *StringImpl) void {
-    const f = lookup(fn (*StringImpl) callconv(.c) void, DESTROY) orelse return;
-    f(impl);
+    fotone_webgpu_wtf_drop(s);
 }
 
 pub fn fromUtf8(text: []const u8) String {
     var s: String = .{};
-    const f = lookup(fn (*String, ?[*]const u8, usize) callconv(.c) *String, FROM_UTF8) orelse return s;
-    _ = f(&s, if (text.len == 0) null else text.ptr, text.len);
+    fotone_webgpu_wtf_from_utf8(&s, if (text.len == 0) null else text.ptr, text.len);
     return s;
 }
 

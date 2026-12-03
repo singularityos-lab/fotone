@@ -1,6 +1,7 @@
 package fotone.streams
 
 /// Response fields read by the CLI after a batch is fetched.
+@layout(c)
 struct ResponseState {
     /// Bytes retained by the response body allocator.
     Bytes usize
@@ -10,33 +11,87 @@ struct ResponseState {
     Ok bool
 }
 
-extern c fn parseResponseStatus(name String, value String, current u16) u16
-    as fotone_net_response_status
-extern c fn appendResponse(response *void, data *const u8, size usize) bool
-    as fotone_h3_response_append
-
-/// Update the response status from a header.
-extern c fn RecordResponseHeader(
-    &state ResponseState,
-    name String,
-    value String
-) void as fotone_h3_response_header {
-    state.Status = parseResponseStatus(name, value, state.Status)
+/// One buffered response owned by the CLI batch.
+@layout(c)
+struct BufferedResponse {
+    /// Status, completion and body length.
+    State ResponseState
+    /// Retained body bytes.
+    Body *u8
+    /// Allocated body capacity.
+    Capacity usize
 }
 
-/// Count bytes only after the arena accepts the entire chunk.
-/// SAFETY: data borrows size readable bytes for the append.
-extern c fn RecordResponseBody(
-    &state ResponseState,
-    response *void,
-    data *const u8,
-    size usize
-) void as fotone_h3_response_body {
-    if appendResponse(response, data, size) { state.Bytes += size }
+extern c fn parseResponseStatus(
+    &name HeaderText,
+    &value HeaderText,
+    current u16
+) u16 as fotone_net_response_status
+
+fn bufferResponse(&response BufferedResponse, data *const u8, size usize) void {
+    const length = response.State.Bytes
+    const maximum usize = 18446744073709551615
+    if size == 0 || size > maximum - length { return }
+    const needed = length + size
+    // SAFETY: this response owns the body and data borrows size bytes.
+    unsafe {
+        if needed > response.Capacity {
+            const extra = needed / 2 + 128
+            const capacity = if extra > maximum - needed {
+                maximum
+            } else {
+                needed + extra
+            }
+            const grown = resizeNative(response.Body, capacity)
+            if isNull(grown) { return }
+            response.Body = pointerCast<*u8>(grown)
+            response.Capacity = capacity
+        }
+        discard copyAddress(response.Body + length, data, size)
+        response.State.Bytes = needed
+    }
+}
+
+fn responseContext(context usize) *BufferedResponse {
+    // SAFETY: context identifies the response owned by the active batch.
+    unsafe { return pointerCast<*BufferedResponse>(transportAddress(context)) }
+}
+
+/// Update the buffered response status from the received header pair.
+extern c fn batchHeader(
+    context usize,
+    name *const u8,
+    nameLength usize,
+    value *const u8,
+    valueLength usize
+) void as fotone_h3_batch_header {
+    var key = HeaderText { Data = name Count = nameLength Owned = 0 }
+    var field = HeaderText { Data = value Count = valueLength Owned = 0 }
+    // SAFETY: the batch retains the context and both strings are borrowed.
+    unsafe {
+        const response = responseContext(context)
+        const current = (*response).State.Status
+        const status = parseResponseStatus(&key, &field, current)
+        (*response).State.Status = status
+    }
+}
+
+/// Copy a chunk into the response body while the native buffer is borrowed.
+extern c fn batchData(context usize, bytes *const u8, length usize) void
+as fotone_h3_batch_data {
+    // SAFETY: the batch retains the context throughout the request.
+    unsafe {
+        const response = responseContext(context)
+        bufferResponse(&(*response), bytes, length)
+    }
 }
 
 /// Record the final stream outcome.
-extern c fn RecordResponseDone(&state ResponseState, ok bool) void
-    as fotone_h3_response_done {
-    state.Ok = ok
+extern c fn batchDone(context usize, ok bool) void
+as fotone_h3_batch_done {
+    // SAFETY: the batch retains the context throughout the request.
+    unsafe {
+        const response = responseContext(context)
+        (*response).State.Ok = ok
+    }
 }

@@ -1,0 +1,215 @@
+package fotone.webview
+
+import std.json as json
+import std.text as text
+
+enum rulePattern {
+    Default
+    URL(String)
+    Regex(String)
+}
+
+fn rulePatternValue($value json.Value, regex bool) Result<rulePattern, bool> {
+    match value {
+        Text(value): {
+            if regex { return .Ok(.Regex(value)) }
+            return .Ok(.URL(value))
+        }
+        _: .Err(false)
+    }
+}
+
+fn takeRulePattern(&condition json.Object) Result<rulePattern, bool> {
+    const url = condition.Take("urlFilter")
+    const regex = condition.Take("regexFilter")
+    match url {
+        Some(value): {
+            match regex {
+                Some(_): { return .Err(false) }
+                None: { return rulePatternValue($value, false) }
+            }
+        }
+        None: {}
+    }
+    match regex {
+        Some(value): rulePatternValue($value, true)
+        None: .Ok(.Default)
+    }
+}
+
+fn appendRuleURL(out *void, filter String) bool {
+    const source = newRuleBuffer()
+    ruleAppend(source, filter)
+    // SAFETY: the live GString holds the filter bytes through the call.
+    unsafe {
+        const buffer = pointerCast<*RuleBuffer>(source)
+        const valid = WriteRulePattern(out, (*buffer).Data, (*buffer).Length)
+        discard devtoolsFreeString(source, 1)
+        return valid
+    }
+}
+
+fn appendRuleRegex(out *void, regex String) bool {
+    var index u64 = 0
+    const length = text.ByteLen(regex)
+    while index < length {
+        const byte = text.ByteAt(regex, index) else { return false }
+        if byte == 124 || byte == 123 return false
+        if byte == 34 || byte == 92 { ruleByte(out, 92) }
+        ruleByte(out, byte)
+        index += 1
+    }
+    true
+}
+
+fn writeRulePattern(
+    out *void,
+    pattern rulePattern,
+    domain String,
+    hasDomain bool
+) bool {
+    match pattern {
+        URL(filter): !hasDomain && appendRuleURL(out, filter)
+        Regex(regex): !hasDomain && appendRuleRegex(out, regex)
+        Default: {
+            if hasDomain {
+                if text.ByteLen(domain) > 257 return false
+                return appendRuleURL(out, "||" + domain + "^")
+            }
+            // SAFETY: the string literal is NUL-terminated.
+            unsafe { ruleRaw(out, cString(".*")) }
+            return true
+        }
+    }
+}
+
+fn writeRuleURLFilter(
+    out *void,
+    pattern rulePattern,
+    allowAll bool,
+    domain String,
+    hasDomain bool
+) bool {
+    ruleField(out, "url-filter")
+    if allowAll {
+        ruleText(out, ".*")
+        ruleByte(out, 44)
+        ruleField(out, "if-top-url")
+        ruleByte(out, 91)
+    }
+    ruleByte(out, 34)
+    if !writeRulePattern(out, pattern, domain, hasDomain) return false
+    ruleByte(out, 34)
+    if allowAll { ruleByte(out, 93) }
+    true
+}
+
+fn ruleDomainList(
+    out *void,
+    name String,
+    $entries own json.Array
+) bool {
+    var remaining = $entries
+    ruleByte(out, 44)
+    ruleField(out, name)
+    ruleByte(out, 91)
+    var first = true
+    while remaining.Len() > 0 {
+        match remaining.PopFront() {
+            Some(entry): match entry {
+                Text(domain): {
+                    if text.ByteLen(domain) > 255 return false
+                    if !first { ruleByte(out, 44) }
+                    ruleText(out, "*" + domain)
+                    first = false
+                }
+                _: { return false }
+            }
+            None: { break }
+        }
+    }
+    ruleByte(out, 93)
+    true
+}
+
+fn ruleDomainField(
+    &condition json.Object,
+    primary String,
+    alternate String
+) Option<own json.Array> {
+    match arrayField(&condition, primary) {
+        Some(items): .Some(items)
+        None: arrayField(&condition, alternate)
+    }
+}
+
+fn writeRuleDomains(out *void, &condition json.Object) bool {
+    const included = ruleDomainField(&condition, "initiatorDomains", "domains")
+    const excluded = ruleDomainField(&condition, "excludedInitiatorDomains",
+        "excludedDomains")
+    match included {
+        Some(entries): match excluded {
+            Some(_): { return false }
+            None: { return ruleDomainList(out, "if-domain", $entries) }
+        }
+        None: {}
+    }
+    match excluded {
+        Some(entries): ruleDomainList(out, "unless-domain", $entries)
+        None: true
+    }
+}
+
+fn writeRuleLoadType(out *void, &condition json.Object) bool {
+    match condition.Take("domainType") {
+        Some(value): match value {
+            Text(name): {
+                ruleByte(out, 44)
+                ruleField(out, "load-type")
+                ruleByte(out, 91)
+                const firstParty = text.Equal(name, "firstParty")
+                ruleText(out, "first-party" if firstParty else "third-party")
+                ruleByte(out, 93)
+                return true
+            }
+            _: { return false }
+        }
+        None: true
+    }
+}
+
+fn unsupportedRuleCondition(&condition json.Object) bool {
+    const fields [4]String = ["excludedRequestDomains",
+        "excludedRequestMethods", "excludedTabIds", "tabIds"]
+    for field in fields {
+        match condition.Take(field) {
+            Some(_): { return true }
+            None: {}
+        }
+    }
+    false
+}
+
+fn writeRuleConditions(out *void, &condition json.Object, allowAll bool) bool {
+    match condition.Take("isUrlFilterCaseSensitive") {
+        Some(value): match value {
+            Bool(true): {
+                ruleByte(out, 44)
+                ruleField(out, "url-filter-is-case-sensitive")
+                // SAFETY: the string literal is NUL-terminated.
+                unsafe { ruleRaw(out, cString("true")) }
+            }
+            _: {}
+        }
+        None: {}
+    }
+    if !writeRuleDomains(out, &condition) return false
+    if !allowAll && !writeRuleResources(out, &condition) return false
+    writeRuleLoadType(out, &condition)
+}
+
+fn writeRuleMethod(out *void, method String) void {
+    ruleByte(out, 44)
+    ruleField(out, "request-method")
+    ruleText(out, method)
+}

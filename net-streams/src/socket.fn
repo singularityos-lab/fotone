@@ -27,6 +27,7 @@ struct AddressList {
 }
 
 /// Socket endpoint buffers and lengths owned by one connection.
+@layout(c)
 struct SocketState {
     /// Connected UDP file descriptor, or -1 before adoption.
     Fd i32
@@ -42,7 +43,6 @@ struct SocketState {
     Port u16
 }
 
-extern c fn connectionSocket(conn usize) *SocketState as fotone_conn_socket
 extern c fn lookupAddresses(
     name *const u8,
     portText *const u8,

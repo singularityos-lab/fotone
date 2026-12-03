@@ -1,0 +1,195 @@
+package fotone.webgpu
+
+fn passTimestampWrites(source *const void) DawnPassTimestampWrites {
+    // SAFETY: render and compute timestamp layouts are identical in WebKit.
+    unsafe {
+        var native = DawnPassTimestampWrites {
+            NextInChain = null<*void>() QuerySet = null<*void>()
+            BeginningOfPassWriteIndex = 0 EndOfPassWriteIndex = 0
+        }
+        if !isNull(source) {
+            const value = *pointerCast<*const WebKitPassTimestampWrites>(source)
+            native.QuerySet = value.QuerySet
+            native.BeginningOfPassWriteIndex = value.BeginningOfPassWriteIndex
+            native.EndOfPassWriteIndex = value.EndOfPassWriteIndex
+        }
+        return native
+    }
+}
+
+fn passDepthStencil(source *const void) DawnRenderPassDepthStencilAttachment {
+    // SAFETY: a present attachment and its handles are live during conversion.
+    unsafe {
+        if isNull(source) {
+            return DawnRenderPassDepthStencilAttachment {
+                NextInChain = null<*void>() View = null<*void>()
+                DepthLoadOp = 0 DepthStoreOp = 0 DepthClearValue = 0.0
+                DepthReadOnly = 0 StencilLoadOp = 0 StencilStoreOp = 0
+                StencilClearValue = 0 StencilReadOnly = 0
+            }
+        }
+        const value = *pointerCast<
+            *const WebKitRenderPassDepthStencilAttachment
+        >(source)
+        return DawnRenderPassDepthStencilAttachment {
+            NextInChain = null<*void>()
+            View = lookupBindingView(value.View, value.Texture)
+            DepthLoadOp = convertLoadOp(value.DepthLoadOp)
+            DepthStoreOp = convertStoreOp(value.DepthStoreOp)
+            DepthClearValue = value.DepthClearValue
+            DepthReadOnly = value.DepthReadOnly
+            StencilLoadOp = convertLoadOp(value.StencilLoadOp)
+            StencilStoreOp = convertStoreOp(value.StencilStoreOp)
+            StencilClearValue = value.StencilClearValue
+            StencilReadOnly = value.StencilReadOnly
+        }
+    }
+}
+
+fn passColorAttachment(value WebKitRenderPassColorAttachment)
+    DawnRenderPassColorAttachment {
+    // SAFETY: any generated view retains the borrowed attachment texture.
+    unsafe {
+        const depth u32 = if value.DepthSlice.Engaged {
+            value.DepthSlice.Value
+        } else {
+            4294967295
+        }
+        return DawnRenderPassColorAttachment {
+            NextInChain = null<*void>()
+            View = lookupBindingView(value.View, value.Texture)
+            DepthSlice = depth
+
+            ResolveTarget = lookupBindingView(
+                value.ResolveTarget, value.ResolveTexture
+            )
+            LoadOp = convertLoadOp(value.LoadOp)
+            StoreOp = convertStoreOp(value.StoreOp)
+            ClearValue = value.ClearValue
+        }
+    }
+}
+
+/// Begin a Dawn compute pass with an optional WebKit descriptor.
+/// SAFETY: the encoder and descriptor stay live through the call.
+extern c fn EncoderBeginComputePass(
+    encoder *void,
+    desc *WebKitComputePassDescriptor
+) *void as wgpuCommandEncoderBeginComputePass {
+    // SAFETY: the converted descriptor and label stay live.
+    unsafe {
+        var bytes = null<*u8>()
+        var label = dawnText(null<*const u8>())
+        var source = null<*const void>()
+        if !isNull(desc) {
+            const value = *desc
+            bytes = copyNativeLabel(value.Label)
+            label = countedNativeLabel(value.Label, bytes)
+            source = value.TimestampWrites
+        }
+        var writes = passTimestampWrites(source)
+        const times = if isNull(source) {
+            null<*const void>()
+        } else {
+            pointerCast<*const void>(&writes)
+        }
+        var native = DawnComputePassDescriptor {
+            NextInChain = null<*void>() Label = label TimestampWrites = times
+        }
+        const name = cString("wgpuCommandEncoderBeginComputePass")
+        const begin = pointerCast<extern c fn(
+            *void, &DawnComputePassDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        const result = begin(encoder, &native)
+        releaseBlock(bytes)
+        return result
+    }
+}
+
+/// Begin a Dawn render pass from WebKit attachments and timestamp writes.
+/// SAFETY: the encoder and descriptor stay live through the call.
+extern c fn EncoderBeginRenderPass(
+    encoder *void,
+    desc *WebKitRenderPassDescriptor
+) *void as wgpuCommandEncoderBeginRenderPass {
+    // SAFETY: converted attachment views and chained records outlive creation.
+    unsafe {
+        const value = *desc
+        const count = bindingCount(
+            value.ColorAttachments, value.ColorAttachmentCount
+        )
+        const storage = allocateBindingEntries(
+            count, sizeOf<DawnRenderPassColorAttachment>()
+        )
+        if count != 0 && isNull(storage) { return null<*void>() }
+        const source = pointerCast<*const WebKitRenderPassColorAttachment>(
+            value.ColorAttachments
+        )
+        const colors = pointerCast<*DawnRenderPassColorAttachment>(storage)
+        var index usize = 0
+        while index < count {
+            *(colors + index) = passColorAttachment(*(source + index))
+            index += 1
+        }
+        var draws = DawnRenderPassMaxDrawCount {
+            Chain = DawnChainedStruct { Next = null<*void>() SType = 3 }
+            MaxDrawCount = value.MaxDrawCount
+        }
+        var depth = passDepthStencil(value.DepthStencilAttachment)
+        const stencil = if isNull(value.DepthStencilAttachment) {
+            null<*const void>()
+        } else {
+            pointerCast<*const void>(&depth)
+        }
+        var writes = passTimestampWrites(value.TimestampWrites)
+        const times = if isNull(value.TimestampWrites) {
+            null<*const void>()
+        } else {
+            pointerCast<*const void>(&writes)
+        }
+        var native = DawnRenderPassDescriptor {
+            NextInChain = pointerCast<*void>(&draws)
+            Label = dawnText(value.Label)
+            ColorAttachmentCount = count ColorAttachments = storage
+            DepthStencilAttachment = stencil
+            OcclusionQuerySet = value.OcclusionQuerySet
+            TimestampWrites = times
+        }
+        const name = cString("wgpuCommandEncoderBeginRenderPass")
+        const begin = pointerCast<extern c fn(
+            *void, &DawnRenderPassDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        const result = begin(encoder, &native)
+        if !isNull(value.DepthStencilAttachment) {
+            const attachment = value.DepthStencilAttachment
+            const original = *pointerCast<
+                *const WebKitRenderPassDepthStencilAttachment
+            >(attachment)
+            releaseBindingView(original.View, depth.View)
+        }
+        index = 0
+        while index < count {
+            const original = *(source + index)
+            const converted = *(colors + index)
+            releaseBindingView(original.View, converted.View)
+            releaseBindingView(original.ResolveTarget, converted.ResolveTarget)
+            index += 1
+        }
+        releaseBlock(storage)
+        return result
+    }
+}
+
+/// Set a live render pass's blend color.
+/// SAFETY: the render pass and borrowed color stay live through the call.
+extern c fn RenderPassBlendConstant(encoder *void, color *PassColor)
+    void as wgpuRenderPassEncoderSetBlendConstant {
+    // SAFETY: the pinned WebKit and Dawn colors share the same native layout.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderSetBlendConstant")
+        const set = pointerCast<extern c fn(*void, *PassColor) void>(
+            requiredBufferSymbol(name)
+        )
+        set(encoder, color)
+    }
+}

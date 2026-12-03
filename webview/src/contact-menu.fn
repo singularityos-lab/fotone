@@ -1,0 +1,224 @@
+package fotone.webview
+
+extern c fn contactDictionaryEntry(key *void, value *void)
+*void as g_variant_new_dict_entry
+extern c fn contactValueVariant(value *void) *void as g_variant_new_variant
+
+/// A card dictionary key and its JavaScript argument name.
+struct ContactLabel {
+    /// Key in the menu's vCard dictionary.
+    Key *const u8
+    /// Field as passed to WebKit's function.
+    Argument *const u8
+}
+
+fn setContactLabel(
+    label *ContactLabel,
+    key *const u8,
+    argument *const u8
+) void {
+    // SAFETY: labels points to an initialized or writable table slot.
+    unsafe { *label = ContactLabel { Key = key Argument = argument } }
+}
+
+fn newContactLabels() *ContactLabel {
+    // SAFETY: the aligned block holds ten consecutive ContactLabel records.
+    unsafe {
+        const labels = pointerCast<*ContactLabel>(
+            nativeAllocate(10 * sizeOf<ContactLabel>()))
+        setContactLabel(labels, cString("name"), cString("name"))
+        setContactLabel(labels + 1, cString("given-name"), cString("given"))
+        setContactLabel(labels + 2, cString("family-name"), cString("family"))
+        setContactLabel(labels + 3, cString("email"), cString("email"))
+        setContactLabel(labels + 4, cString("tel"), cString("tel"))
+        setContactLabel(labels + 5, cString("organization"),
+            cString("organization"))
+        setContactLabel(labels + 6, cString("street-address"),
+            cString("street"))
+        setContactLabel(labels + 7, cString("address-level2"),
+            cString("city"))
+        setContactLabel(labels + 8, cString("postal-code"), cString("postal"))
+        setContactLabel(labels + 9, cString("country-name"),
+            cString("country"))
+        return labels
+    }
+}
+
+fn contactVariant(card *void, labels *ContactLabel) *void {
+    // SAFETY: the builder takes the entries and GLib copies each value.
+    unsafe {
+        const fields = portalBuilder(contextVariantType(cString("a{ss}")))
+        var field usize = 0
+        while field < 10 {
+            const span = contactField(card, field)
+            if span.Count != 0 {
+                const value = permissionPrefix(span.Bytes, span.Count)
+                const key = contextVariantString((*(labels + field)).Key)
+                const item = contextVariantString(value)
+                nativeFree(value)
+                portalAdd(fields, contactDictionaryEntry(key, item))
+            }
+            field += 1
+        }
+        const result = portalBuild(fields)
+        portalFreeBuilder(fields)
+        return result
+    }
+}
+
+fn contactArguments(card *void) *void {
+    // SAFETY: the action supplies an a{ss} target valid for this callback.
+    unsafe {
+        const arguments = portalBuilder(contextVariantType(cString("a{sv}")))
+        const stringType = contextVariantType(cString("s"))
+        const labels = newContactLabels()
+        var field usize = 0
+        while field < 10 {
+            const label = *(labels + field)
+            const value = portalLookupValue(card, label.Key, stringType)
+            var string = value
+            if isNull(value) { string = contextVariantString(cString("")) }
+            const entry = contactDictionaryEntry(
+                contextVariantString(label.Argument),
+                contactValueVariant(string))
+            if !isNull(value) { accentVariantUnref(value) }
+            portalAdd(arguments, entry)
+            field += 1
+        }
+        nativeFree(labels)
+        const result = portalBuild(arguments)
+        portalFreeBuilder(arguments)
+        return result
+    }
+}
+
+/// Fill the active form from the selected contact.
+/// SAFETY: card is a borrowed a{ss} action target and web is live.
+extern c fn FillContact(act *void, card *void, web *void)
+void as fotone_fill_contact {
+    if isNull(card) return
+    // SAFETY: WebKit copies the script and takes its floating arguments.
+    unsafe {
+        const script = contactFillScript()
+        const data = (*pointerCast<*RuleBuffer>(script)).Data
+        const none = null<*void>()
+        extensionDispatch(web, data, -1, contactArguments(card),
+            cString("fotone-contacts"), null<*const u8>(), none,
+            null<extern c fn(*void, *void, *void) void>(), none)
+        ReleaseRuleBuffer(script)
+    }
+}
+
+fn addContextContacts(group *void, model *void, web *void) void {
+    if isNull(web) return
+    // SAFETY: the menu copies each target and the action borrows its view.
+    unsafe {
+        const cards = ruleArray(nativeFree)
+        loadContacts(cards)
+        const count = ptrArrayLength(cards)
+        if count == 0 {
+            ruleArrayFree(cards)
+            return
+        }
+        const act = contextAction(cString("contact-fill"),
+            contextVariantType(cString("a{ss}")))
+        connectContextAction(act, web, FillContact)
+        notificationAddAction(group, act)
+        nativeUnref(act)
+        const submenu = contextNewMenu()
+        const labels = newContactLabels()
+        var i usize = 0
+        while i < count {
+            const card = ptrArrayAt(cards, i)
+            const name = contactField(card, 0)
+            const label = permissionPrefix(name.Bytes, name.Count)
+            const item = contextMenuItem(label, null<*const u8>())
+            contextSetTarget(item, cString("ctx.contact-fill"),
+                contactVariant(card, labels))
+            contextAppendItem(submenu, item)
+            nativeUnref(item)
+            nativeFree(label)
+            i += 1
+        }
+        nativeFree(labels)
+        ruleArrayFree(cards)
+        const section = contextNewMenu()
+        const title = formTranslate(cString("fotone"),
+            cString("Fill from Contacts"))
+        contextAppendSubmenu(section, title, submenu)
+        contextSection(model, null<*const u8>(), section)
+        nativeUnref(section)
+        nativeUnref(submenu)
+    }
+}
+
+
+fn contactFillScript() *void {
+    // SAFETY: GLib copies the terminated fragments into a new buffer.
+    unsafe {
+        const script = newRuleBuffer()
+        ruleRaw(script, cString("const card = { name, 'given-name': "))
+        ruleRaw(script, cString("given, 'family-name': family, email, "))
+        ruleRaw(script, cString("tel,\n"))
+        ruleRaw(script, cString("  organization, 'street-address': "))
+        ruleRaw(script, cString("street, 'address-level2': city, "))
+        ruleRaw(script, cString("'postal-code': postal, "))
+        ruleRaw(script, cString("'country-name': country };\n"))
+        ruleRaw(script, cString("const rules = [[\"given-name\", "))
+        ruleRaw(script, cString("/first|given|fname|nome/], "))
+        ruleRaw(script, cString("[\"family-name\", "))
+        ruleRaw(script, cString("/last|family|surname|lname|cognome/],\n"))
+        ruleRaw(script, cString("  [\"email\", /mail/], [\"tel\", "))
+        ruleRaw(script, cString("/phone|tel|mobile|cell/], "))
+        ruleRaw(script, cString("[\"organization\", "))
+        ruleRaw(script, cString("/company|organi[sz]ation|org\\b/],\n"))
+        ruleRaw(script, cString("  [\"street-address\", "))
+        ruleRaw(script, cString("/street|address|addr|indirizzo/], "))
+        ruleRaw(script, cString("[\"address-level2\", "))
+        ruleRaw(script, cString("/city|town|citta/],\n"))
+        ruleRaw(script, cString("  [\"postal-code\", "))
+        ruleRaw(script, cString("/zip|postal|postcode|\\bcap\\b/], "))
+        ruleRaw(script, cString("[\"country-name\", "))
+        ruleRaw(script, cString("/country|paese|nazione/], [\"name\", "))
+        ruleRaw(script, cString("/name/]];\n"))
+        ruleRaw(script, cString("const pick = (f) => {\n"))
+        ruleRaw(script, cString("  const a = "))
+        ruleRaw(script, cString("(f.getAttribute(\"autocomplete\") || "))
+        ruleRaw(script, cString("\"\").toLowerCase().split(/\\s+/).pop();"))
+        ruleRaw(script, cString("\n"))
+        ruleRaw(script, cString("  if (card[a]) return a;\n"))
+        ruleRaw(script, cString("  const t = (f.type || "))
+        ruleRaw(script, cString("\"\").toLowerCase();\n"))
+        ruleRaw(script, cString("  if (t === \"email\" || t === \"tel\") "))
+        ruleRaw(script, cString("return t;\n"))
+        ruleRaw(script, cString("  const n = ((f.name || \"\") + \" \" + "))
+        ruleRaw(script, cString("(f.id || \"\") + \" \" + (f.placeholder "))
+        ruleRaw(script, cString("|| \"\")).toLowerCase();\n"))
+        ruleRaw(script, cString("  for (const [k, re] of rules) if "))
+        ruleRaw(script, cString("(re.test(n)) return k;\n"))
+        ruleRaw(script, cString("  return null;\n"))
+        ruleRaw(script, cString("};\n"))
+        ruleRaw(script, cString("const el = document.activeElement;\n"))
+        ruleRaw(script, cString("const root = (el && (el.form || "))
+        ruleRaw(script, cString("el.closest(\"form\"))) || document;\n"))
+        ruleRaw(script, cString("let filled = 0;\n"))
+        ruleRaw(script, cString("for (const f of "))
+        ruleRaw(script, cString("root.querySelectorAll(\"input, "))
+        ruleRaw(script, cString("textarea\")) {\n"))
+        ruleRaw(script, cString("  if (f.value || f.disabled || "))
+        ruleRaw(script, cString("f.readOnly || [\"hidden\", \"password\", "))
+        ruleRaw(script, cString("\"checkbox\", \"radio\", \"submit\", "))
+        ruleRaw(script, cString("\"button\"].includes(f.type)) continue;\n"))
+        ruleRaw(script, cString("  const k = pick(f);\n"))
+        ruleRaw(script, cString("  if (!k || !card[k]) continue;\n"))
+        ruleRaw(script, cString("  f.value = card[k];\n"))
+        ruleRaw(script, cString("  f.dispatchEvent(new Event(\"input\", "))
+        ruleRaw(script, cString("{ bubbles: true }));\n"))
+        ruleRaw(script, cString("  f.dispatchEvent(new Event(\"change\", "))
+        ruleRaw(script, cString("{ bubbles: true }));\n"))
+        ruleRaw(script, cString("  filled++;\n"))
+        ruleRaw(script, cString("}\n"))
+        ruleRaw(script, cString("return filled;"))
+        return script
+    }
+}

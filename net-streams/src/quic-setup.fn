@@ -1,0 +1,253 @@
+package fotone.streams
+
+extern c fn cryptoClientInitial(conn *void, user *void) i32
+as ngtcp2_crypto_client_initial_cb
+
+extern c fn cryptoReceive(
+    conn *void,
+    level u32,
+    offset u64,
+    data *const u8,
+    size usize,
+    user *void
+) i32
+as ngtcp2_crypto_recv_crypto_data_cb
+
+extern c fn cryptoEncrypt(
+    dest *u8,
+    aead *const void,
+    context *const void,
+    plain *const u8,
+    plainSize usize,
+    nonce *const u8,
+    nonceSize usize,
+    aad *const u8,
+    aadSize usize
+) i32
+as ngtcp2_crypto_encrypt_cb
+
+extern c fn cryptoDecrypt(
+    dest *u8,
+    aead *const void,
+    context *const void,
+    cipher *const u8,
+    cipherSize usize,
+    nonce *const u8,
+    nonceSize usize,
+    aad *const u8,
+    aadSize usize
+) i32
+as ngtcp2_crypto_decrypt_cb
+
+extern c fn cryptoMask(
+    dest *u8,
+    cipher *const void,
+    context *const void,
+    sample *const u8
+) i32
+as ngtcp2_crypto_hp_mask_cb
+
+extern c fn cryptoRetry(conn *void, packet *const void, user *void) i32
+as ngtcp2_crypto_recv_retry_cb
+
+extern c fn cryptoUpdate(
+    conn *void,
+    receiveSecret *u8,
+    sendSecret *u8,
+    receiveContext *void,
+    receiveIv *u8,
+    sendContext *void,
+    sendIv *u8,
+    previousReceive *const u8,
+    previousSend *const u8,
+    size usize,
+    user *void
+) i32
+as ngtcp2_crypto_update_key_cb
+
+extern c fn cryptoDeleteAead(conn *void, context *void, user *void) void
+as ngtcp2_crypto_delete_crypto_aead_ctx_cb
+
+extern c fn cryptoDeleteCipher(conn *void, context *void, user *void) void
+as ngtcp2_crypto_delete_crypto_cipher_ctx_cb
+
+extern c fn cryptoPathChallenge(conn *void, data *u8, user *void) i32
+as ngtcp2_crypto_get_path_challenge_data_cb
+
+extern c fn cryptoNegotiate(
+    conn *void,
+    version u32,
+    cid *const void,
+    user *void
+) i32
+as ngtcp2_crypto_version_negotiation_cb
+
+/// Callback table checked against the pinned ngtcp2 headers.
+@layout(c)
+struct QuicCallbacks {
+    /// Install client Initial keys.
+    ClientInitial extern c fn(*void, *void) i32
+    /// Unregistered native callback slots.
+    Unused1 *void
+    /// Pass handshake data to the crypto backend.
+    CryptoData extern c fn(*void, u32, u64, *const u8, usize, *void) i32
+    /// Start HTTP/3 after the handshake.
+    Handshake extern c fn(*void, *void) i32
+    /// Unregistered native callback slots.
+    Unused4 *void
+    /// Encrypt a QUIC packet.
+    Encrypt extern c fn(
+        *u8, *const void, *const void, *const u8, usize, *const u8,
+        usize, *const u8, usize
+    ) i32
+    /// Decrypt a QUIC packet.
+    Decrypt extern c fn(
+        *u8, *const void, *const void, *const u8, usize, *const u8,
+        usize, *const u8, usize
+    ) i32
+    /// Protect the packet header.
+    Mask extern c fn(*u8, *const void, *const void, *const u8) i32
+    /// Deliver stream bytes to HTTP/3.
+    StreamData extern c fn(
+        *void, u32, i64, u64, *const u8, usize, *void, *void
+    ) i32
+    /// Report acknowledged stream bytes.
+    Acked extern c fn(*void, i64, u64, u64, *void, *void) i32
+    /// Unregistered native callback slots.
+    Unused10 *void
+    /// Close the HTTP/3 stream.
+    StreamClose extern c fn(*void, u32, i64, u64, *void, *void) i32
+    /// Unregistered native callback slots.
+    Unused12 *void
+    /// Install new Initial keys after Retry.
+    Retry extern c fn(*void, *const void, *void) i32
+    /// Resume submissions when streams are available.
+    MoreStreams extern c fn(*void, u64, *void) i32
+    /// Unregistered native callback slots.
+    Unused15 *void
+    /// Fill randomized transport bytes.
+    Random extern c fn(*u8, usize, *const void) void
+    /// Generate a connection ID and reset token.
+    NewCid extern c fn(*void, *void, *u8, usize, *void) i32
+    /// Unregistered native callback slots.
+    Unused18 *void
+    /// Update packet protection keys.
+    UpdateKey extern c fn(
+        *void, *u8, *u8, *void, *u8, *void, *u8, *const u8, *const u8,
+        usize, *void
+    ) i32
+    /// Unregistered native callback slots.
+    Unused20 [2]*void
+    /// Stop reading a reset stream.
+    StreamReset extern c fn(*void, i64, u64, u64, *void, *void) i32
+    /// Unregistered native callback slots.
+    Unused23 [2]*void
+    /// Resume stream output after a credit change.
+    StreamCredit extern c fn(*void, i64, u64, *void, *void) i32
+    /// Unregistered native callback slots.
+    Unused26 [3]*void
+    /// Release packet protection state.
+    DeleteAead extern c fn(*void, *void, *void) void
+    /// Release header protection state.
+    DeleteCipher extern c fn(*void, *void, *void) void
+    /// Unregistered native callback slots.
+    Unused31 [3]*void
+    /// Generate path challenge data.
+    PathChallenge extern c fn(*void, *u8, *void) i32
+    /// Stop reading when requested by the peer.
+    StopSending extern c fn(*void, i64, u64, *void, *void) i32
+    /// Install Initial keys for the negotiated version.
+    Negotiate extern c fn(*void, u32, *const void, *void) i32
+    /// Unregistered native callback slots.
+    Unused37 [4]*void
+}
+
+/// Native records borrowed during QUIC setup.
+@layout(c)
+struct QuicBootstrap {
+    /// Registered callback functions.
+    Callbacks QuicCallbacks
+    /// Pinned ngtcp2_settings storage.
+    Settings [25]u64
+    /// Pinned ngtcp2_transport_params storage.
+    Parameters [43]u64
+    /// Destination connection ID.
+    Destination [4]u64
+    /// Source connection ID.
+    Source [4]u64
+}
+
+fn quicCallbacks() QuicCallbacks {
+    // SAFETY: null entries keep unregistered native callbacks disabled.
+    unsafe {
+        const none = null<*void>()
+        return QuicCallbacks {
+            ClientInitial = cryptoClientInitial
+            Unused1 = none
+            CryptoData = cryptoReceive
+            Handshake = QuicHandshake
+            Unused4 = none
+            Encrypt = cryptoEncrypt
+            Decrypt = cryptoDecrypt
+            Mask = cryptoMask
+            StreamData = QuicStreamData
+            Acked = QuicAcked
+            Unused10 = none
+            StreamClose = QuicStreamClose
+            Unused12 = none
+            Retry = cryptoRetry
+            MoreStreams = QuicMoreStreams
+            Unused15 = none
+            Random = QuicRandom
+            NewCid = QuicNewCid
+            Unused18 = none
+            UpdateKey = cryptoUpdate
+            Unused20 = [none, none]
+            StreamReset = QuicStreamReset
+            Unused23 = [none, none]
+            StreamCredit = QuicCredit
+            Unused26 = [none, none, none]
+            DeleteAead = cryptoDeleteAead
+            DeleteCipher = cryptoDeleteCipher
+            Unused31 = [none, none, none]
+            PathChallenge = cryptoPathChallenge
+            StopSending = QuicStopSending
+            Negotiate = cryptoNegotiate
+            Unused37 = [none, none, none, none]
+        }
+    }
+}
+
+fn createFromRecords(conn usize, &records [QuicBootstrap]) bool {
+    // SAFETY: the live connection holds the path and both output slots.
+    unsafe {
+        const storage = pointerCast<*u8>(records.pointer)
+        var input = QuicSetup {
+            Conn = conn User = transportAddress(conn) Output = quicSlot(conn)
+            Destination = storage + offsetOf<QuicBootstrap>("Destination")
+            Source = storage + offsetOf<QuicBootstrap>("Source")
+            Path = pointerCast<*QuicPath>(connectionPath(conn))
+            Callbacks = storage + offsetOf<QuicBootstrap>("Callbacks")
+            Settings = storage + offsetOf<QuicBootstrap>("Settings")
+            Parameters = storage + offsetOf<QuicBootstrap>("Parameters")
+            ProtocolVersion = 1 CallbacksVersion = 2
+            SettingsVersion = 3 ParametersVersion = 1
+        }
+        return CreateQuicClient(&input)
+    }
+}
+
+/// Create the QUIC client for the connection's socket and TLS session.
+extern c fn createQuic(conn usize) bool as fotone_conn_create_quic {
+    const native = QuicBootstrap {
+        Callbacks = quicCallbacks()
+        Settings = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0]
+        Parameters = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        Destination = [0, 0, 0, 0] Source = [0, 0, 0, 0]
+    }
+    var records [1]QuicBootstrap = [native]
+    createFromRecords(conn, &records)
+}

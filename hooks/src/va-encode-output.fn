@@ -1,0 +1,129 @@
+package fotone.hooks
+
+/// Coded segment prefix and reserved tail from libva.
+@layout(c)
+struct VaCodedSegment {
+    /// Bytes in this segment.
+    Size u32
+    /// Bit offset of the coded data.
+    BitOffset u32
+    /// Driver status bits.
+    Status u32
+    /// Reserved zero word before the pointers.
+    Padding u32
+    /// Borrowed coded payload.
+    Data *const u8
+    /// Next mapped segment or null.
+    Next *void
+    /// Reserved tail.
+    Reserved [4]u32
+}
+
+fn growVaOutput(&e VaEncoder, length usize) bool {
+    if length <= e.Capacity return true
+    var capacity = length
+    if e.Capacity <= 9223372036854775807 && e.Capacity * 2 > capacity {
+        capacity = e.Capacity * 2
+    }
+    // SAFETY: successful realloc transfers ownership to the new address.
+    unsafe {
+        const data = pointerCast<*u8>(resizeHookBuffer(e.Data, capacity))
+        if isNull(data) return false
+        e.Data = data
+        e.Capacity = capacity
+        return true
+    }
+}
+
+fn appendVaSegment(&e VaEncoder, data *const u8, length usize) bool {
+    if isNull(data) || length == 0 return true
+    if length > 18446744073709551615 - e.Length return false
+    const end = e.Length + length
+    if !growVaOutput(&e, end) return false
+    // SAFETY: growth reserved the complete segment's destination.
+    unsafe { discard copyHookBytes(e.Data + e.Length, data, length) }
+    e.Length = end
+    true
+}
+
+fn copyVaSegments(&e VaEncoder, input *void) bool {
+    e.Length = 0
+    // SAFETY: libva owns readable segments until the coded buffer is unmapped.
+    unsafe {
+        var segment = pointerCast<*VaCodedSegment>(input)
+        while !isNull(segment) {
+            const data = (*segment).Data
+            const length = usize.From((*segment).Size)
+            if !appendVaSegment(&e, data, length) return false
+            segment = pointerCast<*VaCodedSegment>((*segment).Next)
+        }
+        return true
+    }
+}
+
+fn readVaOutput(&e VaEncoder, idr bool) bool {
+    // SAFETY: a successful map borrows the segment chain until unmap.
+    unsafe {
+        var mapped = VaMapping { Value = null<*void>() }
+        const id = e.Coded
+        if !mapVaBuffer(&e, id, &mapped) return false
+        const copied = copyVaSegments(&e, mapped.Value)
+        const valid = copied && (!idr || VaHasParameterSets(e.Data, e.Length))
+        destroyVaId(e.Loader, e.Display, e.Coded, 15)
+        return valid
+    }
+}
+
+fn resetVaPicture(&e VaEncoder, forceKey bool) bool {
+    const idr = forceKey || !e.Referenced || e.Frame >= 256
+    if !idr return false
+    if e.Referenced { e.Idr = if e.Idr == 65535 { 0 } else { e.Idr + 1 } }
+    e.Frame = 0
+    e.Referenced = false
+    true
+}
+
+fn encodeVaFrame(&e VaEncoder, frame VaEncodeFrame, forceKey bool) bool {
+    const idr = resetVaPicture(&e, forceKey)
+    if !deriveVaSurface(&e, frame) return false
+    var pending = VaPendingBuffers {}
+    const encoded = encodeVaPicture(&e, &pending, idr)
+    releaseVaParameters(&e, pending)
+    if !encoded return false
+    e.Referenced = true
+    e.Frame += 1
+    e.Current = 3 - e.Current
+    true
+}
+
+/// Encode borrowed I420 planes and return the retained H.264 output.
+/// SAFETY: the caller holds the encoder and all planes for the call.
+extern c fn EncodeVa(
+    encoder *void,
+    y *const u8,
+    strideY i32,
+    u *const u8,
+    strideU i32,
+    v *const u8,
+    strideV i32,
+    forceKey i32,
+    out **const u8,
+    &length usize,
+    &key i32
+) i32 as fotone_vaenc_encode {
+    const pitchY = usize.From(strideY) else { return -1 }
+    const pitchU = usize.From(strideU) else { return -1 }
+    const pitchV = usize.From(strideV) else { return -1 }
+    const frame = VaEncodeFrame { Y = y U = u V = v StrideY = pitchY
+        StrideU = pitchU StrideV = pitchV }
+    // SAFETY: the C handle and all output slots are exclusively borrowed.
+    unsafe {
+        const e = pointerCast<*VaEncoder>(encoder)
+        if !encodeVaFrame(&(*e), frame, forceKey != 0) return -1
+        const packet = (*e).Data
+        *out = packet
+        length = (*e).Length
+        key = if (*e).Frame == 1 { 1 } else { 0 }
+        return 0
+    }
+}

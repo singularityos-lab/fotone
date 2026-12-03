@@ -1,0 +1,179 @@
+package fotone.webgpu.lower
+
+import std.text as text
+
+fn segment(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else { return "" }
+    part
+}
+
+fn lastByte(value String, byte u64) Option<u64> {
+    var end = text.ByteLen(value)
+    while end != 0 {
+        end -= 1
+        const part = text.ByteAt(value, end) else { return .None }
+        if part == byte { return .Some(end) }
+    }
+    .None
+}
+
+fn trimSpace(value String, tabs bool) String {
+    var start u64 = 0
+    var end = text.ByteLen(value)
+    while start < end {
+        const part = text.ByteAt(value, start) else { return text.Copy(value) }
+        if part != 32 && (!tabs || part != 9) { break }
+        start += 1
+    }
+    while end > start {
+        const part = text.ByteAt(value, end - 1) else {
+            return text.Copy(value)
+        }
+        if part != 32 && (!tabs || part != 9) { break }
+        end -= 1
+    }
+    segment(value, start, end)
+}
+
+fn replaceText(value String, needle String, replacement String) String {
+    if !text.Contains(value, needle) { return text.Copy(value) }
+    var left = text.Copy(value)
+    var result = text.NewBuilder()
+    while true {
+        match text.Find(left, needle) {
+            None: { break }
+            Some(position): {
+                appendLowered(&result, segment(left, 0, position))
+                appendLowered(&result, replacement)
+                left = segment(left, position + text.ByteLen(needle),
+                    text.ByteLen(left))
+            }
+        }
+    }
+    appendLowered(&result, left)
+    const output = result.Finish() else { return text.Copy(value) }
+    output
+}
+
+fn replacements(value String) String {
+    var line = replaceText(value, "WTF::String&&", "WTFString *")
+    line = replaceText(line, "WTF::String", "WTFString")
+    line = replaceText(line, "Vector<WGPUTextureFormat>", "WTFVector")
+    line = replaceText(line, "std::optional<WGPUBool>", "WTFOptional32")
+    line = replaceText(line, "std::optional<uint32_t>", "WTFOptional32")
+    line = replaceText(line, "SWIFT_ESCAPABLE", "")
+    line = replaceText(line, "__unsafe_unretained ", "")
+    replaceText(line, "(^", "(*")
+}
+
+fn array(line String) Option<String> {
+    const start = match text.Find(line, "std::array<") {
+        Some(position): position
+        None: { return .None }
+    }
+    const tail = segment(line, start, text.ByteLen(line))
+    const comma = match text.Find(tail, ",") {
+        Some(position): start + position
+        None: { return .None }
+    }
+    const close = match lastByte(line, 62) {
+        Some(position): position
+        None: { return .None }
+    }
+    const semi = match lastByte(line, 59) {
+        Some(position): position
+        None: { return .None }
+    }
+    const elem = segment(line, start + 11, comma)
+    const count = trimSpace(segment(line, comma + 1, close), false)
+    const name = trimSpace(segment(line, close + 1, semi), false)
+    .Some(segment(line, 0, start) + elem + " " + name + "[" + count + "];")
+}
+
+fn dropped(line String) bool {
+    text.Contains(line, "std::") || text.Contains(line, "RetainPtr") ||
+        text.Contains(line, "MachSendRight") ||
+        text.Contains(line, "String wgpu") ||
+        text.Contains(line, "unsafeMakeSpan") ||
+        text.Contains(line, "WTFLogAlways")
+}
+
+/// Tracks the inline function body skipped by the header parser.
+struct LowerState {
+    /// Whether a discarded inline function body is open.
+    Body bool
+}
+
+fn appendLine(&output text.Builder, line String, &state LowerState) void {
+    const trimmed = trimSpace(line, true)
+    if state.Body {
+        if text.Equal(trimmed, "}") { state.Body = false }
+        return
+    }
+    if text.StartsWith(trimmed, "#include") { return }
+    if text.StartsWith(trimmed, "inline ") ||
+        text.StartsWith(trimmed, "static inline ") {
+        state.Body = true
+        return
+    }
+    if text.Equal(trimmed, "#ifdef __cplusplus") ||
+        text.StartsWith(trimmed, "#ifndef __swift__") {
+        appendLowered(&output, "#if 1\n")
+        return
+    }
+    if text.StartsWith(trimmed, "#ifdef __swift__") {
+        appendLowered(&output, "#if 0\n")
+        return
+    }
+    match array(line) {
+        Some(value): {
+            appendLowered(&output, value + "\n")
+            return
+        }
+        None: {}
+    }
+    const lowered = replacements(line)
+    if !dropped(lowered) { appendLowered(&output, lowered + "\n") }
+}
+
+fn appendHeader(&output text.Builder, input String) void {
+    var state = LowerState { Body = false }
+    var left = text.Copy(input)
+    while true {
+        const end = match text.Find(left, "\n") {
+            Some(position): position
+            None: { break }
+        }
+        const line = segment(left, 0, end)
+        appendLine(&output, stripCR(line), &state)
+        left = segment(left, end + 1, text.ByteLen(left))
+    }
+    appendLine(&output, stripCR(left), &state)
+}
+
+fn stripCR(line String) String {
+    var end = text.ByteLen(line)
+    while end != 0 {
+        const part = text.ByteAt(line, end - 1) else { return text.Copy(line) }
+        if part != 13 { break }
+        end -= 1
+    }
+    segment(line, 0, end)
+}
+
+fn appendLowered(&output text.Builder, value String) void {
+    // The builder stays open until the caller finishes the header.
+    discard output.Write(value)
+}
+
+fn appendPrelude(&output text.Builder) void {
+    appendLowered(&output,
+        "#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n" +
+        "#define WGPU_SKIP_PROCS 1\n#define WGPU_SKIP_DECLARATIONS 1\n" +
+        "typedef struct WTFString { void *impl; } WTFString;\n" +
+        "typedef struct WTFVector { void *buffer; uint32_t capacity; " +
+        "uint32_t size; } WTFVector;\n" +
+        "typedef struct WTFOptional32 { uint32_t value; " +
+        "bool engaged; } WTFOptional32;\n"
+    )
+}

@@ -1,0 +1,53 @@
+package fotone.webgpu
+
+/// Process-owned Dawn loader state.
+@layout(c)
+struct DawnLoader {
+    /// Serializes the first library lookup.
+    Lock usize
+    /// Retained local library handle.
+    Handle *void
+    /// Whether the first lookup already ran.
+    Checked bool
+}
+
+fn findDawn(&loader DawnLoader) *void {
+    lockMutex(&loader.Lock)
+    if !loader.Checked {
+        // SAFETY: RTLD_NOW and RTLD_DEEPBIND preserve Dawn symbol isolation.
+        unsafe {
+            loader.Handle = openLibrary(cString("libwebgpu_dawn.so"), 10)
+        }
+        loader.Checked = true
+    }
+    const result = loader.Handle
+    unlockMutex(&loader.Lock)
+    result
+}
+
+fn dawnHandle() *void {
+    // SAFETY: the zeroed process record outlives each procedure lookup.
+    unsafe {
+        const raw = processRecord(cString("fotone-webgpu-dawn"),
+            sizeOf<DawnLoader>())
+        const loader = pointerCast<*DawnLoader>(raw)
+        return findDawn(&(*loader))
+    }
+}
+
+/// Check whether the installed Dawn implementation can load.
+extern c fn DawnAvailable() bool as fotone_webgpu_dawn_available {
+    // SAFETY: availability tests the handle without dereferencing it.
+    unsafe { return !isNull(dawnHandle()) }
+}
+
+/// Resolve a procedure in the retained Dawn library.
+/// SAFETY: name points to a NUL-terminated native symbol.
+extern c fn DawnSymbol(name *const u8) *void as fotone_webgpu_dawn_symbol {
+    // SAFETY: the installed Dawn library is never closed.
+    unsafe {
+        const handle = dawnHandle()
+        if isNull(handle) { return null<*void>() }
+        return librarySymbol(handle, name)
+    }
+}

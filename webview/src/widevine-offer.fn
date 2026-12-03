@@ -1,0 +1,264 @@
+package fotone.webview
+
+import std.json as json
+import std.parse as parse
+import std.text as text
+
+/// Validated package metadata retained until the download finishes.
+struct WidevineOffer {
+    /// Owned HTTPS package address.
+    URL *const u8
+    /// Owned lowercase ASCII SHA-256 digest.
+    Digest *const u8
+    /// Required byte length of the component package.
+    Size usize
+    /// Owned, possibly empty version string.
+    Version *const u8
+}
+
+fn widevineFirstObject(
+    &parent json.Object,
+    key String
+) Option<own json.Object> {
+    match arrayField(&parent, key) {
+        Some(entries): {
+            var list = entries
+            match list.PopFront() {
+                Some(entry): match entry {
+                    Object(fields): { return .Some(fields) }
+                    _: {}
+                }
+                None: {}
+            }
+        }
+        None: {}
+    }
+    .None
+}
+
+fn widevineUpdate(&root json.Object) Option<own json.Object> {
+    var response = match objectField(&root, "response") {
+        Some(fields): fields
+        None: { return .None }
+    }
+    var app = match widevineFirstObject(&response, "app") {
+        Some(fields): fields
+        None: { return .None }
+    }
+    objectField(&app, "updatecheck")
+}
+
+fn widevinePackage(&update json.Object) Option<own json.Object> {
+    var manifest = match objectField(&update, "manifest") {
+        Some(fields): fields
+        None: { return .None }
+    }
+    var packages = match objectField(&manifest, "packages") {
+        Some(fields): fields
+        None: { return .None }
+    }
+    widevineFirstObject(&packages, "package")
+}
+
+fn widevineSize(&fields json.Object) Result<usize, bool> {
+    match fields.Take("size") {
+        Some(value): match value {
+            Number(raw): {
+                const size = parse.I64(raw) else { return .Err(false) }
+                if size < 0 || text.Equal(raw, "-0") return .Err(false)
+                const count = usize.From(size) else { return .Err(false) }
+                return .Ok(count)
+            }
+            _: {}
+        }
+        None: {}
+    }
+    .Err(false)
+}
+
+fn widevineHex(byte u64) u64 {
+    if byte >= 48 && byte <= 57 return byte
+    if byte >= 97 && byte <= 102 return byte
+    if byte >= 65 && byte <= 70 return byte + 32
+    0
+}
+
+fn widevineDigest(value String) *void {
+    // SAFETY: invalid or incomplete digests return a NULL buffer.
+    unsafe {
+        if text.ByteLen(value) != 64 return null<*void>()
+        const digest = newRuleBuffer()
+        var index u64 = 0
+        while index < 64 {
+            const byte = text.ByteAt(value, index) else { break }
+            const hex = widevineHex(byte)
+            if hex == 0 break
+            ruleByte(digest, hex)
+            index += 1
+        }
+        if index == 64 return digest
+        ReleaseRuleBuffer(digest)
+        return null<*void>()
+    }
+}
+
+fn widevineBase($value json.Value) String {
+    var url = match value {
+        Object(fields): fields
+        _: { return "" }
+    }
+    match stringField(&url, "codebase") {
+        Some(base): {
+            if text.StartsWith(base, "https://") return text.Copy(base)
+        }
+        None: {}
+    }
+    ""
+}
+
+fn widevineAddress(&update json.Object, name String) Result<String, i32> {
+    var urls = match objectField(&update, "urls") {
+        Some(fields): fields
+        None: { return .Err(1) }
+    }
+    var candidates = match arrayField(&urls, "url") {
+        Some(values): values
+        None: { return .Err(1) }
+    }
+    while candidates.Len() > 0 {
+        const base = match candidates.PopFront() {
+            Some(url): widevineBase($url)
+            None: { break }
+        }
+        if !text.IsEmpty(base) {
+            const address = base + name
+            if text.ByteLen(address) > 1024 return .Err(1)
+            if text.Contains(address, "\0") return .Err(1)
+            return .Ok(address)
+        }
+    }
+    .Err(3)
+}
+
+fn widevineFileNameStart(address String) u64 {
+    var cursor = text.ByteLen(address)
+    while cursor != 0 {
+        cursor -= 1
+        const octet = text.ByteAt(address, cursor) else { return 0 }
+        if octet == 47 return cursor + 1
+    }
+    cursor
+}
+
+fn widevineVersion(address String) *void {
+    const out = newRuleBuffer()
+    var cursor = widevineFileNameStart(address)
+    const length = text.ByteLen(address)
+    var started = false
+    var count u64 = 0
+    while cursor < length && count < 32 {
+        const octet = text.ByteAt(address, cursor) else { break }
+        if octet == 95 {
+            if started break
+            started = true
+        } else {
+            if started {
+                ruleByte(out, octet)
+                count += 1
+            }
+        }
+        cursor += 1
+    }
+    out
+}
+
+fn makeWidevineOffer(url String, size usize, digest *void) *WidevineOffer {
+    const address = newRuleBuffer()
+    ruleAppend(address, url)
+    const version = widevineVersion(url)
+    // SAFETY: the three GString segments transfer to the allocated offer.
+    unsafe {
+        const offer = pointerCast<*WidevineOffer>(
+            nativeAllocate(sizeOf<WidevineOffer>()))
+        *offer = WidevineOffer {
+            URL = pointerCast<*const u8>(devtoolsFreeString(address, 0))
+            Digest = pointerCast<*const u8>(devtoolsFreeString(digest, 0))
+            Size = size
+            Version = pointerCast<*const u8>(devtoolsFreeString(version, 0))
+        }
+        return offer
+    }
+}
+
+fn widevineOfferFields(&update json.Object) Result<*WidevineOffer, i32> {
+    var packageFields = match widevinePackage(&update) {
+        Some(fields): fields
+        None: { return .Err(1) }
+    }
+    const size = widevineSize(&packageFields) else { return .Err(1) }
+    const name = match stringField(&packageFields, "name") {
+        Some(value): value
+        None: { return .Err(1) }
+    }
+    const hash = match stringField(&packageFields, "hash_sha256") {
+        Some(value): value
+        None: { return .Err(1) }
+    }
+    const address = widevineAddress(&update, name) else error {
+        return .Err(error)
+    }
+    const digest = widevineDigest(hash)
+    if isNull(digest) return .Err(1)
+    .Ok(makeWidevineOffer(address, size, digest))
+}
+
+fn widevineParseOffer(source String) Result<*WidevineOffer, i32> {
+    const start = match text.Find(source, "{") {
+        Some(start): start
+        None: { return .Err(1) }
+    }
+    const payload = text.Slice(source, start, text.ByteLen(source)) else {
+        return .Err(1)
+    }
+    const parsed = parseExtensionJSON(payload) else { return .Err(1) }
+    var fields = match parsed {
+        Object(fields): fields
+        _: { return .Err(1) }
+    }
+    var update = match widevineUpdate(&fields) {
+        Some(update): update
+        None: { return .Err(1) }
+    }
+    const status = match stringField(&update, "status") {
+        Some(status): status
+        None: { return .Err(2) }
+    }
+    if !text.Equal(status, "ok") return .Err(2)
+    widevineOfferFields(&update)
+}
+
+/// Decode the first offered Widevine package from an update response.
+/// SAFETY: source borrows the response bytes; failure is a writable slot.
+extern c fn ParseWidevineOffer(source String, &failure i32) *WidevineOffer
+as fotone_widevine_offer {
+    failure = 0
+    const offer = widevineParseOffer(source) else error {
+        failure = error
+        // SAFETY: NULL reports an unusable offer.
+        unsafe { return null<*WidevineOffer>() }
+    }
+    offer
+}
+
+/// Release one owned package offer.
+/// SAFETY: offer is a live allocation from ParseWidevineOffer.
+extern c fn ReleaseWidevineOffer(offer *WidevineOffer) void
+as fotone_widevine_offer_free {
+    // SAFETY: each of the owner's strings is a distinct GLib allocation.
+    unsafe {
+        nativeFree(pointerCast<*void>((*offer).URL))
+        nativeFree(pointerCast<*void>((*offer).Digest))
+        nativeFree(pointerCast<*void>((*offer).Version))
+        nativeFree(pointerCast<*void>(offer))
+    }
+}

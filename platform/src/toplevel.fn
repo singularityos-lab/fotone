@@ -23,21 +23,114 @@ extern c fn toplevelResized(toplevel *void, width i32, height i32) void
 extern c fn toplevelScale(toplevel *void) f64 as wpe_toplevel_get_scale
 extern c fn setToplevelScale(toplevel *void, scale f64) void
     as wpe_toplevel_scale_changed
-extern c fn resizeViews(toplevel *void, &size ViewSize) void
-    as fotone_platform_resize_views
+extern c fn foreachView(
+    toplevel *void,
+    callback extern c fn(*void, *void, *ViewSize) i32,
+    &size ViewSize
+) void as wpe_toplevel_foreach_view
 extern c fn viewResized(target *void, width i32, height i32) void
     as wpe_view_resized
 extern c fn toplevelState(toplevel *void) u32 as wpe_toplevel_get_state
 extern c fn setToplevelState(toplevel *void, state u32) void
     as wpe_toplevel_state_changed
-extern c fn callFullscreen(
-    handler *const void,
+/// Toplevel class slots after GObjectClass.
+@layout(c)
+struct ToplevelVirtuals {
+    /// Inherited title callback.
+    Title *void
+    /// Resolve the display screen.
+    Screen extern c fn(*void) *void
+    /// Handle a requested resize.
+    Resize extern c fn(*void, i32, i32) i32
+    /// Forward fullscreen state requests.
+    Fullscreen extern c fn(*void, i32) i32
+}
+
+extern c fn nativeToplevelType() usize as wpe_toplevel_get_type
+extern c fn toplevelDisplay(toplevel *void) *void as wpe_toplevel_get_display
+
+fn toplevelHandler(toplevel *void) *HostHandler {
+    // SAFETY: registration appends the handler after the WPE instance.
+    unsafe {
+        const info = platformTypeInfo(nativeToplevelType())
+        const bytes = usize.From(info.InstanceBytes)
+        return pointerCast<*HostHandler>(pointerCast<*u8>(toplevel) + bytes)
+    }
+}
+
+/// Register the toplevel subclass once per process.
+extern c fn ToplevelType() usize as fotone_toplevel_get_type {
+    const extra = u32.From(sizeOf<HostHandler>()) else { return 0 }
+    // SAFETY: this subclass needs no instance initializer.
+    unsafe {
+        const none = pointerCast<extern c fn(*void, *void) void>(null<*void>())
+        return platformSubclass(nativeToplevelType(), cString("FotoneToplevel"),
+            cString("fotone-toplevel-type"), extra, toplevelClassInit, none)
+    }
+}
+
+extern c fn toplevelClassInit(klass *void, data *void)
+void as fotone_platform_toplevel_class_init {
+    // SAFETY: the writable subclass retains all inherited slots.
+    unsafe {
+        const object = pointerCast<*PlatformObjectClass>(klass)
+        (*object).Dispose = toplevelDispose
+        const base = platformTypeInfo(platformObjectType())
+        const start = pointerCast<*u8>(klass) + usize.From(base.ClassBytes)
+        const slots = pointerCast<*ToplevelVirtuals>(start)
+        // SAFETY: this is an overridable slot of the native subclass.
+        unsafe { (*slots).Screen = toplevelGetScreen }
+        // SAFETY: this is an overridable slot of the native subclass.
+        unsafe { (*slots).Resize = toplevelResize }
+        // SAFETY: this is an overridable slot of the native subclass.
+        unsafe { (*slots).Fullscreen = toplevelFullscreen }
+    }
+}
+
+extern c fn toplevelDispose(toplevel *void) void
+    as fotone_platform_toplevel_dispose {
+    // SAFETY: the live subclass owns the handler and retains the parent class.
+    unsafe {
+        const handler = toplevelHandler(toplevel)
+        ClearHostHandler(&(*handler))
+        const parent = pointerCast<*PlatformObjectClass>(
+            platformClass(nativeToplevelType()))
+        const dispose = (*parent).Dispose
+        dispose(toplevel)
+    }
+}
+
+extern c fn toplevelResize(toplevel *void, width i32, height i32) i32
+    as fotone_platform_toplevel_resize { 0 }
+
+extern c fn toplevelGetScreen(toplevel *void) *void
+    as fotone_platform_toplevel_screen {
+    displayScreen(toplevelDisplay(toplevel))
+}
+
+extern c fn toplevelFullscreen(toplevel *void, on i32)
+i32 as fotone_platform_toplevel_fullscreen {
+    // SAFETY: the live instance owns the handler during this callback.
+    unsafe {
+        const handler = toplevelHandler(toplevel)
+        return RequestFullscreen(&(*handler), toplevel, on)
+    }
+}
+
+/// Replace the host callback for fullscreen requests.
+/// SAFETY: toplevel is live and both callbacks use the native signatures.
+extern c fn SetToplevelFullscreen(
     toplevel *void,
-    on i32,
-    data *void
-) i32 as fotone_platform_call_fullscreen
-extern c fn destroyHostHandler(handler *const void, data *void) void
-    as fotone_platform_destroy_handler
+    callback *const void,
+    data *void,
+    destroy *const void
+) void as fotone_toplevel_set_fullscreen_func {
+    // SAFETY: the live instance owns the handler and its context.
+    unsafe {
+        const handler = toplevelHandler(toplevel)
+        SetHostHandler(&(*handler), callback, data, destroy)
+    }
+}
 
 /// Apply native size and scale before resizing all attached views.
 /// SAFETY: toplevel is a live WPE instance throughout the callbacks.
@@ -46,20 +139,24 @@ extern c fn ConfigureToplevel(
     width i32,
     height i32,
     scale f64
-) void as fotone_platform_configure {
+) void as fotone_toplevel_configure {
     toplevelResized(toplevel, width, height)
     if scale > 0.0 && scale != toplevelScale(toplevel) {
         setToplevelScale(toplevel, scale)
     }
     var size = ViewSize { Width = width Height = height }
-    resizeViews(toplevel, &size)
+    foreachView(toplevel, ResizeView, &size)
 }
 
 /// Resize one view and continue enumeration.
 /// SAFETY: WPE holds the view and borrows size during synchronous enumeration.
-extern c fn ResizeView(toplevel *void, target *void, &size ViewSize) i32
+extern c fn ResizeView(toplevel *void, target *void, size *ViewSize) i32
     as fotone_platform_resize_view {
-    viewResized(target, size.Width, size.Height)
+    // SAFETY: the caller passes a live ViewSize for the enumeration.
+    unsafe {
+        const dimensions = *size
+        viewResized(target, dimensions.Width, dimensions.Height)
+    }
     0
 }
 
@@ -71,14 +168,24 @@ extern c fn RequestFullscreen(
     on i32
 ) i32 as fotone_platform_request_fullscreen {
     if isNull(handler.Callback) { return 0 }
-    callFullscreen(handler.Callback, toplevel, on, handler.Data)
+    // SAFETY: the host installed a callback with the public signature.
+    unsafe {
+        const callback = pointerCast<extern c fn(*void, i32, *void) i32>(
+            handler.Callback)
+        return callback(toplevel, on, handler.Data)
+    }
 }
 
 /// Destroy the host context and clear the callback slots.
 extern c fn ClearHostHandler(&handler HostHandler) void
     as fotone_platform_clear_handler {
     if !isNull(handler.Destroy) {
-        destroyHostHandler(handler.Destroy, handler.Data)
+        // SAFETY: the host supplied a GDestroyNotify with its context.
+        unsafe {
+            const slot = handler.Destroy
+            const destroy = pointerCast<extern c fn(*void) void>(slot)
+            destroy(handler.Data)
+        }
     }
     // SAFETY: the empty handler represents absent callbacks and context.
     unsafe {
@@ -105,7 +212,7 @@ extern c fn SetHostHandler(
 /// Preserve all other WPE state flags when changing fullscreen.
 /// SAFETY: toplevel is a live WPE instance on the UI thread.
 extern c fn SetFullscreened(toplevel *void, on i32) void
-    as fotone_platform_set_fullscreened {
+    as fotone_toplevel_set_fullscreened {
     const state = toplevelState(toplevel)
     const flags = if on != 0 { state | 1 } else { state & 4294967294 }
     if flags != state { setToplevelState(toplevel, flags) }

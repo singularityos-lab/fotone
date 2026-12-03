@@ -1,0 +1,120 @@
+package fotone.hooks
+
+/// Native sinty-compute report layout.
+@layout(c)
+struct BytecodeReport {
+    /// Cache hits.
+    Hits u64
+    /// Cache misses.
+    Misses u64
+    /// Verified recomputations.
+    Verified u64
+    /// Verification mismatches.
+    Mismatches u64
+    /// Time saved by hits.
+    SavedNs u64
+    /// Time used to report statistics.
+    SpentNs u64
+}
+
+/// Process-wide bytecode report state.
+@layout(c)
+struct BytecodeCounters {
+    /// Zero-initialized storage for GMutex.
+    Mutex usize
+    /// Counts retained until sinty-compute accepts them.
+    Pending BytecodeReport
+    /// Events since the last reporting attempt.
+    Counted u32
+    /// Whether the optional reporter has already been resolved.
+    Probed bool
+    /// Descriptor returned by the optional reporter.
+    Fd i32
+    /// Optional reporting function in the process-retained library.
+    Report *void
+}
+
+extern c fn cacheProcess() *void as g_vfs_get_local
+extern c fn cacheStateValue(owner *void, key *const u8) *void
+as g_object_get_data
+extern c fn allocateCacheState(size usize) *void as g_malloc0
+extern c fn publishCacheState(
+    owner *void,
+    key *const u8,
+    previous *void,
+    value *void,
+    destroy *void,
+    previousDestroy *void
+) i32 as g_object_replace_data
+extern c fn lockHookState(state *void) void as g_mutex_lock
+extern c fn unlockHookState(state *void) void as g_mutex_unlock
+extern c fn openCacheLibrary(name *const u8, flags i32) *void as dlopen
+extern c fn cacheSymbol(library *void, name *const u8) *void as dlsym
+
+fn bytecodeCounters() *BytecodeCounters {
+    // SAFETY: the local GVfs object retains the process-wide state.
+    unsafe {
+        const owner = cacheProcess()
+        const key = cString("fotone-bytecode-counters")
+        const existing = cacheStateValue(owner, key)
+        if !isNull(existing) return pointerCast<*BytecodeCounters>(existing)
+        const fresh = allocateCacheState(sizeOf<BytecodeCounters>())
+        const none = null<*void>()
+        if publishCacheState(owner, key, none, fresh, none, none) != 0 {
+            return pointerCast<*BytecodeCounters>(fresh)
+        }
+        freeBuffer(fresh)
+        return pointerCast<*BytecodeCounters>(cacheStateValue(owner, key))
+    }
+}
+
+fn probeCacheReporter(&state BytecodeCounters) void {
+    state.Probed = true
+    // SAFETY: the handle stays loaded and both names select fixed C signatures.
+    unsafe {
+        const library = openCacheLibrary(cString("libsintycompute.so.0"), 1)
+        if isNull(library) { return }
+        const open = cacheSymbol(library, cString("sinty_compute_open"))
+        const report = cacheSymbol(library, cString("sinty_compute_report"))
+        if isNull(open) || isNull(report) { return }
+        const openReporter = pointerCast<extern c fn() i32>(open)
+        const fd = openReporter()
+        if fd < 0 { return }
+        state.Fd = fd
+        state.Report = report
+    }
+}
+
+fn sendCacheReport(&state BytecodeCounters) void {
+    if !state.Probed { probeCacheReporter(&state) }
+    if isNull(state.Report) { return }
+    // SAFETY: the fixed reporter signature borrows the live counter record.
+    unsafe {
+        const report = pointerCast<extern c fn(i32, &BytecodeReport)
+            i32>(state.Report)
+        if report(state.Fd, &state.Pending) == 0 {
+            state.Pending.Hits = 0
+            state.Pending.Misses = 0
+        }
+    }
+}
+
+fn addCacheEvent(&state BytecodeCounters, hit i32) void {
+    if hit != 0 { state.Pending.Hits += 1 }
+    else { state.Pending.Misses += 1 }
+    state.Counted += 1
+    if state.Counted < 16 && state.Pending.Hits + state.Pending.Misses > 1 {
+        return
+    }
+    state.Counted = 0
+    sendCacheReport(&state)
+}
+
+/// Count a bytecode cache result and report it on the existing schedule.
+extern c fn BytecodeCacheCount(hit i32) void as fotone_bytecode_cache_count {
+    const state = bytecodeCounters()
+    lockHookState(state)
+    // SAFETY: this thread holds the process lock through the update.
+    unsafe { addCacheEvent(&(*state), hit) }
+    unlockHookState(state)
+}

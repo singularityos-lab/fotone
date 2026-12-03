@@ -1,0 +1,114 @@
+package fotone.platform
+
+/// Public GLib type query.
+@layout(c)
+struct PlatformTypeInfo {
+    /// Registered type.
+    Kind usize
+    /// Registered name.
+    Name *const u8
+    /// Number of bytes in the class.
+    ClassBytes u32
+    /// Number of bytes in the instance.
+    InstanceBytes u32
+}
+
+/// Prefix of GObjectClass through its lifetime callbacks.
+@layout(c)
+struct PlatformObjectClass {
+    /// Registered type.
+    Kind usize
+    /// GObject construction properties.
+    ConstructProperties *void
+    /// GObject constructor.
+    Constructor *void
+    /// GObject property setter.
+    SetProperty *void
+    /// GObject property getter.
+    GetProperty *void
+    /// Drop owned references.
+    Dispose extern c fn(*void) void
+    /// Release final instance state.
+    Finalize extern c fn(*void) void
+}
+
+extern c fn platformObjectType() usize as g_object_get_type
+extern c fn platformQueryType(kind usize, &value PlatformTypeInfo) void
+    as g_type_query
+extern c fn platformClass(kind usize) *void as g_type_class_peek
+extern c fn platformTypeName(name *const u8) *const u8
+    as g_intern_static_string
+extern c fn platformRegisterType(
+    parent usize,
+    name *const u8,
+    classBytes u32,
+    classInit extern c fn(*void, *void) void,
+    instanceBytes u32,
+    instanceInit extern c fn(*void, *void) void,
+    flags u32
+) usize as g_type_register_static_simple
+extern c fn platformNewObject(kind usize, property *const u8, ...)
+    *void as g_object_new
+extern c fn platformOnceEnter(slot *usize) i32 as g_once_init_enter
+extern c fn platformOnceLeave(slot *usize, kind usize) void as g_once_init_leave
+extern c fn platformProcessOwner() *void as g_vfs_get_local
+extern c fn platformTypeData(owner *void, name *const u8) *void
+    as g_object_get_data
+extern c fn platformPublishType(
+    owner *void,
+    name *const u8,
+    old *void,
+    fresh *void,
+    destroy *void,
+    previousDestroy *void
+) i32 as g_object_replace_data
+extern c fn platformAllocate(bytes usize) *void as g_malloc0
+extern c fn platformFree(data *void) void as g_free
+
+fn platformTypeInfo(kind usize) PlatformTypeInfo {
+    // SAFETY: the public GLib query writes an exclusive result.
+    unsafe {
+        var info = PlatformTypeInfo { Kind = 0 Name = null<*const u8>()
+            ClassBytes = 0 InstanceBytes = 0 }
+        platformQueryType(kind, &info)
+        return info
+    }
+}
+
+fn platformTypeSlot(name *const u8) *usize {
+    // SAFETY: the process-owned GVfs instance retains the winning slot.
+    unsafe {
+        const owner = platformProcessOwner()
+        const existing = platformTypeData(owner, name)
+        if !isNull(existing) return pointerCast<*usize>(existing)
+        const fresh = platformAllocate(sizeOf<usize>())
+        const none = null<*void>()
+        if platformPublishType(owner, name, none, fresh, none, none) != 0 {
+            return pointerCast<*usize>(fresh)
+        }
+        platformFree(fresh)
+        return pointerCast<*usize>(platformTypeData(owner, name))
+    }
+}
+
+fn platformSubclass(
+    parent usize,
+    name *const u8,
+    slotName *const u8,
+    extra u32,
+    classInit extern c fn(*void, *void) void,
+    instanceInit extern c fn(*void, *void) void
+) usize {
+    // SAFETY: the aligned process slot serializes native registration.
+    unsafe {
+        const slot = platformTypeSlot(slotName)
+        if platformOnceEnter(slot) != 0 {
+            const info = platformTypeInfo(parent)
+            const kind = platformRegisterType(parent, platformTypeName(name),
+                info.ClassBytes, classInit, info.InstanceBytes + extra,
+                instanceInit, 0)
+            platformOnceLeave(slot, kind)
+        }
+        return *slot
+    }
+}

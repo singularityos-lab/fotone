@@ -1,0 +1,116 @@
+package fotone.webview
+
+extern c fn widevineFileDigest(kind i32, data *const u8, size usize)
+*u8 as g_compute_checksum_for_data
+
+fn widevineDirectory() *void {
+    // SAFETY: the returned path is owned and the other strings are static.
+    unsafe {
+        return nativePath(nativeUserData(), cString("fotone"),
+            cString("widevine"))
+    }
+}
+
+/// Check whether the installed Widevine module is a regular file.
+/// SAFETY: called on the WebKit UI thread.
+extern c fn WidevineInstalled() bool as fotone_widevine_installed {
+    const directory = widevineDirectory()
+    // SAFETY: both allocated path components live through g_file_test.
+    unsafe {
+        const path = nativePath(pointerCast<*const u8>(directory),
+            cString("libwidevinecdm.so"), null<*const u8>())
+        const present = storageFileTest(pointerCast<*const u8>(path), 1) != 0
+        nativeFree(path)
+        nativeFree(directory)
+        return present
+    }
+}
+
+fn writeWidevineFile(
+    root *const u8,
+    name *const u8,
+    contents WidevineBytes,
+    mode i32
+) bool {
+    const size = isize.From(contents.Length) else { return false }
+    // SAFETY: the caller keeps the bytes live for the atomic GLib write.
+    unsafe {
+        const path = nativePath(root, name, null<*const u8>())
+        var failure = FrameError { Value = null<*void>() }
+        const ok = storageWrite(pointerCast<*const u8>(path), contents.Data,
+            size, 1, mode, &failure)
+        if !isNull(failure.Value) { devtoolsFreeError(failure.Value) }
+        nativeFree(path)
+        return ok != 0
+    }
+}
+
+fn storeWidevinePackage(
+    root *const u8,
+    version *const u8,
+    component WidevineBytes
+) bool {
+    // SAFETY: both filenames and the version borrow terminated strings.
+    unsafe {
+        if storageMkdir(root, 448) != 0 return false
+        const written = writeWidevineFile(root, cString("libwidevinecdm.so"),
+            component, 493)
+        if !written return false
+        const content = WidevineBytes {
+            Data = version
+            Length = devtoolsLength(version)
+        }
+        discard writeWidevineFile(root, cString("version"), content, 420)
+        return true
+    }
+}
+
+fn widevineChecksumMatches(input WidevineBytes, expected *const u8) bool {
+    const hash = widevineFileDigest(2, input.Data, input.Length)
+    const valid = devtoolsCompare(hash, expected) == 0
+    // SAFETY: GLib returns one owned digest allocation.
+    unsafe { nativeFree(pointerCast<*void>(hash)) }
+    valid
+}
+
+fn verifyWidevinePackage(
+    offer *WidevineOffer,
+    input WidevineBytes
+) i32 {
+    // SAFETY: the download retains its offer until validation completes.
+    unsafe {
+        if input.Length != (*offer).Size return 1
+        if input.Length > 67108864 return 1
+        if !widevineChecksumMatches(input, (*offer).Digest) return 2
+        return 0
+    }
+}
+
+fn saveWidevineComponent(offer *WidevineOffer, bytes *void) bool {
+    const root = widevineDirectory()
+    // SAFETY: the paths and GBytes data remain live through both writes.
+    unsafe {
+        const saved = storeWidevinePackage(pointerCast<*const u8>(root),
+            (*offer).Version, widevineBytesView(bytes))
+        nativeFree(root)
+        return saved
+    }
+}
+
+/// Verify and install the architecture's module from a downloaded package.
+/// SAFETY: offer, package bytes and entry remain borrowed for the call.
+extern c fn InstallWidevinePackage(
+    offer *WidevineOffer,
+    bytes *void,
+    entry *const u8
+) i32 as fotone_widevine_install_package {
+    const input = widevineBytesView(bytes)
+    const checked = verifyWidevinePackage(offer, input)
+    if checked != 0 return checked
+    const zip = widevineArchive(input) else { return 3 }
+    const moduleBytes = widevineUnzip(zip, entry) else { return 4 }
+    const saved = saveWidevineComponent(offer, moduleBytes)
+    devtoolsUnrefBytes(moduleBytes)
+    if !saved return 5
+    0
+}

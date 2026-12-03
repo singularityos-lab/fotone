@@ -1,0 +1,325 @@
+package fotone.ocdm
+
+/// One native virtual method slot.
+@layout(c)
+struct CDMMethod {
+    /// Native function pointer.
+    Call *const void
+}
+
+/// Common prefix of a C++ CDM object.
+@layout(c)
+struct CDMObject {
+    /// Address point of the native vtable.
+    Table *const CDMMethod
+}
+
+fn cdmMethod(object *void, index usize) *const void {
+    // SAFETY: the interface version fixes the virtual method order.
+    unsafe {
+        const cdm = pointerCast<*const CDMObject>(object)
+        const slot = (*cdm).Table + index
+        return (*slot).Call
+    }
+}
+
+/// Native CDM buffer interface.
+@layout(c)
+struct CDMBufferMethods {
+    /// Release the buffer and its allocation.
+    Destroy extern c fn(*void) void
+    /// Return the original buffer capacity.
+    Capacity extern c fn(*void) u32
+    /// Borrow the writable buffer.
+    Data extern c fn(*void) *u8
+    /// Set the valid byte count.
+    SetSize extern c fn(*void, u32) void
+    /// Get the valid byte count.
+    Size extern c fn(*void) u32
+    /// Native base destructor.
+    Destructor extern c fn(*void) void
+    /// Native deleting destructor.
+    Delete extern c fn(*void) void
+}
+
+/// Native decrypted-block interface.
+@layout(c)
+struct CDMBlockMethods {
+    /// Accept an output buffer.
+    SetBuffer extern c fn(*void, *void) void
+    /// Borrow the output buffer.
+    Buffer extern c fn(*void) *void
+    /// Record the output timestamp.
+    SetTimestamp extern c fn(*void, i64) void
+    /// Read the output timestamp.
+    Timestamp extern c fn(*void) i64
+    /// Native base destructor.
+    Destructor extern c fn(*void) void
+    /// Native deleting destructor.
+    Delete extern c fn(*void) void
+}
+
+/// Stable vtables for media buffers returned to the native CDM.
+@layout(c)
+struct CDMOutputMethods {
+    /// Host-allocated buffer methods.
+    Buffer CDMBufferMethods
+    /// Decryption result block methods.
+    Block CDMBlockMethods
+}
+
+/// Host-owned writable buffer.
+@layout(c)
+struct CDMBuffer {
+    /// Vtable presented to the CDM.
+    Table *void
+    /// Owned mutable bytes.
+    Bytes *u8
+    /// Full writable capacity.
+    Capacity u32
+    /// Valid byte count.
+    Size u32
+}
+
+/// Storage for one decryption result from the CDM.
+@layout(c)
+struct CDMBlock {
+    /// Vtable presented to the CDM.
+    Table *void
+    /// Buffer transferred to the host.
+    Buffer *void
+    /// Timestamp supplied by the module.
+    Timestamp i64
+}
+
+/// Native encrypted-sample descriptor for CDM interface 10.
+@layout(c)
+struct CDMSample {
+    /// Borrowed encrypted data.
+    Data *const u8
+    /// Encrypted data length.
+    Size u32
+    /// One for CTR or two for CBCS.
+    Scheme u32
+    /// Borrowed key ID.
+    Kid *const u8
+    /// Key ID size in bytes.
+    KidSize u32
+    /// Reserved native alignment word.
+    Pad0 u32
+    /// Borrowed, zero-extended IV.
+    IV *const u8
+    /// IV size in bytes.
+    IVSize u32
+    /// Reserved native alignment word.
+    Pad1 u32
+    /// Borrowed clear/encrypted spans.
+    Subs *const CencSubsample
+    /// Number of subsamples.
+    Count u32
+    /// Reserved native alignment word.
+    Pad2 u32
+    /// Chaining pattern's encrypted blocks.
+    Crypt u32
+    /// Chaining pattern's clear blocks.
+    Skip u32
+    /// Input timestamp, zero for the OpenCDM adapter.
+    Timestamp i64
+}
+
+/// Per-call storage shared with the native decryption method.
+@layout(c)
+struct CDMDecode {
+    /// Owned padded IV.
+    IV CencBlock
+    /// Descriptor that borrows IV and the mapped input.
+    Input CDMSample
+    /// Result whose output buffer is owned by the host.
+    Output CDMBlock
+}
+
+fn outputTables() *u8 {
+    // SAFETY: the process owns both published vtables for all CDM objects.
+    unsafe {
+        const owner = registryOwner()
+        const key = cString("fotone-ocdm-widevine-output")
+        const existing = registryData(owner, key)
+        if !isNull(existing) { return pointerCast<*u8>(existing) }
+        const raw = allocateWorker(sizeOf<CDMOutputMethods>())
+        const tables = pointerCast<*CDMOutputMethods>(raw)
+        *tables = CDMOutputMethods {
+            Buffer = CDMBufferMethods {
+                Destroy = destroyCDMBuffer Capacity = cdmBufferCapacity
+                Data = cdmBufferData SetSize = cdmBufferSetSize
+                Size = cdmBufferSize Destructor = outputDestructor
+                Delete = outputDestructor
+            }
+            Block = CDMBlockMethods {
+                SetBuffer = cdmBlockSetBuffer Buffer = cdmBlockBuffer
+                SetTimestamp = cdmBlockSetTimestamp
+                Timestamp = cdmBlockTimestamp Destructor = outputDestructor
+                Delete = outputDestructor
+            }
+        }
+        const none = null<*void>()
+        if publishRegistry(owner, key, none, raw, none, none) != 0 {
+            return pointerCast<*u8>(raw)
+        }
+        ocdmFree(raw)
+        return pointerCast<*u8>(registryData(owner, key))
+    }
+}
+
+/// Allocate a writable host buffer with the CDM ABI.
+/// SAFETY: the resulting ownership is transferred to the native CDM.
+extern c fn NewCDMBuffer(capacity u32) *void as fotone_ocdm_widevine_buffer {
+    // SAFETY: initialization publishes the vtable only on a complete buffer.
+    unsafe {
+        const count u32 = if capacity == 0 { 1 } else { capacity }
+        const raw = allocateOcdm(sizeOf<CDMBuffer>())
+        if isNull(raw) { return raw }
+        const data = pointerCast<*u8>(allocateOcdm(usize.From(count)))
+        if isNull(data) {
+            ocdmFree(raw)
+            return null<*void>()
+        }
+        const buffer = pointerCast<*CDMBuffer>(raw)
+        *buffer = CDMBuffer { Table = outputTables() Bytes = data
+            Capacity = count Size = 0 }
+        return raw
+    }
+}
+
+extern c fn destroyCDMBuffer(raw *void) void as fotone_ocdm_cdm_buffer_destroy {
+    // SAFETY: Destroy transfers both allocations back to the host.
+    unsafe {
+        const buffer = pointerCast<*CDMBuffer>(raw)
+        ocdmFree((*buffer).Bytes)
+        ocdmFree(raw)
+    }
+}
+
+extern c fn cdmBufferCapacity(raw *void) u32
+    as fotone_ocdm_cdm_buffer_capacity {
+    // SAFETY: the live native buffer owns its capacity field.
+    unsafe { return (*pointerCast<*CDMBuffer>(raw)).Capacity }
+}
+
+extern c fn cdmBufferData(raw *void) *u8 as fotone_ocdm_cdm_buffer_data {
+    // SAFETY: the buffer retains its allocation until the CDM releases it.
+    unsafe { return (*pointerCast<*CDMBuffer>(raw)).Bytes }
+}
+
+extern c fn cdmBufferSetSize(raw *void, size u32)
+void as fotone_ocdm_cdm_buffer_set_size {
+    // SAFETY: no read may extend past the buffer's real capacity.
+    unsafe {
+        const buffer = pointerCast<*CDMBuffer>(raw)
+        const capacity = (*buffer).Capacity
+        // SAFETY: the native CDM owns this buffer while updating its size.
+        unsafe {
+            (*buffer).Size = if size < capacity { size } else { capacity }
+        }
+    }
+}
+
+extern c fn cdmBufferSize(raw *void) u32 as fotone_ocdm_cdm_buffer_size {
+    // SAFETY: the native CDM owns a live buffer during the call.
+    unsafe { return (*pointerCast<*CDMBuffer>(raw)).Size }
+}
+
+extern c fn cdmBlockSetBuffer(raw *void, buffer *void)
+void as fotone_ocdm_cdm_block_set_buffer {
+    // SAFETY: the decryption call borrows this writable result block.
+    unsafe { (*pointerCast<*CDMBlock>(raw)).Buffer = buffer }
+}
+
+extern c fn cdmBlockBuffer(raw *void) *void as fotone_ocdm_cdm_block_buffer {
+    // SAFETY: the block remains live throughout decryption.
+    unsafe { return (*pointerCast<*CDMBlock>(raw)).Buffer }
+}
+
+extern c fn cdmBlockSetTimestamp(raw *void, timestamp i64)
+void as fotone_ocdm_cdm_block_set_timestamp {
+    // SAFETY: the decryption call borrows this writable result block.
+    unsafe { (*pointerCast<*CDMBlock>(raw)).Timestamp = timestamp }
+}
+
+extern c fn cdmBlockTimestamp(raw *void) i64
+    as fotone_ocdm_cdm_block_timestamp {
+    // SAFETY: the block remains live throughout decryption.
+    unsafe { return (*pointerCast<*CDMBlock>(raw)).Timestamp }
+}
+
+extern c fn outputDestructor(raw *void) void as fotone_ocdm_cdm_output_dtor {}
+
+fn prepareCDMDecode(
+    &work CDMDecode,
+    iv *const u8,
+    &input GstDecryptInput,
+    bytes u32,
+    count u32
+) void {
+    // SAFETY: the native call borrows all descriptor fields until completion.
+    unsafe {
+        work.IV = readBlock(input.IV, input.IVSize)
+        const scheme u32 = if input.Cipher.Mode == 1 { 2 } else { 1 }
+        work.Input = CDMSample {
+            Data = input.Data Size = bytes Scheme = scheme Kid = input.Kid
+            KidSize = 16 Pad0 = 0 IV = iv IVSize = 16 Pad1 = 0
+            Subs = input.Subs Count = count Pad2 = 0 Crypt = input.Cipher.Crypt
+            Skip = input.Cipher.Skip Timestamp = 0
+        }
+        work.Output = CDMBlock {
+            Table = outputTables() + offsetOf<CDMOutputMethods>("Block")
+            Buffer = null<*void>() Timestamp = 0
+        }
+    }
+}
+
+fn readCDMResult(output *void, status u32, &input GstDecryptInput) u32 {
+    if status == 2 { return 2147483649 }
+    if status != 0 || isNull(output) { return 2147483652 }
+    // SAFETY: the CDM handed back an owned host buffer of its reported size.
+    unsafe {
+        const buffer = pointerCast<*CDMBuffer>(output)
+        if usize.From((*buffer).Size) != input.Size { return 2147483652 }
+        if input.Size != 0 {
+            discard copyOcdm(input.Data, (*buffer).Bytes, input.Size)
+        }
+        return 0
+    }
+}
+
+/// Map one OpenCDM sample into a CDM decrypt call and copy the result.
+/// SAFETY: the CDM, input descriptor and its mapped bytes outlive the call.
+extern c fn DecryptWithCDM(cdm *void, &input GstDecryptInput) u32
+    as fotone_ocdm_widevine_decode {
+    if isNull(cdm) { return 2147483651 }
+    if input.KidSize != 16 || (input.IVSize != 16 && input.IVSize != 8) {
+        return 2147483652
+    }
+    const size = u32.From(input.Size) else { return 2147483652 }
+    const count = u32.From(input.Count) else { return 2147483652 }
+    // SAFETY: both native descriptors and the IV borrow this allocation.
+    unsafe {
+        const raw = pointerCast<*u8>(allocateOcdm(sizeOf<CDMDecode>()))
+        if isNull(raw) { return 2147483653 }
+        const work = pointerCast<*CDMDecode>(raw)
+        const iv = raw + offsetOf<CDMDecode>("IV")
+        prepareCDMDecode(&(*work), iv, &input, size, count)
+        const descriptor = pointerCast<*const CDMSample>(
+            raw + offsetOf<CDMDecode>("Input"))
+        const offset = offsetOf<CDMDecode>("Output")
+        const block = pointerCast<*CDMBlock>(raw + offset)
+        const decode = pointerCast<
+            extern c fn(*void, *const CDMSample, *CDMBlock) u32
+        >(cdmMethod(cdm, 9))
+        const status = decode(cdm, descriptor, block)
+        const output = (*block).Buffer
+        const result = readCDMResult(output, status, &input)
+        if !isNull(output) { destroyCDMBuffer(output) }
+        ocdmFree(raw)
+        return result
+    }
+}

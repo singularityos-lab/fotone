@@ -1,0 +1,67 @@
+package fotone.proxy.legacy
+
+extern c fn relayLegacyDownload(
+    hint *void,
+    count u32,
+    params *const void,
+    context *void
+) i32 as fotone_proxy_legacy_download_started {
+    if count < 2 { return 1 }
+    // SAFETY: the emission contains the source session and its download.
+    unsafe {
+        const values = pointerCast<*LegacySignalValue>(params)
+        const owner = LegacyContextFor(legacyValueObject(values))
+        if !isNull(owner) {
+            const download = legacyValueObject(values + 1)
+            const signal = legacySignalTypeID(cString("download-started"),
+                legacyWebContextType())
+            legacySignalSend(owner, signal, 0, download)
+        }
+    }
+    return 1
+}
+
+extern c fn relayLegacyExtensions(
+    hint *void,
+    count u32,
+    params *const void,
+    context *void
+) i32 as fotone_proxy_legacy_extensions_initializing {
+    if count < 1 { return 1 }
+    // SAFETY: the first GValue holds the context that originated the signal.
+    unsafe {
+        const signal = legacySignalTypeID(cString("initialize-web-extensions"),
+            legacyWebContextType())
+        legacySignalSend(legacyValueObject(params), signal, 0)
+    }
+    return 1
+}
+
+fn registerLegacyContextSignals(kind usize) void {
+    // SAFETY: the hooks remain installed throughout the proxy's lifetime.
+    unsafe {
+        const none = null<*void>()
+        const voidType usize = 4
+        discard legacySignalNew(cString("download-started"), kind, 2, 0,
+            none, none, legacySignalMarshal, voidType, 1, legacyDownloadType())
+        discard legacySignalNew(cString("initialize-web-extensions"), kind,
+            2, 0, none, none, legacySignalMarshal, voidType, 0)
+        const network = legacyNetworkType()
+        legacyClassUnref(legacyClassRef(network))
+        discard legacyEmissionHook(
+            legacySignalTypeID(cString("download-started"), network), 0,
+            relayLegacyDownload, none, none)
+        discard legacyEmissionHook(legacySignalTypeID(cString(
+            "initialize-web-process-extensions"), kind), 0,
+            relayLegacyExtensions, none, none)
+    }
+}
+
+/// Install the compatibility property and signal surfaces for GTK3.
+extern c fn LoadGTK3Compatibility() void as fotone_proxy_legacy_load {
+    addLegacySettingsProperties(extendLegacyClass(legacySettingsType()))
+    addLegacyDecisionProperties(extendLegacyClass(legacyDecisionType()))
+    const context = legacyWebContextType()
+    addLegacyContextProperties(extendLegacyClass(context))
+    registerLegacyContextSignals(context)
+}

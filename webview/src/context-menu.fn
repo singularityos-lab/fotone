@@ -1,0 +1,399 @@
+package fotone.webview
+
+/// Borrowed node of the context menu's GLib list.
+struct ContextList {
+    /// WebKit menu item.
+    Item *void
+    /// Following node, or null.
+    Next *void
+}
+
+/// External layout of a device returned by the nearby service.
+struct ContextDevice {
+    /// Device identifier.
+    ID *u8
+    /// Display name.
+    Name *u8
+}
+
+extern c fn contextCount(menu *void) u32 as webkit_context_menu_get_n_items
+extern c fn contextItems(menu *void) *void as webkit_context_menu_get_items
+extern c fn contextSeparator(item *void) i32
+as webkit_context_menu_item_is_separator
+extern c fn contextTitle(item *void) *const u8
+as webkit_context_menu_item_get_title
+extern c fn contextSubmenu(item *void) *void
+as webkit_context_menu_item_get_submenu
+extern c fn contextGAction(item *void) *void
+as webkit_context_menu_item_get_gaction
+extern c fn contextTarget(item *void) *void
+as webkit_context_menu_item_get_gaction_target
+
+extern c fn contextNewMenu() *void as g_menu_new
+extern c fn contextModelCount(menu *void) i32 as g_menu_model_get_n_items
+extern c fn contextSection(menu *void, label *const u8, section *void)
+void as g_menu_append_section
+extern c fn contextAppendSubmenu(menu *void, title *const u8, child *void)
+void as g_menu_append_submenu
+extern c fn contextAppend(menu *void, title *const u8, act *const u8)
+void as g_menu_append
+extern c fn contextMenuItem(title *const u8, act *const u8)
+*void as g_menu_item_new
+extern c fn contextSetTarget(item *void, act *const u8, target *void)
+void as g_menu_item_set_action_and_target_value
+extern c fn contextAppendItem(menu *void, item *void) void as g_menu_append_item
+extern c fn contextNewGroup() *void as g_simple_action_group_new
+extern c fn contextAction(name *const u8, kind *void) *void
+as g_simple_action_new
+extern c fn contextActionName(act *void) *const u8 as g_action_get_name
+extern c fn contextInsertGroup(widget *void, name *const u8, group *void)
+void as gtk_widget_insert_action_group
+extern c fn contextPopover(menu *void) *void as gtk_popover_menu_new_from_model
+extern c fn contextVariantString(value *const u8) *void as g_variant_new_string
+extern c fn contextVariantType(typeName *const u8) *void
+as g_variant_type_checked_
+extern c fn contextStringValue(value *void, length *void) *const u8
+as g_variant_get_string
+
+extern c fn contextEvaluate(
+    web *void,
+    script *const u8,
+    size isize,
+    world *const u8,
+    source *const u8,
+    cancel *void,
+    done extern c fn(*void, *void, *void) void,
+    data *void
+) void as webkit_web_view_evaluate_javascript
+extern c fn contextEvaluateFinish(web *void, result *void, errorOut *void)
+*void as webkit_web_view_evaluate_javascript_finish
+
+fn appendContextSection(model *void, section *void) void {
+    // SAFETY: the model retains its nonempty section.
+    unsafe {
+        if contextModelCount(section) > 0 {
+            contextSection(model, null<*const u8>(), section)
+        }
+        nativeUnref(section)
+    }
+}
+
+fn appendContextItem(group *void, model *void, item *void) void {
+    // SAFETY: WebKit keeps item, action and target alive through menu creation.
+    unsafe {
+        const title = contextTitle(item)
+        const childMenu = contextSubmenu(item)
+        if !isNull(childMenu) {
+            const child = contextNewMenu()
+            appendContextItems(group, child, contextItems(childMenu))
+            contextAppendSubmenu(model, title, child)
+            nativeUnref(child)
+            return
+        }
+        const act = contextGAction(item)
+        if isNull(act) return
+        notificationAddAction(group, act)
+        const name = devtoolsString(cString("ctx."))
+        discard devtoolsAppendBytes(name, contextActionName(act), -1)
+        const qualified = devtoolsFreeString(name, 0)
+        const entry = contextMenuItem(title, null<*const u8>())
+        contextSetTarget(entry, pointerCast<*const u8>(qualified),
+            contextTarget(item))
+        contextAppendItem(model, entry)
+        nativeUnref(entry)
+        nativeFree(qualified)
+    }
+}
+
+fn appendContextItems(group *void, model *void, items *void) void {
+    // SAFETY: the list is borrowed from a live WebKit context menu.
+    unsafe {
+        var node = items
+        var section = contextNewMenu()
+        while !isNull(node) {
+            const entry = pointerCast<*ContextList>(node)
+            const item = (*entry).Item
+            node = (*entry).Next
+            if contextSeparator(item) != 0 {
+                appendContextSection(model, section)
+                section = contextNewMenu()
+            } else {
+                appendContextItem(group, section, item)
+            }
+        }
+        appendContextSection(model, section)
+    }
+}
+
+/// Clear the action group and let GTK finish dismissing the popover.
+/// SAFETY: GTK supplies a live context menu popover.
+extern c fn ContextClosed(popover *void, data *void)
+void as fotone_context_closed {
+    // SAFETY: closing follows parenting; deferred unparent retains popover.
+    unsafe {
+        const widget = optionGetParent(popover)
+        contextInsertGroup(widget, cString("ctx"), null<*void>())
+        UnparentPopoverLater(popover)
+    }
+}
+
+/// Send the retained URL to the selected device.
+/// SAFETY: the action group's URL and string variant are live.
+extern c fn ContextShare(act *void, value *void, data *void)
+void as fotone_context_share {
+    // SAFETY: the action accepts a string and the group owns the URL.
+    unsafe {
+        shareNearbyURL(contextStringValue(value, null<*void>()),
+            pointerCast<*const u8>(data))
+    }
+}
+
+fn connectContextAction(
+    act *void,
+    data *void,
+    handler extern c fn(*void, *void, *void) void
+) void {
+    // SAFETY: activate uses (GSimpleAction*, GVariant*, gpointer).
+    unsafe {
+        discard formSignal(act, cString("activate"),
+            pointerCast<extern c fn() void>(handler),
+            pointerCast<*Form>(data), null<*void>(), 0)
+    }
+}
+
+fn appendNearby(group *void, model *void, uri *const u8) void {
+    if isNull(uri) return
+    // SAFETY: allocation holds all 16 entries the service can fill.
+    unsafe {
+        const devices = pointerCast<*ContextDevice>(
+            nativeAllocate(16 * sizeOf<ContextDevice>()))
+        const count = nearbyDevices(devices, 16)
+        if count == 0 {
+            nativeFree(pointerCast<*void>(devices))
+            return
+        }
+        const act = contextAction(cString("nearby-share"),
+            contextVariantType(cString("s")))
+        const url = pointerCast<*void>(devtoolsCopy(uri))
+        authnOwn(group, authnKey(cString("fotone-nearby-url")), url, nativeFree)
+        connectContextAction(act, url, ContextShare)
+        notificationAddAction(group, act)
+        nativeUnref(act)
+        const submenu = contextNewMenu()
+        var index usize = 0
+        while index < count {
+            const device = *(devices + index)
+            const item = contextMenuItem(device.Name, null<*const u8>())
+            contextSetTarget(item, cString("ctx.nearby-share"),
+                contextVariantString(device.ID))
+            contextAppendItem(submenu, item)
+            nativeUnref(item)
+            index = index + 1
+        }
+        freeNearbyDevices(devices, count)
+        nativeFree(pointerCast<*void>(devices))
+        const section = contextNewMenu()
+        const title = formTranslate(
+            cString("fotone"), cString("Send to Device"))
+        contextAppendSubmenu(section, title, submenu)
+        nativeUnref(submenu)
+        appendContextSection(model, section)
+    }
+}
+
+/// Pass selected text to the installed translation service.
+/// SAFETY: WebKit supplies a result for the evaluated selection script.
+extern c fn ContextSelectionRead(web *void, result *void, data *void)
+void as fotone_context_selection_read {
+    // SAFETY: finishing takes the result; the returned text is owned.
+    unsafe {
+        const value = contextEvaluateFinish(web, result, null<*void>())
+        if isNull(value) return
+        const text = devtoolsJSCText(value)
+        nativeUnref(value)
+        if !isNull(text) && *text != 0 {
+            var argument = VariantTuple { First = contextVariantString(text)
+                Second = null<*void>() }
+            callService(cString("dev.sinty.Translate1"),
+                cString("Translate"), nativeVariantTuple(&argument, 1))
+        }
+        nativeFree(pointerCast<*void>(text))
+    }
+}
+
+/// Read the selection in WebKit's translation world.
+/// SAFETY: the action data is the WebView that owns the context menu.
+extern c fn ContextTranslate(act *void, value *void, web *void)
+void as fotone_context_translate {
+    // SAFETY: WebKit copies the script and supplies the async callback data.
+    unsafe {
+        const none = null<*void>()
+        contextEvaluate(web, cString("window.getSelection().toString()"),
+            -1, cString("fotone-translate"), null<*const u8>(), none,
+            ContextSelectionRead, none)
+    }
+}
+
+/// Ask the page translation bridge to translate the current document.
+/// SAFETY: the action data is the WebView that owns the context menu.
+extern c fn ContextTranslatePage(act *void, value *void, web *void)
+void as fotone_context_translate_page {
+    // SAFETY: the existing page translation bridge borrows the live view.
+    unsafe { translatePage(web) }
+}
+
+fn appendTranslation(group *void, model *void, web *void, page bool) void {
+    if isNull(web) return
+    // SAFETY: the group and menu retain their added actions and sections.
+    unsafe {
+        const domain = cString("fotone")
+        var name = cString("translate")
+        var target = cString("ctx.translate")
+        var label = cString("Translate")
+        var handler extern c fn(*void, *void, *void) void = ContextTranslate
+        if page {
+            if !translationAvailable() return
+            name = cString("translate-page")
+            target = cString("ctx.translate-page")
+            label = cString("Translate Page")
+            handler = ContextTranslatePage
+        } else {
+            if !serviceAvailable(cString("dev.sinty.Translate1")) return
+        }
+        const act = contextAction(name, null<*void>())
+        connectContextAction(act, web, handler)
+        notificationAddAction(group, act)
+        nativeUnref(act)
+        const section = contextNewMenu()
+        contextAppend(section, formTranslate(domain, label), target)
+        appendContextSection(model, section)
+    }
+}
+
+fn showContext(widget *void, model *void, x i32, y i32) void {
+    // SAFETY: GTK copies the rectangle; the parent owns the floating reference.
+    unsafe {
+        const popover = contextPopover(model)
+        var area = OptionRect { X = x Y = y Width = 1 Height = 1 }
+        optionAnchor(popover, &area)
+        optionArrow(popover, 0)
+        formHorizontalAlign(popover, 1)
+        optionParent(popover, widget)
+        const closed extern c fn(*void, *void) void = ContextClosed
+        discard formSignal(popover, cString("closed"),
+            pointerCast<extern c fn() void>(closed), null<*Form>(),
+            null<*void>(), 1)
+        optionPopup(popover)
+    }
+}
+
+extern c fn contextHitLink(hit *void) i32
+as webkit_hit_test_result_context_is_link
+extern c fn contextHitURI(hit *void) *const u8
+as webkit_hit_test_result_get_link_uri
+extern c fn contextHitSelection(hit *void) i32
+as webkit_hit_test_result_context_is_selection
+extern c fn contextHitEditable(hit *void) i32
+as webkit_hit_test_result_context_is_editable
+extern c fn contextStock(item *void) u32
+as webkit_context_menu_item_get_stock_action
+extern c fn contextRemove(menu *void, item *void) void
+as webkit_context_menu_remove
+extern c fn contextAppendWebKit(menu *void, item *void)
+void as webkit_context_menu_append
+extern c fn contextWebKitSeparator() *void
+as webkit_context_menu_item_new_separator
+extern c fn contextCustom(act *void, label *const u8, target *void) *void
+as webkit_context_menu_item_new_from_gaction
+
+/// Open the inspector for the view that owns the context menu.
+/// SAFETY: the GTK menu and its action are owned by the view.
+extern c fn ContextInspect(act *void, value *void, widget *void)
+void as fotone_context_inspect {
+    // SAFETY: the caller keeps the SitWebView alive.
+    unsafe { discard SitShowDevtools(widget) }
+}
+
+fn replaceContextInspect(
+    menu *void,
+    widget *void,
+    address *const u8,
+    inspect u32
+) void {
+    // SAFETY: advancing before removal keeps the next borrowed node valid.
+    unsafe {
+        var node = contextItems(menu)
+        while !isNull(node) {
+            const entry = pointerCast<*ContextList>(node)
+            const item = (*entry).Item
+            node = (*entry).Next
+            if contextStock(item) == inspect { contextRemove(menu, item) }
+        }
+        if !DevtoolsReady(address) return
+        const none = null<*void>()
+        const act = contextAction(cString("fotone-inspect"), none)
+        connectContextAction(act, widget, ContextInspect)
+        const label = formTranslate(cString("fotone"), cString("Inspect"))
+        contextAppendWebKit(menu, contextWebKitSeparator())
+        contextAppendWebKit(menu, contextCustom(act, label, none))
+        nativeUnref(act)
+    }
+}
+
+fn appendContextExtensions(
+    web *void,
+    hit *void,
+    group *void,
+    model *void
+) void {
+    // SAFETY: the view and non-null hit test remain live during dispatch.
+    unsafe {
+        const none = null<*void>()
+        var link = null<*const u8>()
+        var selected = false
+        var editable = false
+        if !isNull(hit) {
+            if contextHitLink(hit) != 0 { link = contextHitURI(hit) }
+            selected = contextHitSelection(hit) != 0
+            editable = contextHitEditable(hit) != 0
+        }
+        if selected { appendTranslation(group, model, web, false) }
+        if !selected && !editable && isNull(link) {
+            appendTranslation(group, model, web, true)
+        }
+        if editable { addContextContacts(group, model, web) }
+        if !editable {
+            const uri = if !isNull(link) { link } else { devtoolsViewURI(web) }
+            appendNearby(group, model, uri)
+        }
+    }
+}
+
+/// Build and show the contextual WebKit menu and Fotone actions.
+/// SAFETY: the caller supplies the live menu, widget and optional hit test.
+extern c fn ContextMenu(
+    web *void,
+    menu *void,
+    hit *void,
+    widget *void,
+    x i32,
+    y i32,
+    address *const u8,
+    inspect u32
+) i32 as fotone_context_menu {
+    if isNull(menu) return 0
+    // SAFETY: all inputs are borrowed while constructing the popover.
+    unsafe {
+        replaceContextInspect(menu, widget, address, inspect)
+        if contextCount(menu) == 0 return 0
+        const group = contextNewGroup()
+        const model = contextNewMenu()
+        appendContextItems(group, model, contextItems(menu))
+        appendContextExtensions(web, hit, group, model)
+        contextInsertGroup(widget, cString("ctx"), group)
+        showContext(widget, model, x, y)
+        nativeUnref(group)
+        nativeUnref(model)
+        return 1
+    }
+}

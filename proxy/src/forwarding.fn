@@ -1,0 +1,225 @@
+package fotone.proxy
+
+/// Native GValue, with storage for its type and two data words.
+struct PropertyValue {
+    /// Registered GType, or zero when uninitialized.
+    TypeID usize
+    /// First data word owned by the active value type.
+    First u64
+    /// Second data word owned by the active value type.
+    Second u64
+}
+
+/// One property name in a native names vector.
+struct PropertyName {
+    /// Borrowed NUL-terminated property name.
+    Value *const u8
+}
+
+extern c fn propertyInit(value *PropertyValue, typeID usize) *PropertyValue
+as g_value_init
+extern c fn propertyUnset(value *PropertyValue) void as g_value_unset
+extern c fn propertyCopy(value *const PropertyValue, result *PropertyValue)
+void as g_value_copy
+extern c fn propertyPutObject(value *PropertyValue, object *void)
+void as g_value_take_object
+extern c fn propertyPutPointer(value *void, object *void)
+void as g_value_set_pointer
+extern c fn propertyPutBool(value *void, enabled i32)
+void as g_value_set_boolean
+extern c fn propertySet(web *void, name *const u8, value *const PropertyValue)
+void as g_object_set_property
+extern c fn propertyGet(web *void, name *const u8, value *void)
+void as g_object_get_property
+extern c fn propertyNotify(viewObject *void, name *const u8)
+void as g_object_notify
+extern c fn propertyNew(
+    typeID usize,
+    count u32,
+    names *PropertyName,
+    values *PropertyValue
+) *void as g_object_new_with_properties
+extern c fn newEphemeral() *void as webkit_network_session_new_ephemeral
+extern c fn sessionType() usize as webkit_network_session_get_type
+extern c fn imageCount(list *void) u32 as webkit_image_list_get_length
+extern c fn imageItem(list *void, index u32) *void as webkit_image_list_get
+extern c fn imageWidth(image *void) i32 as webkit_image_get_width
+
+fn queueValue(
+    source *const PropertyValue,
+    target *PropertyValue,
+    name *const u8,
+    engineType usize,
+    unwrap extern c fn(*void) *void
+) bool {
+    // SAFETY: target is a zeroed GValue in the reserved construction vector.
+    unsafe {
+        if nameCompare(name, cString("related-view")) == 0 {
+            const object = signalGetObject(pointerCast<*const void>(source))
+            const related = unwrap(object)
+            if isNull(related) return false
+            discard propertyInit(target, engineType)
+            signalSetObject(pointerCast<*void>(target), related)
+            return true
+        }
+        discard propertyInit(target, (*source).TypeID)
+        propertyCopy(source, target)
+        return true
+    }
+}
+
+/// Set a live engine property or queue a construction value.
+/// SAFETY: vectors have room for display and 16 queued properties.
+extern c fn WriteProperty(
+    web *void,
+    name *const u8,
+    source *const PropertyValue,
+    rawSpec *const ParamSpec,
+    count u32,
+    names *PropertyName,
+    values *PropertyValue,
+    engineType usize,
+    unwrap extern c fn(*void) *void,
+    gtk3 bool
+) u32 as fotone_proxy_write_property {
+    // SAFETY: the proxy owns the source and construction vectors.
+    unsafe {
+        if !isNull(web) {
+            if ((*rawSpec).Flags & 8) == 0 { propertySet(web, name, source) }
+            return count
+        }
+        if count >= 16 return count
+        const index = usize.From(count) + 1
+        const target = values + index
+        const nameSlot = names + index
+        if gtk3 && nameCompare(name, cString("is-ephemeral")) == 0 {
+            if valueBool(pointerCast<*const void>(source)) == 0 return count
+            discard propertyInit(target, sessionType())
+            propertyPutObject(target, newEphemeral())
+            *nameSlot = PropertyName { Value = cString("network-session") }
+            return count + 1
+        }
+        if !queueValue(source, target, name, engineType, unwrap) return count
+        *nameSlot = PropertyName { Value = name }
+        return count + 1
+    }
+}
+
+/// Release queued GValues, excluding the reserved native display slot.
+/// SAFETY: slots 1 through count were initialized by WriteProperty.
+extern c fn ClearProperties(values *PropertyValue, count u32)
+void as fotone_proxy_clear_properties {
+    // SAFETY: the proxy owns each queued value exactly once.
+    unsafe {
+        const last = usize.From(count)
+        var i usize = 1
+        while i <= last {
+            propertyUnset(values + i)
+            i += 1
+        }
+    }
+}
+
+/// Construct the engine view with the display and queued properties.
+/// SAFETY: the display is borrowed and the vectors belong to the proxy.
+extern c fn BuildEngineView(
+    typeID usize,
+    display *void,
+    count u32,
+    names *PropertyName,
+    values *PropertyValue
+) *void as fotone_proxy_build_engine {
+    // SAFETY: the display is retained while GObject uses the property vector.
+    unsafe {
+        *names = PropertyName { Value = cString("display") }
+        discard propertyInit(values, 80)
+        signalSetObject(pointerCast<*void>(values), display)
+        const web = propertyNew(typeID, count + 1, names, values)
+        propertyUnset(values)
+        ClearProperties(values, count)
+        return web
+    }
+}
+
+/// Read a live engine property with the GTK variant's public value types.
+/// SAFETY: the callbacks borrow the live proxy and GValue.
+extern c fn ReadProperty(
+    viewObject *void,
+    web *void,
+    name *const u8,
+    value *void,
+    gtk3 bool,
+    icon extern c fn(*void) *void,
+    theme extern c fn(*void, *void) void,
+    ephemeral extern c fn(*void) bool
+) void as fotone_proxy_read_property {
+    if isNull(web) return
+    // SAFETY: the value type was installed with the corresponding property.
+    unsafe {
+        if nameCompare(name, cString("favicon")) == 0 {
+            const image = icon(viewObject)
+            if gtk3 { propertyPutPointer(value, image) }
+            else { signalSetObject(value, image) }
+            return
+        }
+        if gtk3 && nameCompare(name, cString("is-ephemeral")) == 0 {
+            propertyPutBool(value, if ephemeral(viewObject) { 1 } else { 0 })
+            return
+        }
+        if nameCompare(name, cString("theme-color")) == 0 {
+            theme(viewObject, value)
+            return
+        }
+        propertyGet(web, name, value)
+    }
+}
+
+/// Relay notifications for mirrored properties and invalidate favicon state.
+/// SAFETY: spec and property names remain live while the signal runs.
+extern c fn NotifyProperty(
+    viewObject *void,
+    spec *const ParamSpec,
+    props *const PropertyName,
+    count usize,
+    dropIcon extern c fn(*void) void
+) void as fotone_proxy_notify_property {
+    // SAFETY: the name lookup is limited to the proxy's property vector.
+    unsafe {
+        const name = (*spec).Name
+        if nameCompare(name, cString("page-icons")) == 0 {
+            dropIcon(viewObject)
+            propertyNotify(viewObject, cString("favicon"))
+            return
+        }
+        var i usize = 0
+        while i < count {
+            if nameCompare(name, (*(props + i)).Value) == 0 {
+                propertyNotify(viewObject, name)
+                return
+            }
+            i += 1
+        }
+    }
+}
+
+/// Select the widest icon, keeping the first one on ties.
+/// SAFETY: the caller keeps the WebKitImageList live through the call.
+extern c fn BestPageIcon(list *void) *void as fotone_proxy_best_icon {
+    // SAFETY: WebKit lends each image through its list.
+    unsafe {
+        var best = null<*void>()
+        var width i32 = 0
+        var i u32 = 0
+        const count = imageCount(list)
+        while i < count {
+            const image = imageItem(list, i)
+            const size = imageWidth(image)
+            if size > width {
+                best = image
+                width = size
+            }
+            i += 1
+        }
+        return best
+    }
+}

@@ -1,0 +1,233 @@
+package fotone.webgpu
+
+/// Native WebKit WebGPU limit record.
+@layout(c)
+struct WebKitLimits {
+    /// Maximum Texture Dimension1 D.
+    MaxTextureDimension1D u32
+    /// Maximum Texture Dimension2 D.
+    MaxTextureDimension2D u32
+    /// Maximum Texture Dimension3 D.
+    MaxTextureDimension3D u32
+    /// Maximum Texture Array Layers.
+    MaxTextureArrayLayers u32
+    /// Maximum Bind Groups.
+    MaxBindGroups u32
+    /// Maximum Bind Groups Plus Vertex Buffers.
+    MaxBindGroupsPlusVertexBuffers u32
+    /// Maximum Bindings Per Bind Group.
+    MaxBindingsPerBindGroup u32
+    /// Maximum Dynamic Uniform Buffers Per Pipeline Layout.
+    MaxDynamicUniformBuffersPerPipelineLayout u32
+    /// Maximum Dynamic Storage Buffers Per Pipeline Layout.
+    MaxDynamicStorageBuffersPerPipelineLayout u32
+    /// Maximum Sampled Textures Per Shader Stage.
+    MaxSampledTexturesPerShaderStage u32
+    /// Maximum Samplers Per Shader Stage.
+    MaxSamplersPerShaderStage u32
+    /// Maximum Storage Buffers Per Shader Stage.
+    MaxStorageBuffersPerShaderStage u32
+    /// Maximum Storage Textures Per Shader Stage.
+    MaxStorageTexturesPerShaderStage u32
+    /// Maximum Uniform Buffers Per Shader Stage.
+    MaxUniformBuffersPerShaderStage u32
+    /// Maximum Uniform Buffer Binding Size.
+    MaxUniformBufferBindingSize u64
+    /// Maximum Storage Buffer Binding Size.
+    MaxStorageBufferBindingSize u64
+    /// Minimum Uniform Buffer Offset Alignment.
+    MinUniformBufferOffsetAlignment u32
+    /// Minimum Storage Buffer Offset Alignment.
+    MinStorageBufferOffsetAlignment u32
+    /// Maximum Vertex Buffers.
+    MaxVertexBuffers u32
+    /// Maximum Buffer Size.
+    MaxBufferSize u64
+    /// Maximum Vertex Attributes.
+    MaxVertexAttributes u32
+    /// Maximum Vertex Buffer Array Stride.
+    MaxVertexBufferArrayStride u32
+    /// Maximum Inter Stage Shader Variables.
+    MaxInterStageShaderVariables u32
+    /// Maximum Color Attachments.
+    MaxColorAttachments u32
+    /// Maximum Color Attachment Bytes Per Sample.
+    MaxColorAttachmentBytesPerSample u32
+    /// Maximum Compute Workgroup Storage Size.
+    MaxComputeWorkgroupStorageSize u32
+    /// Maximum Compute Invocations Per Workgroup.
+    MaxComputeInvocationsPerWorkgroup u32
+    /// Maximum Compute Workgroup Size X.
+    MaxComputeWorkgroupSizeX u32
+    /// Maximum Compute Workgroup Size Y.
+    MaxComputeWorkgroupSizeY u32
+    /// Maximum Compute Workgroup Size Z.
+    MaxComputeWorkgroupSizeZ u32
+    /// Maximum Compute Workgroups Per Dimension.
+    MaxComputeWorkgroupsPerDimension u32
+    /// Maximum Storage Buffers In Fragment Stage.
+    MaxStorageBuffersInFragmentStage u32
+    /// Maximum Storage Textures In Fragment Stage.
+    MaxStorageTexturesInFragmentStage u32
+    /// Maximum Storage Buffers In Vertex Stage.
+    MaxStorageBuffersInVertexStage u32
+    /// Maximum Storage Textures In Vertex Stage.
+    MaxStorageTexturesInVertexStage u32
+}
+
+/// Native Dawn WebGPU limit record.
+@layout(c)
+struct DawnLimits {
+    /// Optional native extension chain.
+    NextInChain *void
+    /// Maximum Texture Dimension1 D.
+    MaxTextureDimension1D u32
+    /// Maximum Texture Dimension2 D.
+    MaxTextureDimension2D u32
+    /// Maximum Texture Dimension3 D.
+    MaxTextureDimension3D u32
+    /// Maximum Texture Array Layers.
+    MaxTextureArrayLayers u32
+    /// Maximum Bind Groups.
+    MaxBindGroups u32
+    /// Maximum Bind Groups Plus Vertex Buffers.
+    MaxBindGroupsPlusVertexBuffers u32
+    /// Maximum Bindings Per Bind Group.
+    MaxBindingsPerBindGroup u32
+    /// Maximum Dynamic Uniform Buffers Per Pipeline Layout.
+    MaxDynamicUniformBuffersPerPipelineLayout u32
+    /// Maximum Dynamic Storage Buffers Per Pipeline Layout.
+    MaxDynamicStorageBuffersPerPipelineLayout u32
+    /// Maximum Sampled Textures Per Shader Stage.
+    MaxSampledTexturesPerShaderStage u32
+    /// Maximum Samplers Per Shader Stage.
+    MaxSamplersPerShaderStage u32
+    /// Maximum Storage Buffers Per Shader Stage.
+    MaxStorageBuffersPerShaderStage u32
+    /// Maximum Storage Textures Per Shader Stage.
+    MaxStorageTexturesPerShaderStage u32
+    /// Maximum Uniform Buffers Per Shader Stage.
+    MaxUniformBuffersPerShaderStage u32
+    /// Maximum Uniform Buffer Binding Size.
+    MaxUniformBufferBindingSize u64
+    /// Maximum Storage Buffer Binding Size.
+    MaxStorageBufferBindingSize u64
+    /// Minimum Uniform Buffer Offset Alignment.
+    MinUniformBufferOffsetAlignment u32
+    /// Minimum Storage Buffer Offset Alignment.
+    MinStorageBufferOffsetAlignment u32
+    /// Maximum Vertex Buffers.
+    MaxVertexBuffers u32
+    /// Maximum Buffer Size.
+    MaxBufferSize u64
+    /// Maximum Vertex Attributes.
+    MaxVertexAttributes u32
+    /// Maximum Vertex Buffer Array Stride.
+    MaxVertexBufferArrayStride u32
+    /// Maximum Inter Stage Shader Variables.
+    MaxInterStageShaderVariables u32
+    /// Maximum Color Attachments.
+    MaxColorAttachments u32
+    /// Maximum Color Attachment Bytes Per Sample.
+    MaxColorAttachmentBytesPerSample u32
+    /// Maximum Compute Workgroup Storage Size.
+    MaxComputeWorkgroupStorageSize u32
+    /// Maximum Compute Invocations Per Workgroup.
+    MaxComputeInvocationsPerWorkgroup u32
+    /// Maximum Compute Workgroup Size X.
+    MaxComputeWorkgroupSizeX u32
+    /// Maximum Compute Workgroup Size Y.
+    MaxComputeWorkgroupSizeY u32
+    /// Maximum Compute Workgroup Size Z.
+    MaxComputeWorkgroupSizeZ u32
+    /// Maximum Compute Workgroups Per Dimension.
+    MaxComputeWorkgroupsPerDimension u32
+    /// Maximum Immediate Size.
+    MaxImmediateSize u32
+}
+
+/// Return the default WebGPU limits exposed to WebKit.
+extern c fn DefaultLimits() WebKitLimits as wgpuDefaultLimits {
+    WebKitLimits {
+        MaxTextureDimension1D = 8192
+        MaxTextureDimension2D = 8192
+        MaxTextureDimension3D = 2048
+        MaxTextureArrayLayers = 256
+        MaxBindGroups = 4
+        MaxBindGroupsPlusVertexBuffers = 24
+        MaxBindingsPerBindGroup = 1000
+        MaxDynamicUniformBuffersPerPipelineLayout = 8
+        MaxDynamicStorageBuffersPerPipelineLayout = 4
+        MaxSampledTexturesPerShaderStage = 16
+        MaxSamplersPerShaderStage = 16
+        MaxStorageBuffersPerShaderStage = 8
+        MaxStorageTexturesPerShaderStage = 4
+        MaxUniformBuffersPerShaderStage = 12
+        MaxUniformBufferBindingSize = 65536
+        MaxStorageBufferBindingSize = 134217728
+        MinUniformBufferOffsetAlignment = 256
+        MinStorageBufferOffsetAlignment = 256
+        MaxVertexBuffers = 8
+        MaxBufferSize = 268435456
+        MaxVertexAttributes = 16
+        MaxVertexBufferArrayStride = 2048
+        MaxInterStageShaderVariables = 16
+        MaxColorAttachments = 8
+        MaxColorAttachmentBytesPerSample = 32
+        MaxComputeWorkgroupStorageSize = 16384
+        MaxComputeInvocationsPerWorkgroup = 256
+        MaxComputeWorkgroupSizeX = 256
+        MaxComputeWorkgroupSizeY = 256
+        MaxComputeWorkgroupSizeZ = 64
+        MaxComputeWorkgroupsPerDimension = 65535
+        MaxStorageBuffersInFragmentStage = 8
+        MaxStorageTexturesInFragmentStage = 4
+        MaxStorageBuffersInVertexStage = 8
+        MaxStorageTexturesInVertexStage = 4
+    }
+}
+
+extern c fn clearNative(dst *void, byte i32, size usize) *void as memset
+
+fn commonLimitBytes() usize {
+    offsetOf<WebKitLimits>("MaxComputeWorkgroupsPerDimension") + sizeOf<u32>()
+}
+
+/// Translate the WebKit device limits to the native Dawn record.
+/// SAFETY: limits is a live WebKit layout and result is a writable Dawn layout.
+extern c fn LimitsToDawn(limits *WebKitLimits, result *DawnLimits) void
+    as fotone_webgpu_limits_to {
+    // SAFETY: the common fields have the same order and native alignment.
+    unsafe {
+        discard clearNative(result, 0, sizeOf<DawnLimits>())
+        const dawn = pointerCast<*u8>(result) +
+            offsetOf<DawnLimits>("MaxTextureDimension1D")
+        discard copyNative(dawn, limits, commonLimitBytes())
+        (*result).MaxImmediateSize = 4294967295
+    }
+}
+
+fn copyStageLimits(&result WebKitLimits) void {
+    result.MaxStorageBuffersInFragmentStage =
+        result.MaxStorageBuffersPerShaderStage
+    result.MaxStorageTexturesInFragmentStage =
+        result.MaxStorageTexturesPerShaderStage
+    result.MaxStorageBuffersInVertexStage =
+        result.MaxStorageBuffersPerShaderStage
+    result.MaxStorageTexturesInVertexStage =
+        result.MaxStorageTexturesPerShaderStage
+}
+
+/// Translate the native Dawn limits to the WebKit record.
+/// SAFETY: limits is a live Dawn layout and result is a writable WebKit layout.
+extern c fn LimitsFromDawn(limits *DawnLimits, result *WebKitLimits) void
+    as fotone_webgpu_limits_from {
+    // SAFETY: skip Dawn's chain pointer and copy all common fields.
+    unsafe {
+        const dawn = pointerCast<*u8>(limits) +
+            offsetOf<DawnLimits>("MaxTextureDimension1D")
+        discard clearNative(result, 0, sizeOf<WebKitLimits>())
+        discard copyNative(result, dawn, commonLimitBytes())
+        copyStageLimits(&(*result))
+    }
+}

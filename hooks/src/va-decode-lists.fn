@@ -1,0 +1,295 @@
+package fotone.hooks
+
+/// Reference-list ordering for the current picture.
+struct VaListOrder {
+    /// Picture order count of the current picture.
+    Current i32
+    /// P and I slices use short-term frame-number order.
+    Bidirectional bool
+    /// List one places later pictures first.
+    Second bool
+}
+
+fn vaFramePrecedes(a VaDpbFrame, b VaDpbFrame, order VaListOrder) bool {
+    if !a.Short { return !b.Short && a.Index < b.Index }
+    if !b.Short return true
+    if !order.Bidirectional return a.Wrap > b.Wrap
+    const aOrder = vaFrameOrder(a)
+    const bOrder = vaFrameOrder(b)
+    const aBefore = aOrder < order.Current
+    const bBefore = bOrder < order.Current
+    if aBefore != bBefore { return aBefore != order.Second }
+    if aBefore return aOrder > bOrder
+    aOrder < bOrder
+}
+
+fn vaSetListFrame(out *VaDpbFrame, index usize, frame VaDpbFrame) void {
+    // SAFETY: index is within the caller's writable list extent.
+    unsafe { *(out + index) = frame }
+}
+
+fn vaPutOrderedFrame(
+    out *VaDpbFrame,
+    count usize,
+    frame VaDpbFrame,
+    order VaListOrder
+) void {
+    var index = count
+    // SAFETY: the previous count entries are live and one slot is free.
+    unsafe {
+        while index != 0 {
+            const previous = *(out + (index - 1))
+            if !vaFramePrecedes(frame, previous, order) { break }
+            vaSetListFrame(out, index, previous)
+            index -= 1
+        }
+        vaSetListFrame(out, index, frame)
+    }
+}
+
+fn vaCreateList(
+    d *const VaDpb,
+    out *VaDpbFrame,
+    order VaListOrder
+) usize {
+    var index usize = 0
+    var count usize = 0
+    // SAFETY: the caller provided as many output slots as resident frames.
+    unsafe {
+        while index < (*d).Count {
+            const frame = (*d).Frames[index]
+            if frame.Short || frame.Long {
+                vaPutOrderedFrame(out, count, frame, order)
+                count += 1
+            }
+            index += 1
+        }
+    }
+    count
+}
+
+fn vaSameLists(
+    left *const VaDpbFrame,
+    right *const VaDpbFrame,
+    count usize
+) bool {
+    var index usize = 0
+    // SAFETY: both lists contain count initialized frames.
+    unsafe {
+        while index < count {
+            const a = *(left + index)
+            const b = *(right + index)
+            if a.Surface != b.Surface return false
+            index += 1
+        }
+    }
+    true
+}
+
+fn vaDifferentSecondList(
+    left *const VaDpbFrame,
+    right *VaDpbFrame,
+    count usize
+) void {
+    if count < 2 || !vaSameLists(left, right, count) return
+    // SAFETY: both entries exist and are exclusively borrowed.
+    unsafe {
+        const first = *right
+        const second = *(right + 1)
+        vaSetListFrame(right, 0, second)
+        vaSetListFrame(right, 1, first)
+    }
+}
+
+/// Initialize stable short- and long-term reference lists for a slice.
+/// SAFETY: the output lists are disjoint and can each hold all DPB frames.
+extern c fn InitVaLists(
+    state *const void,
+    left *void,
+    right *void,
+    current i32,
+    bidirectional bool
+) usize as fotone_vadec_init_lists {
+    // SAFETY: the caller provides native VaDpb and VaDpbFrame storage.
+    unsafe {
+        const d = pointerCast<*const VaDpb>(state)
+        const list0 = pointerCast<*VaDpbFrame>(left)
+        const list1 = pointerCast<*VaDpbFrame>(right)
+        var order = VaListOrder { Current = current
+            Bidirectional = bidirectional Second = false }
+        const count = vaCreateList(d, list0, order)
+        if bidirectional {
+            order.Second = true
+            discard vaCreateList(d, list1, order)
+            vaDifferentSecondList(list0, list1, count)
+        }
+        return count
+    }
+}
+
+/// Operands and storage for a reference-list modification.
+@layout(c)
+struct VaModifyInput {
+    /// Decoded picture buffer.
+    State *const void
+    /// Output list with room for all active entries.
+    List *void
+    /// Number of initialized entries in the original list.
+    Length usize
+    /// Number of active entries to return.
+    Active usize
+    /// Reference-list modification operations.
+    Mods *const void
+    /// Number of operations.
+    ModCount usize
+    /// Coded frame number of the current picture.
+    Current u32
+    /// Frame-number wrap boundary.
+    Maximum u32
+    /// Scratch storage with room for Active + 1 entries.
+    Scratch *void
+}
+
+fn vaFrameMatches(frame VaDpbFrame, number i64, longTerm bool) bool {
+    if longTerm return frame.Long && i64.From(frame.Index) == number
+    frame.Short && i64.From(frame.Wrap) == number
+}
+
+fn vaPickReference(
+    d *const VaDpb,
+    number i64,
+    longTerm bool
+) VaDpbFrame {
+    var selected = VaDpbFrame {}
+    var index usize = 0
+    // SAFETY: only initialized DPB entries are inspected.
+    unsafe {
+        while index < (*d).Count {
+            const frame = (*d).Frames[index]
+            if vaFrameMatches(frame, number, longTerm) { selected = frame }
+            index += 1
+        }
+    }
+    selected
+}
+
+fn vaModifiedPrediction(
+    previous i64,
+    maximum i64,
+    operation VaListEdit
+) i64 {
+    const change = i64.From(operation.Value) + 1
+    var wrapped = if operation.Kind == 0 { previous - change }
+        else { previous + change }
+    if wrapped < 0 { wrapped += maximum }
+    if wrapped >= maximum { wrapped -= maximum }
+    wrapped
+}
+
+fn vaModifiedFrame(
+    d *const VaDpb,
+    current i64,
+    maximum i64,
+    &prediction VaListPrediction,
+    operation VaListEdit
+) VaDpbFrame {
+    if operation.Kind >= 2 {
+        return vaPickReference(d, i64.From(operation.Value), true)
+    }
+    const next = vaModifiedPrediction(prediction.Number, maximum, operation)
+    prediction.Number = next
+    const number = if next > current { next - maximum } else { next }
+    vaPickReference(d, number, false)
+}
+
+/// Predicted frame number after processing each list operation.
+struct VaListPrediction {
+    /// Previous frame number before it is unwrapped against Current.
+    Number i64
+}
+
+fn vaInsertReference(
+    out *VaDpbFrame,
+    active usize,
+    index usize,
+    frame VaDpbFrame
+) void {
+    // SAFETY: out has an extra slot for shifting the active window.
+    unsafe {
+        var slot = active
+        while slot > index {
+            const previous = *(out + (slot - 1))
+            vaSetListFrame(out, slot, previous)
+            slot -= 1
+        }
+        vaSetListFrame(out, index, frame)
+        var written = index + 1
+        var position = written
+        while position <= active {
+            const candidate = *(out + position)
+            if candidate.Surface != frame.Surface {
+                vaSetListFrame(out, written, candidate)
+                written += 1
+            }
+            position += 1
+        }
+    }
+}
+
+fn vaModifyReferenceList(
+    &input VaModifyInput,
+    d *const VaDpb,
+    scratch *VaDpbFrame
+) i32 {
+    const current = i64.From(input.Current)
+    const maximum = i64.From(input.Maximum)
+    var prediction = VaListPrediction { Number = current }
+    var index usize = 0
+    // SAFETY: input.Mods borrows the specified modification records.
+    unsafe {
+        const operations = pointerCast<*const VaListEdit>(input.Mods)
+        while index < input.ModCount {
+            if index >= input.Active return -2
+            const operation = *(operations + index)
+            const frame = vaModifiedFrame(d, current, maximum,
+                &prediction, operation)
+            if frame.Surface == 4294967295 return -3
+            vaInsertReference(scratch, input.Active, index, frame)
+            index += 1
+        }
+    }
+    0
+}
+
+fn vaPrepareModifiedList(&input VaModifyInput, scratch *VaDpbFrame) void {
+    const take = if input.Length < input.Active {
+        input.Length
+    } else { input.Active }
+    // SAFETY: the input prefix and scratch range are disjoint.
+    unsafe {
+        discard copyHookBytes(scratch, input.List, take * sizeOf<VaDpbFrame>())
+        var index = take
+        while index <= input.Active {
+            vaSetListFrame(scratch, index, VaDpbFrame {})
+            index += 1
+        }
+    }
+}
+
+/// Apply reference modifications and publish the list only on success.
+/// SAFETY: all arrays and scratch storage borrow the specified extents.
+extern c fn ModifyVaList(&input VaModifyInput) i32
+as fotone_vadec_modify_list {
+    if input.Active > 32 return -2
+    // SAFETY: the caller owns the scratch and output until this call returns.
+    unsafe {
+        const d = pointerCast<*const VaDpb>(input.State)
+        const scratch = pointerCast<*VaDpbFrame>(input.Scratch)
+        vaPrepareModifiedList(&input, scratch)
+        const status = vaModifyReferenceList(&input, d, scratch)
+        if status != 0 return status
+        discard copyHookBytes(input.List, scratch,
+            input.Active * sizeOf<VaDpbFrame>())
+        return 0
+    }
+}

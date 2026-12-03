@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <wpe/wpe-platform.h>
+#include "fotone.h"
 #include <epoxy/egl.h>
 #include <gbm.h>
 #include <xf86drm.h>

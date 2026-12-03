@@ -1,0 +1,257 @@
+package fotone.webgpu
+
+/// ABI storage for an initialized GLib condition.
+@layout(c)
+struct GPUCondition {
+    /// Aligned GLib implementation state.
+    State usize
+    /// GLib condition implementation counters.
+    Counters [2]u32
+}
+
+/// Retained WebKit instance and its Dawn event worker.
+@layout(c)
+struct GPUInstance {
+    /// Number of facade references.
+    Refs i32
+    /// Serializes pending work and the worker's stop transition.
+    Lock usize
+    /// Wake-up condition for a change in pending work or shutdown.
+    Signal GPUCondition
+    /// Owned Dawn instance handle.
+    Native *void
+    /// Optional retained WebKit block scheduler.
+    Schedule *void
+    /// Owned GLib worker thread reference.
+    Thread *void
+    /// Number of callbacks waiting for Dawn progress.
+    Pending usize
+    /// Whether the worker must stop.
+    Stop bool
+    /// Whether the worker itself must free this object.
+    Orphan bool
+}
+
+extern c fn signalInstance(&signal GPUCondition) void as g_cond_broadcast
+extern c fn waitInstance(signal *GPUCondition, mutex *usize) void
+    as g_cond_wait
+extern c fn clearInstanceSignal(&signal GPUCondition) void as g_cond_clear
+extern c fn clearInstanceMutex(&mutex usize) void as g_mutex_clear
+extern c fn instanceThread(
+    name *const u8,
+    run extern c fn(*void) *void,
+    data *void,
+    error *void
+) *void as g_thread_try_new
+extern c fn currentGPUThread() *void as g_thread_self
+extern c fn joinGPUThread(thread *void) *void as g_thread_join
+extern c fn dropGPUThread(thread *void) void as g_thread_unref
+extern c fn sleepGPU(micros usize) void as g_usleep
+
+fn callInstanceProc(instance *GPUInstance, name *const u8) void {
+    // SAFETY: the retained Dawn instance uses the named single-argument ABI.
+    unsafe {
+        const handle = (*instance).Native
+        const perform = pointerCast<extern c fn(*void) void>(
+            requiredBufferSymbol(name)
+        )
+        perform(handle)
+    }
+}
+
+fn finishInstance(instance *GPUInstance) void {
+    // SAFETY: the final owner holds the instance after its worker stops.
+    unsafe {
+        callInstanceProc(instance, cString("wgpuInstanceRelease"))
+        BlockRelease((*instance).Schedule)
+        clearInstanceSignal(&(*instance).Signal)
+        clearInstanceMutex(&(*instance).Lock)
+        releaseBlock(instance)
+    }
+}
+
+extern c fn runInstance(raw *void) *void as fotone_webgpu_instance_worker {
+    // SAFETY: the worker and any final releasing caller share the mutex.
+    unsafe {
+        const instance = pointerCast<*GPUInstance>(raw)
+        const address = pointerCast<*u8>(instance)
+        const signal = pointerCast<*GPUCondition>(
+            address + offsetOf<GPUInstance>("Signal")
+        )
+        const mutex = pointerCast<*usize>(
+            address + offsetOf<GPUInstance>("Lock")
+        )
+        lockMutex(&(*instance).Lock)
+        while !(*instance).Stop {
+            if (*instance).Pending == 0 {
+                waitInstance(signal, mutex)
+            } else {
+                unlockMutex(&(*instance).Lock)
+                callInstanceProc(instance, cString("wgpuInstanceProcessEvents"))
+                sleepGPU(1000)
+                lockMutex(&(*instance).Lock)
+            }
+        }
+        const orphan = (*instance).Orphan
+        unlockMutex(&(*instance).Lock)
+        if orphan {
+            dropGPUThread((*instance).Thread)
+            finishInstance(instance)
+        }
+        return null<*void>()
+    }
+}
+
+fn initInstance(&instance GPUInstance, handle *void, schedule *void) void {
+    instance.Refs = 1
+    instance.Native = handle
+    instance.Schedule = BlockCopy(schedule)
+}
+
+fn createInstance(handle *void, schedule *void) *GPUInstance {
+    // SAFETY: publish the initialized instance before starting its worker.
+    unsafe {
+        const instance = pointerCast<*GPUInstance>(
+            allocateBlock(sizeOf<GPUInstance>())
+        )
+        if isNull(instance) { return instance }
+        discard clearNative(instance, 0, sizeOf<GPUInstance>())
+        initInstance(&(*instance), handle, schedule)
+        const worker = instanceThread(cString("fotone-webgpu"), runInstance,
+            instance, null<*void>())
+        (*instance).Thread = worker
+        return instance
+    }
+}
+
+/// WebKit's Cocoa extension embedded in the instance descriptor.
+@layout(c)
+struct InstanceCocoaDescriptor {
+    /// Native block that queues WebKit work.
+    Schedule *void
+    /// Optional WebProcess resource owner.
+    Owner *void
+}
+
+/// WebKit's native instance descriptor.
+@layout(c)
+struct WebKitInstanceDescriptor {
+    /// Embedded Cocoa scheduler descriptor.
+    Cocoa InstanceCocoaDescriptor
+}
+
+/// Create a WebKit instance around a freshly created Dawn instance.
+/// SAFETY: descriptor is null or live WebKit descriptor memory.
+extern c fn CreateInstance(descriptor *WebKitInstanceDescriptor) *GPUInstance
+    as wgpuCreateInstance {
+    // SAFETY: the native creation call accepts a nullable Dawn descriptor.
+    unsafe {
+        if !DawnAvailable() { return null<*GPUInstance>() }
+        const sym = requiredBufferSymbol(cString("wgpuCreateInstance"))
+        const create = pointerCast<extern c fn(*void) *void>(sym)
+        const native = create(null<*void>())
+        if isNull(native) { return null<*GPUInstance>() }
+        const schedule = if isNull(descriptor) {
+            null<*void>()
+        } else {
+            (*descriptor).Cocoa.Schedule
+        }
+        const instance = createInstance(native, schedule)
+        if isNull(instance) {
+            const release = pointerCast<extern c fn(*void) void>(
+                requiredBufferSymbol(cString("wgpuInstanceRelease"))
+            )
+            release(native)
+        }
+        return instance
+    }
+}
+
+/// Retain the WebKit instance facade.
+/// SAFETY: instance is a live facade reference.
+extern c fn InstanceRef(instance *GPUInstance) void as wgpuInstanceReference {
+    // SAFETY: the facade's reference count is atomic.
+    unsafe { discard addBufferRef(&(*instance).Refs, 1) }
+}
+
+fn stopInstance(&instance GPUInstance, ownWorker bool) *void {
+    instance.Stop = true
+    instance.Orphan = ownWorker
+    signalInstance(&instance.Signal)
+    instance.Thread
+}
+
+/// Release one WebKit instance reference.
+/// SAFETY: instance is a live reference from creation or a retain.
+extern c fn InstanceRelease(instance *GPUInstance) void
+    as wgpuInstanceRelease {
+    // SAFETY: only the last owner stops and joins the worker.
+    unsafe {
+        if addBufferRef(&(*instance).Refs, -1) != 1 { return }
+        lockMutex(&(*instance).Lock)
+        const worker = (*instance).Thread
+        const ownWorker = !isNull(worker) && worker == currentGPUThread()
+        discard stopInstance(&(*instance), ownWorker)
+        unlockMutex(&(*instance).Lock)
+        if ownWorker { return }
+        if !isNull(worker) { discard joinGPUThread(worker) }
+        finishInstance(instance)
+    }
+}
+
+/// Process one spin of the native Dawn event loop.
+/// SAFETY: instance stays retained until the call returns.
+extern c fn InstanceEvents(instance *GPUInstance) void
+    as wgpuInstanceProcessEvents {
+    // SAFETY: the Dawn handle stays owned by the instance during progress.
+    unsafe { callInstanceProc(instance, cString("wgpuInstanceProcessEvents")) }
+}
+
+/// Borrow the retained Dawn instance.
+/// SAFETY: caller keeps instance live while using the result.
+extern c fn InstanceRaw(instance *GPUInstance) *void
+    as fotone_webgpu_instance_raw {
+    // SAFETY: the native instance handle is immutable.
+    unsafe { return (*instance).Native }
+}
+
+/// Borrow WebKit's optional retained block scheduler.
+/// SAFETY: caller keeps instance live while using the result.
+extern c fn InstanceSchedule(instance *GPUInstance) *void
+    as fotone_webgpu_instance_schedule {
+    // SAFETY: the schedule block remains live until instance destruction.
+    unsafe { return (*instance).Schedule }
+}
+
+fn countPending(&instance GPUInstance, add bool) void {
+    if add {
+        const wake = instance.Pending == 0
+        instance.Pending += 1
+        if wake { signalInstance(&instance.Signal) }
+    } else {
+        instance.Pending -= 1
+    }
+}
+
+fn changePending(instance *GPUInstance, add bool) void {
+    // SAFETY: pending transitions and condition notifications share a mutex.
+    unsafe {
+        lockMutex(&(*instance).Lock)
+        countPending(&(*instance), add)
+        unlockMutex(&(*instance).Lock)
+    }
+}
+
+/// Tell the worker that an operation now needs Dawn progress.
+/// SAFETY: instance is retained until the matching end operation.
+extern c fn InstanceBegin(instance *GPUInstance) void
+    as fotone_webgpu_instance_begin {
+    changePending(instance, true)
+}
+
+/// Finish an operation that needed Dawn progress.
+/// SAFETY: instance is live and a previous begin remains unmatched.
+extern c fn InstanceEnd(instance *GPUInstance) void
+    as fotone_webgpu_instance_end {
+    changePending(instance, false)
+}

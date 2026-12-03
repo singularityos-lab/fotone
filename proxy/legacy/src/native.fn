@@ -1,0 +1,53 @@
+package fotone.proxy.legacy
+
+extern c fn engineSymbol(name *const u8) *void as fotone_proxy_engine_symbol
+extern c fn hostedView(object *void) *void as fotone_proxy3_engine
+extern c fn legacyTypeSlot(name *const u8) *usize as fotone_proxy_type_slot
+extern c fn allocate(bytes usize) *void as g_malloc0
+extern c fn free(bytes *void) void as g_free
+extern c fn retain(object *void) *void as g_object_ref
+extern c fn release(object *void) void as g_object_unref
+extern c fn onceEnter(slot *usize) i32 as g_once_init_enter
+extern c fn onceLeave(slot *usize, result usize) void as g_once_init_leave
+extern c fn legacyBytesData(bytes *void, &size usize) *const u8
+as g_bytes_get_data
+extern c fn legacyBytesUnref(bytes *void) void as g_bytes_unref
+extern c fn legacyTask(
+    source *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    context *void
+) *void as g_task_new
+extern c fn legacyTaskFail(work *void, errorOut *void)
+void as g_task_return_error
+extern c fn legacyTaskComplete(
+    work *void,
+    result *void,
+    destroy extern c fn(*void) void
+) void as g_task_return_pointer
+extern c fn legacyTaskResult(work *void, errorOut *void)
+*void as g_task_propagate_pointer
+extern c fn legacyResource(name *const u8, flags u32, errorOut **void)
+*void as g_resources_lookup_data
+extern c fn legacyDataGet(object *void, key *const u8) *void
+    as g_object_get_data
+extern c fn legacyDataSet(
+    object *void,
+    key *const u8,
+    data *void,
+    destroy extern c fn(*void) void
+) void as g_object_set_data_full
+extern c fn legacyTextCopy(text *const u8) *u8 as g_strdup
+extern c fn legacyTextCompare(a *const u8, b *const u8) i32 as g_strcmp0
+extern c fn legacyPathParent(path *const u8) *u8 as g_path_get_dirname
+extern c fn legacyJoinPath(path *const u8, step *const u8, ...) *u8
+as g_build_filename
+extern c fn legacySessionNew(data *const u8, cache *const u8) *void
+as webkit_network_session_new
+extern c fn legacySessionTemporary() *void
+    as webkit_network_session_new_ephemeral
+extern c fn legacySessionDefault() *void as webkit_network_session_get_default
+extern c fn legacySessionData(session *void) *void
+as webkit_network_session_get_website_data_manager
+extern c fn legacySessionCookies(session *void) *void
+as webkit_network_session_get_cookie_manager

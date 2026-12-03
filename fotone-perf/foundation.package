@@ -5,5 +5,3 @@ language 1
 fcs standard
 source src
 test_source tests
-native_source native/glib.c
-foreign c fotone-glib 0.1.0 path native abi c/v1

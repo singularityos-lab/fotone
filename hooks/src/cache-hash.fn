@@ -1,0 +1,108 @@
+package fotone.hooks
+
+/// Low and high words of an unsigned 64 by 64 multiplication.
+struct CacheProduct {
+    /// Low half.
+    Low u64
+    /// High half.
+    High u64
+}
+
+fn cacheProduct(a u64, b u64) CacheProduct {
+    const mask u64 = 4294967295
+    const aLow = a & mask
+    const bLow = b & mask
+    const aHigh = a >> 32
+    const bHigh = b >> 32
+    const low = aLow * bLow
+    const carry = aHigh * bLow + (low >> 32)
+    const center = (carry & mask) + aLow * bHigh
+    const high = aHigh * bHigh + (carry >> 32) + (center >> 32)
+    CacheProduct { Low = ((center & mask) << 32) | (low & mask)
+        High = high }
+}
+
+fn cacheMix(a u64, b u64) u64 {
+    const product = cacheProduct(a, b)
+    product.Low ^ product.High
+}
+
+fn cacheWord(data *const u8, width usize) u64 {
+    // SAFETY: data borrows width bytes and width is at most eight.
+    unsafe {
+        var index usize = 0
+        var shift u64 = 0
+        var value u64 = 0
+        while index < width {
+            value = value | (u64.From(*(data + index)) << shift)
+            shift += 8
+            index += 1
+        }
+        return value
+    }
+}
+
+fn finishCacheHash(a u64, b u64, state u64, length usize) u64 {
+    const first u64 = 11562461410679940143
+    const second u64 = 16646288086500911323
+    const product = cacheProduct(a ^ second, b ^ state)
+    cacheMix(product.Low ^ first ^ u64.From(length), product.High ^ second)
+}
+
+fn shortCacheHash(bytes *const u8, length usize, state u64) u64 {
+    // SAFETY: all word offsets are checked by the selected length branch.
+    unsafe {
+        if length >= 4 {
+            const tail = length - 4
+            const quarter = (length >> 3) << 2
+            const first = cacheWord(bytes, 4) << 32
+            const last = cacheWord(bytes + tail, 4) << 32
+            const a = first | cacheWord(bytes + quarter, 4)
+            const b = last | cacheWord(bytes + tail - quarter, 4)
+            return finishCacheHash(a, b, state, length)
+        }
+        if length == 0 { return finishCacheHash(0, 0, state, length) }
+        const first = u64.From(*bytes) << 16
+        const middle = u64.From(*(bytes + (length >> 1))) << 8
+        const last = u64.From(*(bytes + length - 1))
+        return finishCacheHash(first | middle | last, 0, state, length)
+    }
+}
+
+fn cacheRound(bytes *const u8, salt u64, state u64) u64 {
+    // SAFETY: each round has at least 16 readable input bytes.
+    unsafe {
+        return cacheMix(cacheWord(bytes, 8) ^ salt,
+            cacheWord(bytes + 8, 8) ^ state)
+    }
+}
+
+fn longCacheHash(bytes *const u8, length usize, seed u64) u64 {
+    const salt u64 = 16646288086500911323
+    var a = seed
+    var b = seed
+    var c = seed
+    var offset usize = 0
+    // SAFETY: the loops leave 1 to 48 bytes and use the original 16-byte tail.
+    unsafe {
+        while length - offset > 48 {
+            a = cacheRound(bytes + offset, salt, a)
+            b = cacheRound(bytes + offset + 16, 10285213230658275043, b)
+            c = cacheRound(bytes + offset + 32, 6384245875588680899, c)
+            offset += 48
+        }
+        a = a ^ b ^ c
+        while length - offset > 16 {
+            a = cacheRound(bytes + offset, salt, a)
+            offset += 16
+        }
+        return finishCacheHash(cacheWord(bytes + length - 16, 8),
+            cacheWord(bytes + length - 8, 8), a, length)
+    }
+}
+
+fn cacheUrlHash(bytes *const u8, length usize) u64 {
+    const seed = cacheMix(11562461410679940143, 16646288086500911323)
+    if length <= 16 { return shortCacheHash(bytes, length, seed) }
+    longCacheHash(bytes, length, seed)
+}

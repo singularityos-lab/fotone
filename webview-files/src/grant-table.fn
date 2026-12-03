@@ -1,0 +1,176 @@
+package fotone.files
+
+import std.bytes as bytes
+import std.text as text
+
+/// Locked process-wide native storage for file permissions.
+struct GrantTable {
+    /// GLib GMutex storage at the start of the table.
+    Mutex u64
+    /// Append-only array of allocated permission slots.
+    Entries *void
+    /// Active path keys bound to their permission slot.
+    Index *void
+}
+
+/// Grant prefix shared with consumers and its stable index.
+struct GrantSlot {
+    /// Permission exposed to the Foundation file operations.
+    Item Grant
+    /// Nonzero permission ID stored in the path index.
+    ID usize
+}
+
+/// Public GLib pointer array prefix.
+struct GrantArray {
+    /// Borrowed native array of granted slots.
+    Data **void
+    /// Number of initialized slots.
+    Length u32
+}
+
+extern c fn localFiles() *void as g_vfs_get_local
+extern c fn installGrantData(
+    object *void,
+    key *const u8,
+    previous *void,
+    table *GrantTable,
+    destroy *void,
+    previousDestroy *void
+) i32 as g_object_replace_data
+extern c fn initMutex(mutex *GrantTable) void as g_mutex_init
+extern c fn clearMutex(mutex *GrantTable) void as g_mutex_clear
+extern c fn grantLock(mutex *GrantTable) void as g_mutex_lock
+extern c fn grantUnlock(mutex *GrantTable) void as g_mutex_unlock
+extern c fn grantArray() *void as g_ptr_array_new
+extern c fn grantPush(array *void, slot *GrantSlot) void as g_ptr_array_add
+extern c fn grantHash(key *const void) u32 as g_str_hash
+extern c fn grantEqual(left *const void, right *const void) i32 as g_str_equal
+extern c fn grantMap(
+    hash extern c fn(*const void) u32,
+    equal extern c fn(*const void, *const void) i32,
+    freeKey extern c fn(*u8) void,
+    freeValue *void
+) *void as g_hash_table_new_full
+extern c fn grantMapFind(map *void, key *const u8) *GrantSlot
+as g_hash_table_lookup
+extern c fn grantMapAdd(map *void, key *u8, value *GrantSlot)
+i32 as g_hash_table_insert
+extern c fn grantMapRemove(map *void, key *const u8) i32 as g_hash_table_remove
+
+fn grantTable() *GrantTable {
+    // SAFETY: local GVfs is process-owned and its table is published once.
+    unsafe {
+        const owner = localFiles()
+        const key = cString("fotone-file-grants")
+        const existing = pointerCast<*GrantTable>(widgetData(owner, key))
+        if !isNull(existing) return existing
+        const fresh = pointerCast<*GrantTable>(allocate(sizeOf<GrantTable>()))
+        initMutex(fresh)
+        const none = null<*void>()
+        if installGrantData(owner, key, none, fresh, none, none) != 0 {
+            return fresh
+        }
+        clearMutex(fresh)
+        freePath(pointerCast<*u8>(fresh))
+        return pointerCast<*GrantTable>(widgetData(owner, key))
+    }
+}
+
+fn lockGrants() *GrantTable {
+    // SAFETY: GMutex is the first field of the process-wide table.
+    unsafe {
+        const table = grantTable()
+        grantLock(table)
+        return table
+    }
+}
+
+fn unlockGrants(table *GrantTable) void {
+    // SAFETY: the caller holds this table's mutex.
+    unsafe { grantUnlock(table) }
+}
+
+fn initGrants(table *GrantTable) void {
+    // SAFETY: the caller holds the lock throughout initialization.
+    unsafe {
+        if !isNull((*table).Entries) return
+        (*table).Entries = grantArray()
+        (*table).Index = grantMap(
+            grantHash, grantEqual, freePath, null<*void>()
+        )
+    }
+}
+
+fn grantCount(table *GrantTable) usize {
+    // SAFETY: the lock protects the optional array and its length.
+    unsafe {
+        const array = pointerCast<*GrantArray>((*table).Entries)
+        if isNull(array) return 0
+        return usize.From((*array).Length)
+    }
+}
+
+fn grantAt(table *GrantTable, index usize) *Grant {
+    // SAFETY: the caller validates the index under the lock.
+    unsafe {
+        const array = pointerCast<*GrantArray>((*table).Entries)
+        return pointerCast<*Grant>(*((*array).Data + index))
+    }
+}
+
+fn appendOwner(builder *void, owner usize) void {
+    if owner > 15 { appendOwner(builder, owner / 16) }
+    const digit = u8.From(owner % 16) else { return }
+    appendByte(builder, hexDigit(digit))
+}
+
+fn grantKey(owner usize, path *const u8) *u8 {
+    // SAFETY: the path is terminated and GLib copies it into the key.
+    unsafe {
+        const key = startBuffer(null<*const u8>())
+        appendOwner(key, owner)
+        appendByte(key, 58)
+        discard appendC(key, path)
+        return finishBuffer(key, 0)
+    }
+}
+
+fn findGrant(table *GrantTable, key *const u8) usize {
+    // SAFETY: the caller holds the lock protecting the indexed slot.
+    unsafe {
+        const slot = grantMapFind((*table).Index, key)
+        if isNull(slot) return 0
+        return (*slot).ID
+    }
+}
+
+fn addGrant(table *GrantTable, key *u8, slot *GrantSlot) usize {
+    // SAFETY: the caller holds the lock and transfers ownership of the key.
+    unsafe {
+        grantPush((*table).Entries, slot)
+        const id = grantCount(table)
+        (*slot).ID = id
+        discard grantMapAdd((*table).Index, key, slot)
+        return id
+    }
+}
+
+fn removeKey(table *GrantTable, key *const u8) void {
+    // SAFETY: the caller holds the lock and the map frees its own copy.
+    unsafe { discard grantMapRemove((*table).Index, key) }
+}
+
+fn copyFileText(value String) *u8 {
+    const length = text.ByteLen(value)
+    const input = bytes.FromText(value)
+    // SAFETY: the buffer has space for the bytes and one zero terminator.
+    unsafe {
+        const result = pointerCast<*u8>(allocate(usize.From(length) + 1))
+        input.CopyToRaw(result, length) else {
+            freePath(result)
+            return null<*u8>()
+        }
+        return result
+    }
+}

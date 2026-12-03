@@ -1,0 +1,177 @@
+package fotone.ocdm
+
+/// Parameters borrowed by one synchronous session call.
+@layout(c)
+struct CDMRequest {
+    /// Queue prefix.
+    Job CDMJob
+    /// OpenCDM session or detached CDM handle.
+    Session *void
+    /// Optional certificate bytes.
+    Certificate *const u8
+    /// Certificate length.
+    CertificateSize usize
+    /// Counted initialization type.
+    Kind *const u8
+    /// Initialization type length.
+    KindSize usize
+    /// Initialization payload or license reply.
+    Data *const u8
+    /// Payload length.
+    Size usize
+    /// OpenCDM return code.
+    Result u32
+}
+
+/// Synchronous decrypt request with a borrowed GStreamer sample.
+@layout(c)
+struct CDMDecryptRequest {
+    /// Queue prefix.
+    Job CDMJob
+    /// Descriptor that borrows the mapped buffers until worker completion.
+    Input GstDecryptInput
+    /// OpenCDM return code.
+    Result u32
+}
+
+fn cdmSyncJob(run extern c fn(*void) void) CDMJob {
+    // SAFETY: a synchronous job has no successor before enqueue.
+    unsafe {
+        return CDMJob {
+            Run = run Done = false Owned = false Next = null<*void>()
+        }
+    }
+}
+
+fn runCDMRequest(&requests [CDMRequest]) u32 {
+    // SAFETY: the queue prefix is the first field of the live stack record.
+    unsafe {
+        const request = requests.pointer
+        RunWidevineJob(pointerCast<*CDMJob>(request))
+        return (*request).Result
+    }
+}
+
+extern c fn cdmRunOpen(raw *void) void as fotone_ocdm_cdm_run_open {
+    // SAFETY: this synchronous job borrows all arguments from the caller.
+    unsafe {
+        const request = pointerCast<*CDMRequest>(raw)
+        if !WidevineEnsure(CDMGetHost) {
+            (*request).Result = 2147483650
+            return
+        }
+        const session = pointerCast<*OcdmSession>((*request).Session)
+        (*request).Result = OpenCDMSession(session, (*request).Certificate,
+            (*request).CertificateSize, (*request).Kind, (*request).KindSize,
+            (*request).Data, (*request).Size)
+    }
+}
+
+extern c fn cdmRunUpdate(raw *void) void as fotone_ocdm_cdm_run_update {
+    // SAFETY: the synchronous request retains the owner and response bytes.
+    unsafe {
+        const request = pointerCast<*CDMRequest>(raw)
+        const session = pointerCast<*OcdmSession>((*request).Session)
+        (*request).Result = UpdateCDMSession(session, (*request).Data,
+            (*request).Size)
+    }
+}
+
+extern c fn cdmRunRemove(raw *void) void as fotone_ocdm_cdm_run_remove {
+    // SAFETY: the synchronous request retains the owner.
+    unsafe {
+        const request = pointerCast<*CDMRequest>(raw)
+        const session = pointerCast<*OcdmSession>((*request).Session)
+        (*request).Result = RemoveCDMSession(session)
+    }
+}
+
+extern c fn cdmRunClose(raw *void) void as fotone_ocdm_cdm_run_close {
+    // SAFETY: the caller transferred the detached CDM handle to this job.
+    unsafe { CloseCDMSession((*pointerCast<*CDMRequest>(raw)).Session) }
+}
+
+extern c fn cdmRunDecrypt(raw *void) void as fotone_ocdm_cdm_run_decrypt {
+    // SAFETY: the synchronous job borrows the input through worker completion.
+    unsafe {
+        const request = pointerCast<*CDMDecryptRequest>(raw)
+        (*request).Result = DecryptWithCDM(WidevineInstance(),
+            &(*request).Input)
+    }
+}
+
+fn cdmRequest(run extern c fn(*void) void, session *void) CDMRequest {
+    // SAFETY: missing optional buffers are expressed as null and zero length.
+    unsafe {
+        return CDMRequest {
+            Job = cdmSyncJob(run) Session = session
+            Certificate = null<*const u8>() CertificateSize = 0
+            Kind = null<*const u8>() KindSize = 0
+            Data = null<*const u8>() Size = 0 Result = 0
+        }
+    }
+}
+
+fn widevineSessionOpen(
+    session *OcdmSession,
+    cert *u8,
+    certSize usize,
+    kind *const u8,
+    kindSize usize,
+    input *const u8,
+    size usize
+) u32 {
+    var request = cdmRequest(cdmRunOpen, session)
+    request.Certificate = cert
+    request.CertificateSize = certSize
+    request.Kind = kind
+    request.KindSize = kindSize
+    request.Data = input
+    request.Size = if isNull(input) { 0 } else { size }
+    var jobs [1]CDMRequest = [request]
+    runCDMRequest(&jobs)
+}
+
+fn widevineSessionUpdate(session *OcdmSession, input *const u8, size usize)
+u32 {
+    var request = cdmRequest(cdmRunUpdate, session)
+    request.Data = input
+    request.Size = size
+    var jobs [1]CDMRequest = [request]
+    runCDMRequest(&jobs)
+}
+
+fn widevineSessionRemove(session *OcdmSession) u32 {
+    var jobs [1]CDMRequest = [cdmRequest(cdmRunRemove, session)]
+    runCDMRequest(&jobs)
+}
+
+fn widevineSessionClose(handle *void) void {
+    var jobs [1]CDMRequest = [cdmRequest(cdmRunClose, handle)]
+    discard runCDMRequest(&jobs)
+}
+
+fn runCDMDecrypt(&requests [CDMDecryptRequest]) u32 {
+    // SAFETY: the queue prefix is the first field of the live stack record.
+    unsafe {
+        const request = requests.pointer
+        RunWidevineJob(pointerCast<*CDMJob>(request))
+        return (*request).Result
+    }
+}
+
+/// Decrypt one mapped Widevine sample on its worker.
+/// SAFETY: input and all mapped buffers remain live until return.
+extern c fn WidevineDecrypt(&input GstDecryptInput)
+u32 as fotone_ocdm_widevine_decrypt {
+    const sample = GstDecryptInput {
+        Kid = input.Kid KidSize = input.KidSize IV = input.IV
+        IVSize = input.IVSize Data = input.Data Size = input.Size
+        Subs = input.Subs Count = input.Count Cipher = input.Cipher
+    }
+    var jobs [1]CDMDecryptRequest = [
+        CDMDecryptRequest { Job = cdmSyncJob(cdmRunDecrypt)
+            Input = sample Result = 0 }
+    ]
+    runCDMDecrypt(&jobs)
+}

@@ -1,6 +1,7 @@
 package fotone.streams
 
 /// Address view stored by ngtcp2.
+@layout(c)
 struct QuicAddress {
     /// Borrowed native socket address.
     Address *void
@@ -9,6 +10,7 @@ struct QuicAddress {
 }
 
 /// Two socket addresses and optional user data in the native path layout.
+@layout(c)
 struct QuicPath {
     /// Local endpoint.
     Local QuicAddress
@@ -69,12 +71,60 @@ extern c fn defaultSettings(version i32, settings *void) void
     as ngtcp2_settings_default_versioned
 extern c fn defaultParameters(version i32, parameters *void) void
     as ngtcp2_transport_params_default_versioned
+/// Prefix of ngtcp2_settings through the initial timestamp.
+@layout(c)
+struct QuicSettingsStart {
+    /// Default settings before initial_ts.
+    Prefix [2]u64
+    /// Time at which connection setup began.
+    Timestamp u64
+}
+
+/// Prefix of ngtcp2_transport_params through the initial idle timeout.
+@layout(c)
+struct QuicParameterStart {
+    /// Unchanged fields before the first flow-control limit.
+    Prefix [24]u64
+    /// Receive credit for locally initiated bidirectional streams.
+    BidirectionalData u64
+    /// Default receive credit for remotely initiated bidirectional streams.
+    BidirectionalRemote u64
+    /// Receive credit for unidirectional streams.
+    UnidirectionalData u64
+    /// Maximum connection receive credit.
+    ConnectionData u64
+    /// Default count of bidirectional streams.
+    BidirectionalStreams u64
+    /// Number of unidirectional streams the peer may initiate.
+    UnidirectionalStreams u64
+    /// Idle timeout in nanoseconds.
+    IdleTimeout u64
+}
+
+/// Apply the client policy to settings initialized by ngtcp2.
+/// SAFETY: settings and parameters are writable pinned native records.
 extern c fn applyQuicPolicy(
     settings *void,
     parameters *void,
     timestamp u64,
     &policy QuicPolicy
-) void as fotone_quic_apply_policy
+) void as fotone_quic_apply_policy {
+    // SAFETY: each prefix uses the offsets checked by the native build.
+    unsafe {
+        const timing = pointerCast<*QuicSettingsStart>(settings)
+        (*timing).Timestamp = timestamp
+        const limits = pointerCast<*QuicParameterStart>(parameters)
+        updateLimits(&(*limits), &policy)
+    }
+}
+
+fn updateLimits(&limits QuicParameterStart, &policy QuicPolicy) void {
+    limits.UnidirectionalStreams = policy.UnidirectionalStreams
+    limits.BidirectionalData = policy.BidirectionalData
+    limits.UnidirectionalData = policy.UnidirectionalData
+    limits.ConnectionData = policy.ConnectionData
+    limits.IdleTimeout = policy.IdleTimeout
+}
 extern c fn newQuicClient(
     output *void,
     destination *const void,

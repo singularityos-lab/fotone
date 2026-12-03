@@ -1,0 +1,260 @@
+package fotone.dns
+
+extern c fn addressLookup(
+    resolver *void,
+    address *void,
+    cancellable *void,
+    failure **void
+) *u8 as g_resolver_lookup_by_address
+extern c fn addressLookupAsync(
+    resolver *void,
+    address *void,
+    cancellable *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as g_resolver_lookup_by_address_async
+extern c fn addressFinish(resolver *void, result *void, failure **void) *u8
+as g_resolver_lookup_by_address_finish
+extern c fn serviceFinish(resolver *void, result *void, failure **void) *void
+as g_resolver_lookup_service_finish
+extern c fn recordsLookup(
+    resolver *void,
+    name *const u8,
+    kind u32,
+    cancellable *void,
+    failure **void
+) *void as g_resolver_lookup_records
+extern c fn recordsLookupAsync(
+    resolver *void,
+    name *const u8,
+    kind u32,
+    cancellable *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as g_resolver_lookup_records_async
+extern c fn recordsFinish(resolver *void, result *void, failure **void) *void
+as g_resolver_lookup_records_finish
+
+/// Forward a synchronous reverse lookup to the delegate.
+/// SAFETY: arguments follow the GResolverClass reverse lookup ABI.
+extern c fn DNSAddress(
+    resolver *void,
+    address *void,
+    cancellable *void,
+    failure **void
+) *u8 as fotone_dns_address {
+    // SAFETY: the delegate and borrowed arguments are live.
+    unsafe { return addressLookup(dnsInner(resolver), address, cancellable,
+        failure) }
+}
+
+/// Forward an asynchronous reverse lookup.
+/// SAFETY: arguments follow the GResolverClass reverse lookup ABI.
+extern c fn DNSAddressAsync(
+    resolver *void,
+    address *void,
+    cancellable *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as fotone_dns_address_async {
+    // SAFETY: GIO retains the callback data for the outstanding lookup.
+    unsafe { addressLookupAsync(dnsInner(resolver), address, cancellable,
+        callback, data) }
+}
+
+/// Complete the delegate's reverse lookup.
+/// SAFETY: result comes from the same resolver delegate.
+extern c fn DNSAddressFinish(resolver *void, result *void, failure **void)
+*u8 as fotone_dns_address_finish {
+    // SAFETY: the delegate is held until completion.
+    unsafe { return addressFinish(dnsInner(resolver), result, failure) }
+}
+
+fn delegateClass(inner *void) *DNSVirtuals {
+    // SAFETY: GTypeInstance starts with the live resolver class pointer.
+    unsafe {
+        return dnsVirtuals((*pointerCast<*DNSInstance>(inner)).Class)
+    }
+}
+
+/// Forward a prepared SRV name directly to the delegate virtual.
+/// SAFETY: arguments follow the GResolverClass service lookup ABI.
+extern c fn DNSService(
+    resolver *void,
+    name *const u8,
+    cancellable *void,
+    failure **void
+) *void as fotone_dns_service {
+    // SAFETY: GResolver constructed the name before calling this virtual.
+    unsafe {
+        const inner = dnsInner(resolver)
+        const lookup = (*delegateClass(inner)).Service
+        return lookup(inner, name, cancellable, failure)
+    }
+}
+
+/// Forward a prepared SRV name asynchronously.
+/// SAFETY: arguments follow the GResolverClass service lookup ABI.
+extern c fn DNSServiceAsync(
+    resolver *void,
+    name *const u8,
+    cancellable *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as fotone_dns_service_async {
+    // SAFETY: the live delegate owns its service virtual.
+    unsafe {
+        const inner = dnsInner(resolver)
+        const lookup = (*delegateClass(inner)).ServiceAsync
+        lookup(inner, name, cancellable, callback, data)
+    }
+}
+
+/// Complete the delegate's SRV lookup.
+/// SAFETY: result comes from the same resolver delegate.
+extern c fn DNSServiceFinish(resolver *void, result *void, failure **void)
+*void as fotone_dns_service_finish {
+    // SAFETY: the delegate is held until completion.
+    unsafe { return serviceFinish(dnsInner(resolver), result, failure) }
+}
+
+/// Forward lookup for a specific resolver record type.
+/// SAFETY: arguments follow the GResolverClass record lookup ABI.
+extern c fn DNSRecords(
+    resolver *void,
+    name *const u8,
+    kind u32,
+    cancellable *void,
+    failure **void
+) *void as fotone_dns_records {
+    // SAFETY: the native call borrows the supplied GIO arguments.
+    unsafe { return recordsLookup(dnsInner(resolver), name, kind, cancellable,
+        failure) }
+}
+
+/// Forward an asynchronous record lookup.
+/// SAFETY: arguments follow the GResolverClass record lookup ABI.
+extern c fn DNSRecordsAsync(
+    resolver *void,
+    name *const u8,
+    kind u32,
+    cancellable *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as fotone_dns_records_async {
+    // SAFETY: GIO retains the callback data for the outstanding lookup.
+    unsafe { recordsLookupAsync(dnsInner(resolver), name, kind, cancellable,
+        callback, data) }
+}
+
+/// Complete the delegate's record lookup.
+/// SAFETY: result comes from the same resolver delegate.
+extern c fn DNSRecordsFinish(resolver *void, result *void, failure **void)
+*void as fotone_dns_records_finish {
+    // SAFETY: the delegate is held until completion.
+    unsafe { return recordsFinish(dnsInner(resolver), result, failure) }
+}
+
+/// Release the delegate and chain to GResolver finalization.
+/// SAFETY: GLib calls this for a finalizing FotoneResolver.
+extern c fn DNSFinalize(resolver *void) void as fotone_dns_finalize {
+    // SAFETY: the object owns the delegate and its GResolver parent is live.
+    unsafe {
+        const slot = dnsInnerSlot(resolver)
+        const inner = (*slot).Resolver
+        const none = null<*void>()
+        (*slot).Resolver = none
+        if !isNull(inner) { release(inner) }
+        const parent = pointerCast<*DNSObjectHooks>(peekClass(resolverKind()))
+        const finalize = (*parent).Finalize
+        finalize(resolver)
+    }
+}
+
+/// Install the GResolver and GObject virtuals on the new subclass.
+/// SAFETY: GLib owns and initializes the writable class before this call.
+extern c fn DNSClassInit(klass *void, data *void) void
+as fotone_dns_class_init {
+    // SAFETY: class fields follow the public GResolver and GObject layout.
+    unsafe {
+        const object = pointerCast<*DNSObjectHooks>(klass)
+        (*object).Finalize = DNSFinalize
+        const hooks = dnsVirtuals(klass)
+        *hooks = DNSVirtuals {
+            Reload = (*hooks).Reload
+            Name = DNSName NameAsync = DNSNameAsync NameFinish = DNSNameFinish
+            NameFlags = DNSNameFlags NameFlagsAsync = DNSNameFlagsAsync
+            NameFlagsFinish = DNSNameFinish
+            Address = DNSAddress AddressAsync = DNSAddressAsync
+            AddressFinish = DNSAddressFinish
+            Service = DNSService ServiceAsync = DNSServiceAsync
+            ServiceFinish = DNSServiceFinish
+            Records = DNSRecords RecordsAsync = DNSRecordsAsync
+            RecordsFinish = DNSRecordsFinish
+        }
+    }
+}
+
+fn fotoneDNSKind() usize {
+    // SAFETY: GOnce serializes registration and publishes the new GType.
+    unsafe {
+        const slot = dnsStateWord(offsetOf<DNSState>("Type"))
+        const slotBytes = u32.From(sizeOf<DNSInner>()) else { return 0 }
+        if onceEnter(slot) != 0 {
+            const parent = resolverKind()
+            const info = dnsTypeInfo(parent)
+            const instance = info.InstanceBytes + slotBytes
+            const kind = registerResolver(parent,
+                typeName(cString("FotoneResolver")), info.ClassBytes,
+                DNSClassInit, instance, null<*void>(), 0)
+            onceLeave(slot, kind)
+        }
+        return *slot
+    }
+}
+
+/// Create a wrapping resolver and retain the supplied GResolver.
+/// SAFETY: inner is a live GResolver.
+extern c fn WrapDNS(inner *void) *void as fotone_dns_wrap {
+    // SAFETY: GLib initializes the native instance and its appended slot.
+    unsafe {
+        const none = null<*void>()
+        const resolver = newResolver(fotoneDNSKind(), 0, none, none)
+        (*dnsInnerSlot(resolver)).Resolver = reference(inner)
+        return resolver
+    }
+}
+
+/// Clear cached records when the network monitor reports a change.
+/// SAFETY: invoked by GNetworkMonitor with a live borrowed monitor.
+extern c fn DNSNetworkChanged(monitor *void, available i32, data *void)
+void as fotone_dns_network_changed {
+    clearCache()
+}
+
+fn installDefaultResolver() void {
+    // SAFETY: GIO owns the default resolver, network monitor and connection.
+    unsafe {
+        if compare(env(cString("FOTONE_DNS_CACHE")), cString("0")) == 0 return
+        const inner = resolverDefault()
+        const resolver = WrapDNS(inner)
+        setResolverDefault(resolver)
+        release(resolver)
+        release(inner)
+        const none = null<*void>()
+        discard connectNetwork(networkMonitor(), cString("network-changed"),
+            DNSNetworkChanged, none, none, 0)
+    }
+}
+
+/// Install the DNS caching resolver once for the process.
+extern c fn InstallDNS() void as fotone_dns_install {
+    // SAFETY: GOnce holds the installation slot for the initializing thread.
+    unsafe {
+        const slot = dnsStateWord(offsetOf<DNSState>("Installed"))
+        if onceEnter(slot) != 0 {
+            installDefaultResolver()
+            onceLeave(slot, 1)
+        }
+    }
+}

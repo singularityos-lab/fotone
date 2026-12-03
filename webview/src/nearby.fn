@@ -1,0 +1,136 @@
+package fotone.webview
+
+extern c fn nearbyBool(value *void) i32 as g_variant_get_boolean
+
+fn nearbyFlag(device *void, name *const u8) bool {
+    // SAFETY: the lookup holds its own reference to the requested value.
+    unsafe {
+        const kind = contextVariantType(cString("b"))
+        const value = portalLookupValue(device, name, kind)
+        if isNull(value) return false
+        const enabled = nearbyBool(value) != 0
+        accentVariantUnref(value)
+        return enabled
+    }
+}
+
+fn canShareNearby(paired bool, reachable bool) bool {
+    paired && reachable
+}
+
+/// Use the advertised device name when present.
+/// SAFETY: both non-null inputs are live native strings.
+extern c fn NearbyName(id *const u8, name *const u8) *const u8
+as fotone_webview_nearby_name {
+    if isNull(name) return id
+    name
+}
+
+fn storeNearbyDevice(device *void, slot *ContextDevice) bool {
+    // SAFETY: GLib owns each string until its lookup result is released.
+    unsafe {
+        if !canShareNearby(nearbyFlag(device, cString("paired")),
+            nearbyFlag(device, cString("reachable"))) {
+            return false
+        }
+        const kind = contextVariantType(cString("s"))
+        const ident = portalLookupValue(device, cString("id"), kind)
+        if isNull(ident) return false
+        const none = null<*void>()
+        const label = portalLookupValue(device, cString("name"), kind)
+        const id = contextStringValue(ident, none)
+        var name = null<*const u8>()
+        if !isNull(label) { name = contextStringValue(label, none) }
+        *slot = ContextDevice {
+            ID = devtoolsCopy(id) Name = devtoolsCopy(NearbyName(id, name))
+        }
+        if !isNull(label) { accentVariantUnref(label) }
+        accentVariantUnref(ident)
+        return true
+    }
+}
+
+/// Collect shareable devices up to the caller's output capacity.
+/// SAFETY: list is a live aa{sv}; out holds capacity device records.
+extern c fn SelectNearby(list *void, out *ContextDevice, capacity usize)
+usize as fotone_webview_select_nearby {
+    // SAFETY: the loop respects both the list bounds and output capacity.
+    unsafe {
+        const count = portalChildCount(list)
+        var slot usize = 0
+        var index usize = 0
+        while index < count && slot < capacity {
+            const device = accentChild(list, index)
+            if storeNearbyDevice(device, out + slot) { slot += 1 }
+            accentVariantUnref(device)
+            index += 1
+        }
+        return slot
+    }
+}
+
+fn nearbyDevices(out *ContextDevice, capacity usize) usize {
+    // SAFETY: the bus returns an owned reply of the requested tuple type.
+    unsafe {
+        const none = null<*void>()
+        const bus = accentBus(2, none, none)
+        if isNull(bus) return 0
+        const reply = accentCall(bus, cString("dev.sinty.Nearby"),
+            cString("/dev/sinty/Nearby"), cString("dev.sinty.Nearby1"),
+            cString("ListDevices"), none,
+            contextVariantType(cString("(aa{sv})")), 1, 250, none, none)
+        nativeUnref(bus)
+        if isNull(reply) return 0
+        const list = accentChild(reply, 0)
+        const count = SelectNearby(list, out, capacity)
+        accentVariantUnref(list)
+        accentVariantUnref(reply)
+        return count
+    }
+}
+
+fn freeNearbyDevices(devices *ContextDevice, count usize) void {
+    // SAFETY: each initialized device owns both GLib strings.
+    unsafe {
+        var index usize = 0
+        while index < count {
+            const slot = *(devices + index)
+            nativeFree(slot.ID)
+            nativeFree(slot.Name)
+            index += 1
+        }
+    }
+}
+
+/// Release the result of a Nearby share request.
+/// SAFETY: GIO supplies a live bus and completed result.
+extern c fn NearbyShared(bus *void, result *void, data *void)
+void as fotone_nearby_shared {
+    // SAFETY: finishing transfers the reply or error to this callback.
+    unsafe {
+        var error = DevtoolsError { Error = null<*void>() }
+        const reply = finishServiceCall(bus, result, &error)
+        if isNull(reply) {
+            serviceWarning(cString("warning: fotone nearby: "), error.Error,
+                cString("share failed"))
+            return
+        }
+        accentVariantUnref(reply)
+    }
+}
+
+fn shareNearbyURL(id *const u8, url *const u8) void {
+    // SAFETY: GIO takes its floating tuple and retains the callback.
+    unsafe {
+        const none = null<*void>()
+        const bus = accentBus(2, none, none)
+        if isNull(bus) return
+        var params = VariantTuple { First = contextVariantString(id)
+            Second = contextVariantString(url) }
+        portalCall(bus, cString("dev.sinty.Nearby"),
+            cString("/dev/sinty/Nearby"), cString("dev.sinty.Nearby1"),
+            cString("ShareUrl"), nativeVariantTuple(&params, 2), none,
+            0, -1, none, NearbyShared, none)
+        nativeUnref(bus)
+    }
+}

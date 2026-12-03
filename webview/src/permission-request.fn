@@ -1,0 +1,288 @@
+package fotone.webview
+
+/// Prompt text and optional portal entries for a request.
+struct PermissionInfo {
+    /// Translatable message with one site placeholder.
+    Text *const u8
+    /// First portal entry, or zero.
+    First u8
+    /// Second portal entry, or zero.
+    Second u8
+}
+
+/// Request and strings retained until GTK returns a decision.
+struct PendingPermission {
+    /// Retained WebKit permission request.
+    Request *void
+    /// Owned site and request type key.
+    Key *void
+    /// Optional duplicated application ID.
+    App *const u8
+    /// First portal entry, or zero.
+    First u8
+    /// Second portal entry, or zero.
+    Second u8
+}
+
+extern c fn permissionUserMedia() usize
+as webkit_user_media_permission_request_get_type
+extern c fn permissionLocation() usize
+as webkit_geolocation_permission_request_get_type
+extern c fn permissionNotification() usize
+as webkit_notification_permission_request_get_type
+extern c fn permissionPointerLock() usize
+as webkit_pointer_lock_permission_request_get_type
+extern c fn permissionDeviceInfo() usize
+as webkit_device_info_permission_request_get_type
+extern c fn permissionSiteData() usize
+as webkit_website_data_access_permission_request_get_type
+extern c fn permissionKeySystem() usize
+as webkit_media_key_system_permission_request_get_type
+extern c fn permissionDisplay(request *void) i32
+as webkit_user_media_permission_is_for_display_device
+extern c fn permissionAudio(request *void) i32
+as webkit_user_media_permission_is_for_audio_device
+extern c fn permissionVideo(request *void) i32
+as webkit_user_media_permission_is_for_video_device
+extern c fn permissionAllow(request *void) void
+as webkit_permission_request_allow
+extern c fn permissionDeny(request *void) void as webkit_permission_request_deny
+fn permissionApp(web *void) *const u8 {
+    // SAFETY: the WebView retains its terminated application identifier.
+    unsafe {
+        if isNull(web) return null<*const u8>()
+        return pointerCast<*const u8>(
+            nativeObjectData(web, cString("fotone-app-id")))
+    }
+}
+extern c fn permissionViewType() usize as webkit_web_view_get_type
+extern c fn permissionData(kind usize, key u32) *void as g_type_get_qdata
+extern c fn permissionSetData(kind usize, key u32, table *void)
+void as g_type_set_qdata
+extern c fn permissionTypeName(request *void) *const u8
+as g_type_name_from_instance
+extern c fn permissionParse(uri *const u8, flags u32, errorOut *void)
+*void as g_uri_parse
+extern c fn permissionHost(uri *void) *const u8 as g_uri_get_host
+extern c fn permissionURIRelease(uri *void) void as g_uri_unref
+extern c fn permissionPrefix(text *const u8, size usize) *u8 as g_strndup
+extern c fn permissionHash(key *const void) u32 as g_str_hash
+extern c fn permissionNewTable(
+    hash extern c fn(*const void) u32,
+    equal extern c fn(*const u8, *const u8) i32,
+    freeKey extern c fn(*void) void,
+    freeValue extern c fn(*void) void
+) *void as g_hash_table_new_full
+extern c fn permissionContains(table *void, key *const void)
+i32 as g_hash_table_contains
+extern c fn permissionInsert(table *void, key *void, value *void)
+i32 as g_hash_table_insert
+
+fn mediaPermission(request *void) PermissionInfo {
+    // SAFETY: request is a live WebKit user media permission request.
+    unsafe {
+        if permissionDisplay(request) != 0 {
+            return PermissionInfo {
+                Text = cString("%s wants to share your screen")
+                First = 0 Second = 0 }
+        }
+        const audio = permissionAudio(request) != 0
+        if permissionVideo(request) != 0 {
+            if audio {
+                return PermissionInfo {
+                    Text = cString("%s wants to use your camera and microphone")
+                    First = 1 Second = 2 }
+            }
+            return PermissionInfo {
+                Text = cString("%s wants to use your camera")
+                First = 1 Second = 0 }
+        }
+        return PermissionInfo {
+            Text = cString("%s wants to use your microphone")
+            First = if audio { 2 } else { 0 } Second = 0 }
+    }
+}
+
+fn permissionInfo(request *void) PermissionInfo {
+    // SAFETY: the live request is checked before any kind-specific operation.
+    unsafe {
+        if formIsA(request, permissionUserMedia()) != 0 {
+            return mediaPermission(request)
+        }
+        if formIsA(request, permissionLocation()) != 0 {
+            return PermissionInfo {
+                Text = cString("%s wants to know your location")
+                First = 3 Second = 0 }
+        }
+        if formIsA(request, permissionNotification()) != 0 {
+            return PermissionInfo {
+                Text = cString("%s wants to show notifications")
+                First = 4 Second = 0 }
+        }
+        if formIsA(request, permissionPointerLock()) != 0 {
+            return PermissionInfo {
+                Text = cString("%s wants to hide and lock the pointer")
+                First = 0 Second = 0 }
+        }
+        if formIsA(request, permissionDeviceInfo()) != 0 {
+            return PermissionInfo {
+                Text = cString("%s wants to list your cameras and microphones")
+                First = 0 Second = 0 }
+        }
+        if formIsA(request, permissionSiteData()) != 0 {
+            return PermissionInfo {
+                Text = cString("%s wants to use its cookies on this site")
+                First = 0 Second = 0 }
+        }
+        return PermissionInfo { Text = null<*const u8>() First = 0 Second = 0 }
+    }
+}
+
+fn permissionKey(web *void, request *void) *void {
+    // SAFETY: the view and request are live. GString copies the borrowed host.
+    unsafe {
+        const uri = devtoolsViewURI(web)
+        const parsed = if isNull(uri) { null<*void>() } else {
+            permissionParse(uri, 0, null<*void>())
+        }
+        var host = cString("")
+        if !isNull(parsed) {
+            const name = permissionHost(parsed)
+            if !isNull(name) { host = name }
+        }
+        const key = devtoolsString(host)
+        if !isNull(parsed) { permissionURIRelease(parsed) }
+        discard devtoolsAppendChar(key, 32)
+        discard devtoolsAppendBytes(key, permissionTypeName(request), -1)
+        return devtoolsFreeString(key, 0)
+    }
+}
+
+fn permissionCache(create bool) *void {
+    // SAFETY: GTK uses this process-wide type slot on the main thread.
+    unsafe {
+        const kind = permissionViewType()
+        const key = authnKey(cString("fotone-webview-granted-permissions"))
+        var table = permissionData(kind, key)
+        if isNull(table) && create {
+            table = permissionNewTable(permissionHash, nativePathEqual,
+                nativeFree, nativeFree)
+            permissionSetData(kind, key, table)
+        }
+        return table
+    }
+}
+
+fn finishPermission(request *void, allow bool) void {
+    // SAFETY: the request is live and awaiting a result.
+    unsafe {
+        if allow { permissionAllow(request) } else { permissionDeny(request) }
+    }
+}
+
+/// Apply a permission dialog result and release the pending request.
+/// SAFETY: GTK supplies the result and the retained permission data.
+extern c fn PermissionChosen(alert *void, result *void, data *void)
+void as fotone_permission_chosen {
+    // SAFETY: this callback owns the data and transfers an allowed key.
+    unsafe {
+        const pending = pointerCast<*PendingPermission>(data)
+        const selected = alertResult(alert, result, null<*void>())
+        const allow = selected == 1
+        const app = (*pending).App
+        if !isNull(app) {
+            if selected >= 0 {
+                StorePermission(app, (*pending).First, allow)
+                StorePermission(app, (*pending).Second, allow)
+            }
+            nativeFree(pointerCast<*void>(app))
+        }
+        if allow {
+            discard permissionInsert(permissionCache(true), (*pending).Key,
+                null<*void>())
+        } else {
+            nativeFree((*pending).Key)
+        }
+        const request = (*pending).Request
+        finishPermission(request, allow)
+        nativeUnref(request)
+        nativeFree(data)
+    }
+}
+
+fn permissionPrompt(
+    widget *void,
+    info PermissionInfo,
+    pending *PendingPermission
+) void {
+    // SAFETY: GTK copies the strings and retains pending for the callback.
+    unsafe {
+        const domain = cString("fotone")
+        const key = pointerCast<*const u8>((*pending).Key)
+        var length usize = 0
+        while *(key + length) != 0 && *(key + length) != 32 {
+            length = length + 1
+        }
+        const site = permissionPrefix(key, length)
+        const message = nativeFormat(formTranslate(domain, info.Text), site)
+        const none = null<*void>()
+        const alert = scriptObject(alertType())
+        alertMessage(alert, message)
+        nativeFree(pointerCast<*void>(message))
+        nativeFree(pointerCast<*void>(site))
+        var labels = AlertButtons {
+            First = formTranslate(domain, cString("_Deny"))
+            Second = formTranslate(domain, cString("_Allow"))
+            End = null<*const u8>()
+        }
+        alertButtons(alert, &labels)
+        alertCancel(alert, 0)
+        alertDefault(alert, 1)
+        alertChoose(alert, FormParent(widget), none, PermissionChosen,
+            pointerCast<*void>(pending))
+        nativeUnref(alert)
+    }
+}
+
+/// Resolve saved decisions or prompt for a WebKit permission.
+/// SAFETY: WebKit supplies the live request and associated GTK widget.
+extern c fn PermissionRequest(
+    web *void,
+    request *void,
+    widget *void
+) i32 as fotone_permission_request {
+    if isNull(request) return 0
+    // SAFETY: the view owns widget and retains request through this signal.
+    unsafe {
+        if formIsA(request, permissionKeySystem()) != 0 {
+            permissionAllow(request)
+            return 1
+        }
+        const info = permissionInfo(request)
+        if isNull(info.Text) return 0
+        const app = permissionApp(web)
+        if !isNull(app) {
+            const decision = PermissionDecision(app, info.First, info.Second)
+            if decision >= 0 {
+                finishPermission(request, decision == 1)
+                return 1
+            }
+        }
+        const key = permissionKey(web, request)
+        const cache = permissionCache(false)
+        if !isNull(cache) && permissionContains(cache, key) != 0 {
+            nativeFree(key)
+            permissionAllow(request)
+            return 1
+        }
+        const pending = pointerCast<*PendingPermission>(
+            nativeAllocate(sizeOf<PendingPermission>()))
+        *pending = PendingPermission { Request = nativeRef(request) Key = key
+            App = if !isNull(app) && info.First != 0 {
+                pointerCast<*const u8>(devtoolsCopy(app))
+            } else { null<*const u8>() }
+            First = info.First Second = info.Second }
+        permissionPrompt(widget, info, pending)
+        return 1
+    }
+}

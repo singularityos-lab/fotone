@@ -1,0 +1,79 @@
+package fotone.sandbox
+
+import std.text as text
+
+extern c fn reserve(size usize) *void as malloc
+extern c fn allocate(count usize, size usize) *void as calloc
+extern c fn release(data *void) void as free
+extern c fn mkdirNative(path *const u8, mode u32) i32 as mkdir
+
+fn commandAlloc(count usize) **u8 {
+    // SAFETY: Linux pointer slots are usize-wide and zeroed by calloc.
+    unsafe { return pointerCast<**u8>(allocate(count + 1, sizeOf<usize>())) }
+}
+
+fn copyTerminated(value String, start u64, size u64) *u8 {
+    // SAFETY: the allocation holds size bytes and a terminator.
+    unsafe {
+        const length = usize.From(size)
+        const data = pointerCast<*u8>(reserve(length + 1))
+        if isNull(data) return data
+        var index usize = 0
+        while index < length {
+            const byte = text.ByteAt(value, start + u64.From(index)) else {
+                release(data)
+                return null<*u8>()
+            }
+            const value = u8.From(byte) else {
+                release(data)
+                return null<*u8>()
+            }
+            *(data + index) = value
+            index += 1
+        }
+        *(data + index) = 0
+        return data
+    }
+}
+
+fn commandSet(argv **u8, index usize, value String) i32 {
+    // SAFETY: the caller initialized a vector with a writable slot at index.
+    unsafe {
+        const item = copyTerminated(value, 0, text.ByteLen(value))
+        if isNull(item) return -1
+        *(argv + index) = item
+        return 0
+    }
+}
+
+fn commandFree(argv **u8) void {
+    // SAFETY: initialized slots are owned and followed by a null terminator.
+    unsafe {
+        var index usize = 0
+        while !isNull(*(argv + index)) {
+            release(*(argv + index))
+            index += 1
+        }
+        release(argv)
+    }
+}
+
+fn copyPath(path String) *u8 {
+    const size = text.ByteLen(path)
+    if size >= 4096 {
+        // SAFETY: a path that does not fit the native limit has no buffer.
+        unsafe { return null<*u8>() }
+    }
+    copyTerminated(path, 0, size)
+}
+
+fn makeCacheDir(path String) void {
+    // SAFETY: mkdir borrows the terminated path only until it returns.
+    unsafe {
+        const name = copyPath(path)
+        if isNull(name) return
+        const ownerPermissions u32 = 448
+        discard mkdirNative(name, ownerPermissions)
+        release(name)
+    }
+}

@@ -1,0 +1,136 @@
+package fotone.hooks
+
+/// Offsets in the libva 2.23 H.264 slice parameter record.
+struct VaWeightLayout {
+    /// Luma-weight presence flag.
+    LumaFlag usize
+    /// Signed luma weight array.
+    LumaWeight usize
+    /// Signed luma offset array.
+    LumaOffset usize
+    /// Chroma-weight presence flag.
+    ChromaFlag usize
+    /// Paired chroma weight array.
+    ChromaWeight usize
+    /// Paired chroma offset array.
+    ChromaOffset usize
+}
+
+/// Defaults and marker flags for one reference list.
+struct VaWeightValues {
+    /// Default luma weight.
+    Luma i16
+    /// Default chroma weight.
+    Chroma i16
+    /// Whether this stream carries chroma samples.
+    HasChroma bool
+    /// At least one luma weight was explicit.
+    LumaFlag u8 = 0
+    /// At least one chroma weight was explicit.
+    ChromaFlag u8 = 0
+}
+
+fn vaSetWeight(record *u8, offset usize, value i16) void {
+    // SAFETY: the selected slot is a naturally aligned native i16.
+    unsafe { *pointerCast<*i16>(record + offset) = value }
+}
+
+fn vaReadWeight(&r VaParameterReader) i16 {
+    const value = vaParameterSigned(&r)
+    const converted = i16.From(value) else {
+        r.Failure = -2
+        return 0
+    }
+    converted
+}
+
+fn writeVaLumaWeight(
+    &r VaParameterReader,
+    &values VaWeightValues,
+    layout VaWeightLayout,
+    record *u8,
+    index usize
+) void {
+    var weight = values.Luma
+    var offset i16 = 0
+    if vaParameterWord(&r, 1) != 0 {
+        values.LumaFlag = 1
+        weight = vaReadWeight(&r)
+        offset = vaReadWeight(&r)
+    }
+    vaSetWeight(record, layout.LumaWeight + index * 2, weight)
+    vaSetWeight(record, layout.LumaOffset + index * 2, offset)
+}
+
+fn writeVaChromaWeight(
+    &r VaParameterReader,
+    &values VaWeightValues,
+    layout VaWeightLayout,
+    record *u8,
+    index usize
+) void {
+    const explicit = values.HasChroma && vaParameterWord(&r, 1) != 0
+    if explicit { values.ChromaFlag = 1 }
+    var component usize = 0
+    while component < 2 {
+        const weight = if explicit { vaReadWeight(&r) } else { values.Chroma }
+        const offset i16 = if explicit { vaReadWeight(&r) } else { 0 }
+        const slot = index * 4 + component * 2
+        vaSetWeight(record, layout.ChromaWeight + slot, weight)
+        vaSetWeight(record, layout.ChromaOffset + slot, offset)
+        component += 1
+    }
+}
+
+fn readVaWeightList(
+    &r VaParameterReader,
+    &values VaWeightValues,
+    layout VaWeightLayout,
+    record *u8,
+    count usize
+) bool {
+    values.LumaFlag = 0
+    values.ChromaFlag = 0
+    var index usize = 0
+    while index < count {
+        writeVaLumaWeight(&r, &values, layout, record, index)
+        writeVaChromaWeight(&r, &values, layout, record, index)
+        if r.Failure != 0 return false
+        index += 1
+    }
+    vaByte(record, layout.LumaFlag, values.LumaFlag)
+    vaByte(record, layout.ChromaFlag, values.ChromaFlag)
+    true
+}
+
+fn readVaWeights(
+    &r VaParameterReader,
+    &h VaSliceHead,
+    chroma bool,
+    record *u8
+) bool {
+    h.LumaWeight = vaParameterExp(&r)
+    if h.LumaWeight > 7 || r.Failure != 0 return false
+    if chroma { h.ChromaWeight = vaParameterExp(&r) }
+    if h.ChromaWeight > 7 || r.Failure != 0 return false
+    const luma = u8.From(h.LumaWeight) else { return false }
+    const chromaBits = u8.From(h.ChromaWeight) else { return false }
+    vaByte(record, 2332, luma)
+    vaByte(record, 2333, chromaBits)
+    const one u32 = 1
+    const lumaDefault = i16.From(one << h.LumaWeight) else { return false }
+    const chromaDefault = i16.From(one << h.ChromaWeight) else { return false }
+    var values = VaWeightValues { Luma = lumaDefault Chroma = chromaDefault
+        HasChroma = chroma }
+    const first = VaWeightLayout { LumaFlag = 2334 LumaWeight = 2336
+        LumaOffset = 2400 ChromaFlag = 2464 ChromaWeight = 2466
+        ChromaOffset = 2594 }
+    if !readVaWeightList(&r, &values, first, record, usize.From(h.List0) + 1) {
+        return false
+    }
+    if h.Kind != 1 return true
+    const second = VaWeightLayout { LumaFlag = 2722 LumaWeight = 2724
+        LumaOffset = 2788 ChromaFlag = 2852 ChromaWeight = 2854
+        ChromaOffset = 2982 }
+    readVaWeightList(&r, &values, second, record, usize.From(h.List1) + 1)
+}

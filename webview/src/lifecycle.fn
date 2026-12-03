@@ -1,0 +1,429 @@
+package fotone.webview
+
+/// Lifecycle state embedded in a SitWebView.
+@layout(c)
+struct Lifecycle {
+    /// Owning GTK widget.
+    Widget *void
+    /// Retained WebKit session snapshot while asleep.
+    State *void
+    /// Monotonic time when the widget was unmapped, or zero when visible.
+    HiddenAt i64
+    /// Retain the previous texture until the restored page commits.
+    Holding i32
+    /// Whether WPE suspended the process without discarding its page.
+    Frozen i32
+    /// Whether a notification permission query is in flight.
+    Asking i32
+}
+
+/// Eligible views for a site and its oldest candidate.
+struct SiteGroup {
+    /// Number of eligible hidden views on the site.
+    Count usize
+    /// Oldest eligible view, or null.
+    Oldest *Lifecycle
+}
+
+extern c fn lifeTimer(seconds u32, callback extern c fn(*void) i32, data *void)
+u32 as g_timeout_add_seconds
+extern c fn lifeNow() i64 as g_get_monotonic_time
+extern c fn lifeSession(web *void) *void as webkit_web_view_get_session_state
+extern c fn lifeRestore(web *void, state *void) void
+as webkit_web_view_restore_session_state
+extern c fn lifeSessionRelease(state *void) void
+as webkit_web_view_session_state_unref
+extern c fn lifeHistory(web *void) *void
+as webkit_web_view_get_back_forward_list
+extern c fn lifeCurrent(history *void) *void
+as webkit_back_forward_list_get_current_item
+extern c fn lifeGo(web *void, item *void) void
+as webkit_web_view_go_to_back_forward_list_item
+extern c fn lifeLoad(web *void, uri *const u8) void
+as webkit_web_view_load_uri
+extern c fn lifeAudio(web *void) i32 as webkit_web_view_is_playing_audio
+extern c fn lifeCamera(web *void) u32
+as webkit_web_view_get_camera_capture_state
+extern c fn lifeMicrophone(web *void) u32
+as webkit_web_view_get_microphone_capture_state
+extern c fn lifeDisplay(web *void) u32
+as webkit_web_view_get_display_capture_state
+extern c fn lifeSuspend(web *void, suspended i32) void
+as webkit_fotone_web_view_set_suspended
+extern c fn lifeDomain(host *const u8, errorOut *void) *const u8
+as soup_tld_get_base_domain
+
+fn registry(create bool) *PointerArray {
+    // SAFETY: this is a process-wide GType slot used only by the GTK thread.
+    unsafe {
+        const kind = SitType()
+        const key = authnKey(cString("fotone-webview-registry"))
+        var list = pointerCast<*PointerArray>(permissionData(kind, key))
+        if isNull(list) && create {
+            list = ptrArrayNew()
+            permissionSetData(kind, key, pointerCast<*void>(list))
+            discard lifeTimer(10, CheckViews, null<*void>())
+        }
+        return list
+    }
+}
+
+fn entry(list *PointerArray, index usize) *Lifecycle {
+    // SAFETY: this registry holds only pointers to lifecycle state.
+    unsafe { return pointerCast<*Lifecycle>(ptrArrayAt(list, index)) }
+}
+
+fn busy(state *Lifecycle) bool {
+    // SAFETY: use only the WebKit view still owned by this widget.
+    unsafe {
+        const web = SitPage((*state).Widget)
+        if isNull(web) return true
+        if !isNull(permissionApp(web)) return true
+        if lifeAudio(web) != 0 return true
+        if lifeCamera(web) != 0 return true
+        if lifeMicrophone(web) != 0 return true
+        return lifeDisplay(web) != 0
+    }
+}
+
+fn sleep(state *Lifecycle) void {
+    // SAFETY: the live widget owns its frame and the state from this call.
+    unsafe {
+        const web = SitPage((*state).Widget)
+        if isNull(web) || !isNull((*state).State) return
+        if isNull(SitFrame((*state).Widget)) return
+        (*state).State = lifeSession(web)
+        (*state).Holding = 1
+        lifeLoad(web, cString("about:blank"))
+    }
+}
+
+fn wake(state *Lifecycle) void {
+    // SAFETY: the stored snapshot is consumed once and belongs to this view.
+    unsafe {
+        const web = SitPage((*state).Widget)
+        const session = (*state).State
+        if isNull(web) || isNull(session) return
+        (*state).State = null<*void>()
+        lifeRestore(web, session)
+        lifeSessionRelease(session)
+        const item = lifeCurrent(lifeHistory(web))
+        if !isNull(item) { lifeGo(web, item) }
+        else { (*state).Holding = 0 }
+    }
+}
+
+fn applyFreezeReply(state *Lifecycle, value *void) void {
+    // SAFETY: the callback owns the script value and its converted string.
+    unsafe {
+        const text = devtoolsJSCText(value)
+        const allowed = devtoolsCompare(text, cString("granted")) == 0
+        nativeFree(pointerCast<*void>(text))
+        if allowed || (*state).HiddenAt == 0 return
+        if busy(state) return
+        const web = SitPage((*state).Widget)
+        (*state).Frozen = 1
+        lifeSuspend(web, 1)
+    }
+}
+
+/// Finish checking whether this page can be frozen.
+/// SAFETY: WebKit supplies its result and the retained widget's state.
+extern c fn FreezeReply(web *void, result *void, data *void)
+void as fotone_lifecycle_freeze_reply {
+    // SAFETY: scheduling the query retained the widget until completion.
+    unsafe {
+        const state = pointerCast<*Lifecycle>(data)
+        (*state).Asking = 0
+        const value = contextEvaluateFinish(web, result, null<*void>())
+        if !isNull(value) {
+            applyFreezeReply(state, value)
+            nativeUnref(value)
+        }
+        nativeUnref((*state).Widget)
+    }
+}
+
+fn freeze(state *Lifecycle) void {
+    // SAFETY: the callback owns a reference to the widget during the query.
+    unsafe {
+        if (*state).Frozen != 0 || (*state).Asking != 0 return
+        if !isNull((*state).State) return
+        const widget = (*state).Widget
+        const web = SitPage(widget)
+        if isNull(web) return
+        (*state).Asking = 1
+        discard nativeRef(widget)
+        const none = null<*const u8>()
+        const script = cString(
+            "typeof Notification==='undefined'?'none':Notification.permission")
+        contextEvaluate(web, script, -1, none, none, null<*void>(),
+            FreezeReply, pointerCast<*void>(state))
+    }
+}
+
+fn thaw(state *Lifecycle) void {
+    // SAFETY: the live widget resolves its own WebKit view.
+    unsafe {
+        if (*state).Frozen == 0 return
+        (*state).Frozen = 0
+        lifeSuspend(SitPage((*state).Widget), 0)
+    }
+}
+
+fn hiddenFrame(state *Lifecycle) bool {
+    // SAFETY: the stored widget is live while its registry entry exists.
+    unsafe {
+        return (*state).HiddenAt != 0 && isNull((*state).State) &&
+            !isNull(SitFrame((*state).Widget))
+    }
+}
+
+fn siteKey(state *Lifecycle) *u8 {
+    // SAFETY: duplicate the domain before releasing the owning parsed URI.
+    unsafe {
+        const none = null<*u8>()
+        const web = SitPage((*state).Widget)
+        if isNull(web) return none
+        const uri = devtoolsViewURI(web)
+        if isNull(uri) return none
+        const parsed = permissionParse(uri, 0, null<*void>())
+        if isNull(parsed) return none
+        const host = permissionHost(parsed)
+        var key = none
+        if !isNull(host) {
+            const domain = lifeDomain(host, null<*void>())
+            key = devtoolsCopy(if isNull(domain) { host } else { domain })
+        }
+        permissionURIRelease(parsed)
+        return key
+    }
+}
+
+fn sameSite(state *Lifecycle, site *const u8) bool {
+    // SAFETY: both host names are terminated and the duplicate is owned.
+    unsafe {
+        const other = siteKey(state)
+        const same = devtoolsCompare(site, other) == 0
+        nativeFree(pointerCast<*void>(other))
+        return same
+    }
+}
+
+fn earlier(candidate *Lifecycle, current *Lifecycle) bool {
+    // SAFETY: candidate is live and a null current has no timestamp.
+    unsafe {
+        return isNull(current) || (*candidate).HiddenAt < (*current).HiddenAt
+    }
+}
+
+fn groupFor(list *PointerArray, site *const u8, positive bool) SiteGroup {
+    // SAFETY: the GTK registry is borrowed during the scan.
+    unsafe {
+        var group = SiteGroup { Count = 0 Oldest = null<*Lifecycle>() }
+        var index usize = 0
+        while index < ptrArrayLength(list) {
+            const state = entry(list, index)
+            index += 1
+            if !hiddenFrame(state) || (positive && (*state).HiddenAt <= 0) {
+                continue
+            }
+            if busy(state) || !sameSite(state, site) { continue }
+            group.Count += 1
+            if earlier(state, group.Oldest) { group.Oldest = state }
+        }
+        return group
+    }
+}
+
+fn candidateSite(list *PointerArray, state *Lifecycle) SiteGroup {
+    // SAFETY: the GTK registry keeps state valid through the scan.
+    unsafe {
+        const empty = SiteGroup { Count = 0 Oldest = null<*Lifecycle>() }
+        if (*state).HiddenAt <= 0 || !hiddenFrame(state) return empty
+        if busy(state) return empty
+        const site = siteKey(state)
+        if isNull(site) return empty
+        const group = groupFor(list, site, true)
+        nativeFree(pointerCast<*void>(site))
+        return group
+    }
+}
+
+fn heavierSite(candidate SiteGroup, best SiteGroup) bool {
+    if isNull(candidate.Oldest) return false
+    if candidate.Count != best.Count return candidate.Count > best.Count
+    earlier(candidate.Oldest, best.Oldest)
+}
+
+fn heaviestSite(list *PointerArray) *Lifecycle {
+    // SAFETY: each candidate refers to a live registry entry.
+    unsafe {
+        var best = SiteGroup { Count = 0 Oldest = null<*Lifecycle>() }
+        var index usize = 0
+        while index < ptrArrayLength(list) {
+            const group = candidateSite(list, entry(list, index))
+            if heavierSite(group, best) { best = group }
+            index += 1
+        }
+        return best.Oldest
+    }
+}
+
+fn reduceSite(list *PointerArray, site *const u8, limit usize) void {
+    // SAFETY: sleep stores a snapshot synchronously on the selected entry.
+    unsafe {
+        while true {
+            const group = groupFor(list, site, false)
+            if group.Count <= limit || isNull(group.Oldest) { return }
+            thaw(group.Oldest)
+            sleep(group.Oldest)
+            if isNull((*group.Oldest).State) { return }
+        }
+    }
+}
+
+fn limitSites(list *PointerArray, limit usize) void {
+    // SAFETY: each iteration owns and frees its copy of the site key.
+    unsafe {
+        var index usize = 0
+        while index < ptrArrayLength(list) {
+            const site = siteKey(entry(list, index))
+            index += 1
+            if isNull(site) { continue }
+            reduceSite(list, site, limit)
+            nativeFree(pointerCast<*void>(site))
+        }
+    }
+}
+
+fn oldestHidden(list *PointerArray) *Lifecycle {
+    // SAFETY: registry entries are live under the GTK thread.
+    unsafe {
+        var oldest = null<*Lifecycle>()
+        var index usize = 0
+        while index < ptrArrayLength(list) {
+            const state = entry(list, index)
+            index += 1
+            if hiddenFrame(state) && earlier(state, oldest) { oldest = state }
+        }
+        return oldest
+    }
+}
+
+fn applyAge(state *Lifecycle, age i64, currentPressure f64) void {
+    if ShouldSleep(age, currentPressure) {
+        thaw(state)
+        sleep(state)
+        return
+    }
+    if ShouldFreeze(age, busy(state)) { freeze(state) }
+}
+
+fn ageView(state *Lifecycle, now i64, currentPressure f64) bool {
+    // SAFETY: state is registered and the clock is monotonic.
+    unsafe {
+        const hidden = (*state).HiddenAt
+        if hidden > 0 { applyAge(state, now - hidden, currentPressure) }
+        return isNull((*state).State)
+    }
+}
+
+fn countAwake(list *PointerArray, now i64, currentPressure f64) usize {
+    var count usize = 0
+    var index usize = 0
+    while index < ptrArrayLength(list) {
+        if ageView(entry(list, index), now, currentPressure) { count += 1 }
+        index += 1
+    }
+    count
+}
+
+fn applyBudget(list *PointerArray, awake usize, limit usize) void {
+    // SAFETY: sleep stores a snapshot synchronously on the selected entry.
+    unsafe {
+        var count = awake
+        while count > limit {
+            const oldest = oldestHidden(list)
+            if isNull(oldest) { return }
+            thaw(oldest)
+            sleep(oldest)
+            if isNull((*oldest).State) { return }
+            count -= 1
+        }
+    }
+}
+
+/// Apply the time, global count, site and memory pressure limits.
+/// SAFETY: the GLib timer invokes this on the GTK thread.
+extern c fn CheckViews(data *void) i32 as fotone_lifecycle_check {
+    const list = registry(false)
+    if isNull(list) return 1
+    const now = lifeNow()
+    const currentPressure = Pressure()
+    const awake = countAwake(list, now, currentPressure)
+    applyBudget(list, awake, Budget())
+    limitSites(list, SiteLimit(currentPressure))
+    if WebMemory() > MemoryBudget() {
+        const oldest = heaviestSite(list)
+        if !isNull(oldest) {
+            thaw(oldest)
+            sleep(oldest)
+        }
+    }
+    1
+}
+
+/// Register one newly constructed view with the process-wide timer.
+/// SAFETY: the widget embeds state and removes it during disposal.
+extern c fn TrackLifecycle(widget *void, state *Lifecycle)
+void as fotone_lifecycle_track {
+    // SAFETY: the widget retains state until unregistering.
+    unsafe {
+        (*state).Widget = widget
+        ptrArrayAdd(registry(true), pointerCast<*void>(state))
+    }
+}
+
+/// Forget the view and release any saved WebKit session.
+/// SAFETY: the widget still owns state during disposal.
+extern c fn ForgetLifecycle(state *Lifecycle) void as fotone_lifecycle_forget {
+    // SAFETY: removing a raw pointer does not transfer widget ownership.
+    unsafe {
+        const list = registry(false)
+        if !isNull(list) {
+            discard ptrArrayRemove(list, pointerCast<*void>(state))
+        }
+        const session = (*state).State
+        if !isNull(session) {
+            (*state).State = null<*void>()
+            lifeSessionRelease(session)
+        }
+    }
+}
+
+/// Resume the view before GTK updates its mapped surface.
+/// SAFETY: the widget owns state while mapped.
+extern c fn MapLifecycle(state *Lifecycle) void as fotone_lifecycle_mapped {
+    // SAFETY: this callback owns the state mutation on the GTK thread.
+    unsafe { (*state).HiddenAt = 0 }
+    thaw(state)
+    wake(state)
+}
+
+/// Record when a view leaves the mapped surface.
+/// SAFETY: the widget owns state while unmapping.
+extern c fn UnmapLifecycle(state *Lifecycle) void as fotone_lifecycle_unmapped {
+    // SAFETY: the widget owns the state mutation on the GTK thread.
+    unsafe { (*state).HiddenAt = lifeNow() }
+}
+
+/// Release the held frame once the restored page commits.
+/// SAFETY: the view and its state are live during the load signal.
+extern c fn CommitLifecycle(state *Lifecycle)
+void as fotone_lifecycle_committed {
+    // SAFETY: the saved session is absent once restoration starts.
+    unsafe {
+        if isNull((*state).State) { (*state).Holding = 0 }
+    }
+}

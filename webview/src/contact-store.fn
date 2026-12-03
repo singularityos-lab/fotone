@@ -1,0 +1,146 @@
+package fotone.webview
+
+import std.text as text
+
+fn readContactFiles(cards *PointerArray, path *const u8) void {
+    // SAFETY: directory names remain borrowed through each owned path copy.
+    unsafe {
+        const directory = nativeOpenDirectory(path, 0, null<*void>())
+        if isNull(directory) return
+        while true {
+            const file = nativeNextEntry(directory)
+            if isNull(file) break
+            if nativeEndsWith(file, cString(".json")) == 0 continue
+            if nativePathEqual(file, cString("collections.json")) != 0 {
+                continue
+            }
+            const entry = nativePath(path, file, null<*const u8>())
+            readContactFile(cards, entry)
+            nativeFree(entry)
+        }
+        nativeCloseDirectory(directory)
+    }
+}
+
+fn readContactAccounts(cards *PointerArray, path *const u8) void {
+    // SAFETY: children are opened synchronously and the root remains live.
+    unsafe {
+        const directory = nativeOpenDirectory(path, 0, null<*void>())
+        if isNull(directory) return
+        while true {
+            const account = nativeNextEntry(directory)
+            if isNull(account) break
+            const entry = nativePath(path, account, cString("contacts"))
+            readContactFiles(cards, entry)
+            nativeFree(entry)
+        }
+        nativeCloseDirectory(directory)
+    }
+}
+
+fn orderContacts(cards *PointerArray) void {
+    const count = ptrArrayLength(cards)
+    var i usize = 1
+    while i < count {
+        var j = i
+        while j > 0 && compareContacts(cards, j, j - 1) < 0 {
+            swapContacts(cards, j, j - 1)
+            j -= 1
+        }
+        i += 1
+    }
+}
+
+fn loadContacts(cards *PointerArray) void {
+    // SAFETY: GLib owns the data-home path and returns a fresh joined path.
+    unsafe {
+        const base = nativePath(nativeUserData(), cString("singularity"),
+            cString("accounts"))
+        readContactAccounts(cards, base)
+        nativeFree(base)
+    }
+    orderContacts(cards)
+}
+
+fn contactField(card *void, field usize) VCardSpan {
+    // SAFETY: the live card stores 20 u16 slots before its output buffer.
+    unsafe {
+        const slots = pointerCast<*u16>(card)
+        const range = contactRange(slots, field)
+        const buffer = pointerCast<*const u8>(slots + 20)
+        const start = usize.From(range.Start)
+        return VCardSpan { Bytes = buffer + start
+            Count = usize.From(range.Count) }
+    }
+}
+
+fn addContact(cards *PointerArray, value String) void {
+    // SAFETY: the parser receives disjoint table, output and scratch buffers.
+    unsafe {
+        const input = copyNativeBuffer(value)
+        if isNull(input) return
+        const card = nativeAllocate(20 * sizeOf<u16>() + 2048)
+        const slots = pointerCast<*u16>(card)
+        const buffer = pointerCast<*u8>(slots + 20)
+        const scratch = pointerCast<*u8>(nativeAllocate(1024))
+        discard ParseVCard(slots, buffer, 0, input,
+            usize.From(text.ByteLen(value)), scratch)
+        nativeFree(scratch)
+        nativeFree(input)
+        if contactRange(slots, 0).Count == 0 {
+            nativeFree(card)
+            return
+        }
+        ptrArrayAdd(cards, card)
+    }
+}
+
+fn readContactFile(cards *PointerArray, path *const u8) void {
+    // SAFETY: GLib returns owned contents, which are validated and copied.
+    unsafe {
+        var file = DevtoolsText { Data = null<*u8>() }
+        var size usize = 0
+        if devtoolsRead(path, &file, &size, null<*void>()) == 0 return
+        const signed = isize.From(size) else {
+            nativeFree(file.Data)
+            return
+        }
+        if authnUtf8Valid(file.Data, signed, null<*void>()) != 0 {
+            loadContactMirror(cards, copyNativeText(file.Data, size))
+        }
+        nativeFree(file.Data)
+    }
+}
+
+fn compareContacts(cards *PointerArray, left usize, right usize) i32 {
+    const a = contactField(ptrArrayAt(cards, left), 0)
+    const b = contactField(ptrArrayAt(cards, right), 0)
+    var i usize = 0
+    while i < a.Count && i < b.Count {
+        const first = foldContactByte(u64.From(cardByte(a, i)))
+        const second = foldContactByte(u64.From(cardByte(b, i)))
+        if first < second return -1
+        if first > second return 1
+        i += 1
+    }
+    if a.Count < b.Count return -1
+    if a.Count > b.Count return 1
+    0
+}
+
+fn setContactSlot(slot *PointerSlot, value *void) void {
+    // SAFETY: the slot belongs to the current contact array.
+    unsafe { (*slot).Value = value }
+}
+
+fn swapContacts(cards *PointerArray, left usize, right usize) void {
+    // SAFETY: sorting supplies two indices within the live pointer array.
+    unsafe {
+        const slots = pointerCast<*PointerSlot>((*cards).Entries)
+        const a = slots + left
+        const b = slots + right
+        const value = (*a).Value
+        setContactSlot(a, (*b).Value)
+        setContactSlot(b, value)
+    }
+}

@@ -1,0 +1,110 @@
+package fotone.proxy
+
+/// Public GLib type query.
+@layout(c)
+struct ProxyTypeInfo {
+    /// Registered type.
+    Kind usize
+    /// Registered name.
+    Name *const u8
+    /// Number of bytes in the class.
+    ClassBytes u32
+    /// Number of bytes in the instance.
+    InstanceBytes u32
+}
+
+/// Prefix of GObjectClass through its lifetime callbacks.
+@layout(c)
+struct ProxyObjectClass {
+    /// Registered type.
+    Kind usize
+    /// GObject construction properties.
+    ConstructProperties *void
+    /// GObject constructor.
+    Constructor *void
+    /// GObject property setter.
+    SetProperty extern c fn(*void, u32, *const void, *void) void
+    /// GObject property getter.
+    GetProperty extern c fn(*void, u32, *void, *void) void
+    /// Drop owned references.
+    Dispose extern c fn(*void) void
+    /// Release final instance state.
+    Finalize extern c fn(*void) void
+    /// Dispatch an unrecognized property.
+    Dispatch *void
+    /// Notify a property change.
+    Notify *void
+    /// Complete construction after properties are set.
+    Constructed extern c fn(*void) void
+}
+
+extern c fn proxyObjectType() usize as g_object_get_type
+extern c fn proxyQueryType(kind usize, &value ProxyTypeInfo) void
+    as g_type_query
+extern c fn proxyClass(kind usize) *void as g_type_class_peek
+extern c fn proxyTypeName(name *const u8) *const u8
+    as g_intern_static_string
+extern c fn proxyRegisterType(
+    parent usize,
+    name *const u8,
+    classBytes u32,
+    classInit extern c fn(*void, *void) void,
+    instanceBytes u32,
+    instanceInit extern c fn(*void, *void) void,
+    flags u32
+) usize as g_type_register_static_simple
+extern c fn proxyNewObject(kind usize, property *const u8, ...)
+    *void as g_object_new
+extern c fn proxyOnceEnter(slot *usize) i32 as g_once_init_enter
+extern c fn proxyOnceLeave(slot *usize, kind usize) void as g_once_init_leave
+fn proxyTypeInfo(kind usize) ProxyTypeInfo {
+    // SAFETY: the public GLib query writes an exclusive result.
+    unsafe {
+        var info = ProxyTypeInfo { Kind = 0 Name = null<*const u8>()
+            ClassBytes = 0 InstanceBytes = 0 }
+        proxyQueryType(kind, &info)
+        return info
+    }
+}
+
+/// Find the process-wide storage for a GType registration.
+/// SAFETY: name points to a NUL-terminated static name.
+extern c fn proxyTypeSlot(name *const u8) *usize as fotone_proxy_type_slot {
+    // SAFETY: the process-owned GVfs instance retains the winning slot.
+    unsafe {
+        const owner = engineSymbolOwner()
+        const existing = engineGetData(owner, name)
+        if !isNull(existing) return pointerCast<*usize>(existing)
+        const fresh = engineAllocate(sizeOf<usize>())
+        const none = null<*void>()
+        if enginePublish(owner, name, none, fresh, none, none) != 0 {
+            return pointerCast<*usize>(fresh)
+        }
+        engineFree(fresh)
+        return pointerCast<*usize>(engineGetData(owner, name))
+    }
+}
+
+fn proxySubclass(
+    parent usize,
+    name *const u8,
+    slotName *const u8,
+    extraClass u32,
+    extraInstance u32,
+    classInit extern c fn(*void, *void) void,
+    instanceInit extern c fn(*void, *void) void
+) usize {
+    // SAFETY: the aligned process slot serializes native registration.
+    unsafe {
+        const slot = proxyTypeSlot(slotName)
+        if proxyOnceEnter(slot) != 0 {
+            const info = proxyTypeInfo(parent)
+            const kind = proxyRegisterType(parent, proxyTypeName(name),
+                info.ClassBytes + extraClass, classInit,
+                info.InstanceBytes + extraInstance,
+                instanceInit, 0)
+            proxyOnceLeave(slot, kind)
+        }
+        return *slot
+    }
+}

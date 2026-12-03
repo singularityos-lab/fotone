@@ -1,0 +1,214 @@
+package fotone.webview
+
+/// GTK form and its pending completion.
+struct Form {
+    /// Dialog window.
+    Window *void
+    /// Container for the message, inputs and buttons.
+    Box *void
+    /// First optional input.
+    First *void
+    /// Second optional input.
+    Second *void
+    /// Completion runs before the window is destroyed.
+    Done extern c fn(*void, bool) void
+    /// Caller-owned completion context.
+    Data *void
+    /// Guards against reentrant completion.
+    Answered bool
+}
+
+extern c fn formWidgetRoot(widget *void) *void as gtk_widget_get_root
+extern c fn formWindowType() usize as gtk_window_get_type
+extern c fn formIsA(instance *void, kind usize) i32
+as g_type_check_instance_is_a
+extern c fn formTranslate(domain *const u8, message *const u8)
+*const u8 as g_dgettext
+extern c fn formModal(window *void, modal i32) void as gtk_window_set_modal
+extern c fn formResize(window *void, enabled i32)
+void as gtk_window_set_resizable
+extern c fn formTitle(window *void, title *const u8)
+    void as gtk_window_set_title
+extern c fn formDestroy(window *void) void as gtk_window_destroy
+extern c fn formBox(direction i32, spacing i32) *void as gtk_box_new
+extern c fn formAppend(box *void, child *void) void as gtk_box_append
+extern c fn formMarginTop(widget *void, margin i32)
+void as gtk_widget_set_margin_top
+extern c fn formMarginBottom(widget *void, margin i32)
+void as gtk_widget_set_margin_bottom
+extern c fn formMarginEnd(widget *void, margin i32)
+void as gtk_widget_set_margin_end
+extern c fn formWrap(label *void, wrap i32) void as gtk_label_set_wrap
+extern c fn formNewEntry() *void as gtk_entry_new
+extern c fn formEntryInitial(entry *void, value *const u8)
+void as gtk_editable_set_text
+extern c fn formEntryText(entry *void) *const u8 as gtk_editable_get_text
+extern c fn formEntryVisible(entry *void, visible i32)
+void as gtk_entry_set_visibility
+extern c fn formEntryActivatesDefault(entry *void, activate i32)
+void as gtk_entry_set_activates_default
+extern c fn formHorizontalAlign(widget *void, align i32)
+void as gtk_widget_set_halign
+extern c fn formButton(label *const u8) *void as gtk_button_new_with_mnemonic
+extern c fn formDefaultWidget(window *void, widget *void)
+void as gtk_window_set_default_widget
+extern c fn formSignal(
+    object *void,
+    name *const u8,
+    callback extern c fn() void,
+    context *void,
+    destroy *void,
+    flags i32
+) usize as g_signal_connect_data
+
+/// Return the widget's root if it is a GTK window.
+/// SAFETY: widget is live on the GTK thread.
+extern c fn FormParent(widget *void) *void as fotone_form_parent {
+    // SAFETY: the live widget owns its borrowed root.
+    unsafe {
+        const root = formWidgetRoot(widget)
+        if isNull(root) || formIsA(root, formWindowType()) == 0 {
+            return null<*void>()
+        }
+        return root
+    }
+}
+
+/// Finish once while input values and caller data are still live.
+/// SAFETY: form is a live dialog.
+extern c fn FormFinish(form *Form, accept bool) void as fotone_form_finish {
+    // SAFETY: the guard covers reentry from the completion callback.
+    unsafe {
+        if (*form).Answered return
+        (*form).Answered = true
+        const done = (*form).Done
+        done(pointerCast<*void>(form), accept)
+        formDestroy((*form).Window)
+        nativeFree(pointerCast<*void>(form))
+    }
+}
+
+/// SAFETY: GTK supplies the live form as the signal context.
+extern c fn FormAccepted(button *void, form *Form)
+void as fotone_form_accepted {
+    FormFinish(form, true)
+}
+
+/// SAFETY: GTK supplies the live form as the signal context.
+extern c fn FormCancelled(button *void, form *Form)
+void as fotone_form_cancelled {
+    FormFinish(form, false)
+}
+
+/// SAFETY: GTK supplies the live form for the window's close request.
+extern c fn FormClosed(window *void, form *Form) i32 as fotone_form_closed {
+    FormFinish(form, false)
+    1
+}
+
+/// Create the modal form and retain the caller's completion context.
+/// SAFETY: widget is live; GTK copies the borrowed title and message.
+extern c fn FormNew(
+    widget *void,
+    title *const u8,
+    message *const u8,
+    done extern c fn(*void, bool) void,
+    data *void
+) *Form as fotone_form_new {
+    // SAFETY: GTK owns widgets after they are attached to the window.
+    unsafe {
+        const form = pointerCast<*Form>(nativeAllocate(sizeOf<Form>()))
+        const window = devtoolsNewWindow()
+        formModal(window, 1)
+        formResize(window, 0)
+        devtoolsParent(window, FormParent(widget))
+        formTitle(window, title)
+        devtoolsDefaultSize(window, 360, -1)
+        optionClass(window, cString("dialog"))
+        const box = formBox(1, 12)
+        formMarginTop(box, 18)
+        formMarginBottom(box, 18)
+        optionMargin(box, 18)
+        formMarginEnd(box, 18)
+        const label = optionNewLabel(message)
+        formWrap(label, 1)
+        optionAlign(label, 0)
+        formAppend(box, label)
+        devtoolsChild(window, box)
+        const none = null<*void>()
+        *form = Form { Window = window Box = box First = none Second = none
+            Done = done Data = data Answered = false }
+        const closed extern c fn(*void, *Form) i32 = FormClosed
+        discard formSignal(window, cString("close-request"),
+            pointerCast<extern c fn() void>(closed), form, none, 0)
+        return form
+    }
+}
+
+/// Add one of the two editable fields.
+/// SAFETY: form is live and index is zero or one.
+extern c fn FormEntry(form *Form, index usize, initial *const u8, hidden bool)
+void as fotone_form_entry {
+    // SAFETY: GTK copies initial text and the form owns the entry.
+    unsafe {
+        const entry = formNewEntry()
+        if !isNull(initial) { formEntryInitial(entry, initial) }
+        if hidden { formEntryVisible(entry, 0) }
+        formEntryActivatesDefault(entry, 1)
+        formAppend((*form).Box, entry)
+        if index == 0 { (*form).First = entry } else { (*form).Second = entry }
+    }
+}
+
+/// Borrow input text until the form is destroyed.
+/// SAFETY: form is live and index is zero or one.
+extern c fn FormText(form *Form, index usize) *const u8 as fotone_form_text {
+    // SAFETY: the selected entry is owned by the live form.
+    unsafe {
+        const entry = if index == 0 { (*form).First } else { (*form).Second }
+        if isNull(entry) return null<*const u8>()
+        return formEntryText(entry)
+    }
+}
+
+/// Present the form with its cancel and optional default action.
+/// SAFETY: form is live and accept is null or a terminated label.
+extern c fn FormShow(form *Form, accept *const u8) void as fotone_form_show {
+    // SAFETY: the child widgets are adopted by their GTK container.
+    unsafe {
+        const row = formBox(0, 6)
+        formHorizontalAlign(row, 2)
+        const cancel = formButton(formTranslate(cString("gtk40"),
+                cString("_Cancel")))
+        const none = null<*void>()
+        const cancelled extern c fn(*void, *Form) void = FormCancelled
+        discard formSignal(cancel, cString("clicked"),
+            pointerCast<extern c fn() void>(cancelled), form, none, 0)
+        formAppend(row, cancel)
+        if !isNull(accept) {
+            const ok = formButton(accept)
+            optionClass(ok, cString("suggested-action"))
+            const accepted extern c fn(*void, *Form) void = FormAccepted
+            discard formSignal(ok, cString("clicked"),
+                pointerCast<extern c fn() void>(accepted), form, none, 0)
+            formAppend(row, ok)
+            formDefaultWidget((*form).Window, ok)
+        }
+        formAppend((*form).Box, row)
+        devtoolsPresent((*form).Window)
+    }
+}
+
+/// Borrow the caller-supplied context.
+/// SAFETY: form remains live through completion.
+extern c fn FormData(form *Form) *void as fotone_form_data {
+    // SAFETY: the form holds the context until completion.
+    unsafe { return (*form).Data }
+}
+
+/// Add a caller-created GTK widget to the dialog.
+/// SAFETY: form is live and child is an unattached widget.
+extern c fn FormAppend(form *Form, child *void) void as fotone_form_append {
+    // SAFETY: the container adopts the child.
+    unsafe { formAppend((*form).Box, child) }
+}

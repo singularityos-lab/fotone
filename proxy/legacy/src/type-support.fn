@@ -1,0 +1,213 @@
+package fotone.proxy.legacy
+
+/// GEnumValue layout consumed by the GLib native registration API.
+@layout(c)
+struct LegacyEnumValue {
+    /// Public enum value.
+    Number i32
+    /// Complete enum name.
+    Name *const u8
+    /// GLib enum nick.
+    Nick *const u8
+}
+
+/// Prefix of GObjectClass through its finalizer.
+@layout(c)
+struct LegacyObjectClass {
+    /// Registered GType.
+    Kind usize
+    /// Construction properties.
+    ConstructProperties *void
+    /// Native constructor.
+    Constructor *void
+    /// Native property setter.
+    Set extern c fn(*void, u32, *const void, *void) void
+    /// Native property getter.
+    Get extern c fn(*void, u32, *void, *void) void
+    /// Native reference disposer.
+    Dispose extern c fn(*void) void
+    /// Native instance finalizer.
+    Finalize extern c fn(*void) void
+}
+
+/// Type size information from GLib.
+@layout(c)
+struct LegacyTypeQuery {
+    /// Registered type.
+    Kind usize
+    /// Registered name.
+    Name *const u8
+    /// Number of bytes in the class.
+    ClassBytes u32
+    /// Number of bytes in the instance.
+    InstanceBytes u32
+}
+
+/// Native GInterfaceInfo used for an empty permission request implementation.
+@layout(c)
+struct LegacyInterfaceInfo {
+    /// Interface initialization callback.
+    Init extern c fn(*void, *void) void
+    /// Interface finalization callback.
+    Finalize *void
+    /// User data for initialization.
+    Data *void
+}
+
+extern c fn legacyRegisterEnum(name *const u8, values *LegacyEnumValue)
+usize as g_enum_register_static
+extern c fn legacyQuark(name *const u8) u32 as g_quark_from_static_string
+extern c fn legacyObjectType() usize as g_object_get_type
+extern c fn legacyPermissionType() usize as webkit_permission_request_get_type
+extern c fn legacyTypeName(name *const u8) *const u8 as g_intern_static_string
+extern c fn legacyTypeQuery(kind usize, &value LegacyTypeQuery) void
+as g_type_query
+extern c fn legacyClassRef(kind usize) *void as g_type_class_ref
+extern c fn legacyClassUnref(classPtr *void) void as g_type_class_unref
+extern c fn legacyClassPeek(kind usize) *void as g_type_class_peek
+extern c fn legacyRegisterType(
+    parent usize,
+    name *const u8,
+    classBytes u32,
+    classInit extern c fn(*void, *void) void,
+    instanceBytes u32,
+    instanceInit *void,
+    flags u32
+) usize as g_type_register_static_simple
+extern c fn legacyAddInterface(
+    kind usize,
+    interfaceKind usize,
+    &info LegacyInterfaceInfo
+) void as g_type_add_interface_static
+extern c fn legacyRegisterBox(
+    name *const u8,
+    copy extern c fn(*void) *void,
+    destroy extern c fn(*void) void
+) usize as g_boxed_type_register_static
+
+fn registerLegacyEnum(
+    name *const u8,
+    key *const u8,
+    count usize,
+    fill extern c fn(*LegacyEnumValue) void
+) usize {
+    // SAFETY: the retained enum vector ends with an all-zero sentinel.
+    unsafe {
+        const slot = legacyTypeSlot(key)
+        if onceEnter(slot) != 0 {
+            const raw = allocate((count + 1) * sizeOf<LegacyEnumValue>())
+            const values = pointerCast<*LegacyEnumValue>(raw)
+            fill(values)
+            onceLeave(slot, legacyRegisterEnum(name, values))
+        }
+        return *slot
+    }
+}
+
+fn setLegacyEnum(
+    values *LegacyEnumValue,
+    index usize,
+    number i32,
+    name *const u8,
+    nick *const u8
+) void {
+    // SAFETY: index addresses an allocated enum slot.
+    unsafe {
+        *(values + index) = LegacyEnumValue {
+            Number = number Name = name Nick = nick
+        }
+    }
+}
+
+fn legacyObjectQuery() LegacyTypeQuery {
+    // SAFETY: the leading type identifier is a registered GObject type.
+    unsafe {
+        var info = LegacyTypeQuery {
+            Kind = 0 Name = null<*const u8>() ClassBytes = 0 InstanceBytes = 0
+        }
+        legacyTypeQuery(legacyObjectType(), &info)
+        return info
+    }
+}
+
+fn legacyRegisterObject(
+    name *const u8,
+    classInit extern c fn(*void, *void) void,
+    extraBytes u32,
+    flags u32
+) usize {
+    // SAFETY: class size comes from GLib and the caller owns the type slot.
+    unsafe {
+        const info = legacyObjectQuery()
+        return legacyRegisterType(info.Kind, legacyTypeName(name),
+            info.ClassBytes, classInit, info.InstanceBytes + extraBytes,
+            null<*void>(), flags)
+    }
+}
+
+/// Get the legacy plugin error quark.
+extern c fn LegacyPluginErrorQuark() u32 as webkit_plugin_error_quark {
+    // SAFETY: the quark has a static name.
+    unsafe { return legacyQuark(cString("WebKitPluginError")) }
+}
+
+/// Get the placeholder plugin GType.
+extern c fn LegacyPluginType() usize as webkit_plugin_get_type {
+    // SAFETY: the slot lives for the process and accepts one registration.
+    unsafe {
+        const slot = legacyTypeSlot(cString("fotone-legacy-plugin-type"))
+        if onceEnter(slot) != 0 {
+            const init = pointerCast<extern c fn(*void, *void) void>(
+                null<*void>())
+            const kind = legacyRegisterObject(cString("WebKitPlugin"),
+                init, 0, 0)
+            onceLeave(slot, kind)
+        }
+        return *slot
+    }
+}
+
+extern c fn mimeCopy(info *void) *void as fotone_proxy_legacy_mime_copy {
+    info
+}
+
+extern c fn mimeFree(info *void) void as fotone_proxy_legacy_mime_free {}
+
+/// Get the legacy boxed MIME info GType.
+extern c fn LegacyMimeType() usize as webkit_mime_info_get_type {
+    // SAFETY: GLib retains both static callbacks for this process.
+    unsafe {
+        const slot = legacyTypeSlot(cString("fotone-legacy-mime-type"))
+        if onceEnter(slot) != 0 {
+            onceLeave(slot, legacyRegisterBox(cString("WebKitMimeInfo"),
+                mimeCopy, mimeFree))
+        }
+        return *slot
+    }
+}
+
+extern c fn permissionInit(iface *void, data *void) void
+as fotone_proxy_legacy_permission_init {}
+
+/// Get the placeholder type implementing the permission request interface.
+extern c fn LegacyPermissionType() usize
+as webkit_install_missing_media_plugins_permission_request_get_type {
+    // SAFETY: the subclass reserves one native word after GObject.
+    unsafe {
+        const slot = legacyTypeSlot(cString("fotone-legacy-media-type"))
+        if onceEnter(slot) != 0 {
+            const noInit = pointerCast<extern c fn(*void, *void) void>(
+                null<*void>())
+            const kind = legacyRegisterObject(cString(
+                "WebKitInstallMissingMediaPluginsPermissionRequest"),
+                noInit, 8, 64)
+            var info = LegacyInterfaceInfo {
+                Init = permissionInit Finalize = null<*void>()
+                Data = null<*void>()
+            }
+            legacyAddInterface(kind, legacyPermissionType(), &info)
+            onceLeave(slot, kind)
+        }
+        return *slot
+    }
+}

@@ -1,0 +1,127 @@
+package fotone.webview
+
+import std.json as json
+import std.text as text
+
+struct extensionField {
+    name String
+    value String
+}
+
+// Preserve member order from the original, already validated JSON text.
+struct extensionObject {
+    cursor u64
+    end u64
+
+    fn byte(self, source String) u64 {
+        const byte = text.ByteAt(source, self.cursor) else { return 0 }
+        byte
+    }
+
+    fn whitespace(&self, source String) void {
+        while self.cursor < self.end {
+            const byte = self.byte(source)
+            if !extensionWhitespace(byte) break
+            self.cursor += 1
+        }
+    }
+
+    fn quoted(&self, source String) void {
+        self.cursor += 1
+        while self.cursor < self.end {
+            const byte = self.byte(source)
+            self.cursor += 1
+            if byte == 34 return
+            if byte == 92 { self.cursor += 1 }
+        }
+    }
+
+    fn compound(&self, source String) void {
+        var depth u64 = 0
+        while self.cursor < self.end {
+            const byte = self.byte(source)
+            if byte == 34 {
+                self.quoted(source)
+                continue
+            }
+            self.cursor += 1
+            if byte == 91 || byte == 123 { depth += 1 }
+            if byte == 93 || byte == 125 {
+                depth -= 1
+                if depth == 0 return
+            }
+        }
+    }
+
+    fn scalar(&self, source String) void {
+        while self.cursor < self.end {
+            const byte = self.byte(source)
+            if byte == 44 || byte == 125 || extensionWhitespace(byte) return
+            self.cursor += 1
+        }
+    }
+
+    fn value(&self, source String) String {
+        self.whitespace(source)
+        const start = self.cursor
+        const byte = self.byte(source)
+        if byte == 34 {
+            self.quoted(source)
+        } else {
+            if byte == 91 || byte == 123 {
+                self.compound(source)
+            } else { self.scalar(source) }
+        }
+        const value = text.Slice(source, start, self.cursor) else {
+            return ""
+        }
+        value
+    }
+
+    fn next(&self, source String) Option<extensionField> {
+        self.whitespace(source)
+        if self.byte(source) == 44 {
+            self.cursor += 1
+            self.whitespace(source)
+        }
+        if self.byte(source) != 34 return .None
+        const start = self.cursor
+        self.quoted(source)
+        const key = text.Slice(source, start, self.cursor) else { return .None }
+        const decoded = json.Parse(key) else { return .None }
+        self.whitespace(source)
+        if self.byte(source) != 58 return .None
+        self.cursor += 1
+        match decoded {
+            Text(name): .Some(extensionField {
+                name = name
+                value = self.value(source)
+            })
+            _: .None
+        }
+    }
+}
+
+fn extensionWhitespace(byte u64) bool {
+    byte == 32 || byte == 9 || byte == 10 || byte == 13
+}
+
+fn readExtensionObject(source String) extensionObject {
+    var fields = extensionObject { cursor = 0 end = text.ByteLen(source) }
+    fields.whitespace(source)
+    if fields.byte(source) == 123 { fields.cursor += 1 }
+    fields
+}
+
+fn extensionMember(source String, key String) String {
+    var fields = readExtensionObject(source)
+    while fields.cursor < fields.end {
+        match fields.next(source) {
+            Some(field): {
+                if text.Equal(field.name, key) { return text.Copy(field.value) }
+            }
+            None: { break }
+        }
+    }
+    ""
+}

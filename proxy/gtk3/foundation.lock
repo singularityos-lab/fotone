@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.proxy.gtk3 0.1.0
+target linux
+native c fotone_proxy_gtk3 - sha256:dd1097207dd235ab71cd22bc2b8ae1d9ba8c8cf2afd4e3e0af2c8e1be9364dcc

@@ -1,0 +1,449 @@
+package fotone.webview
+
+import std.json as json
+import std.text as text
+
+/// One storage item, indexed by its JSON-escaped key.
+struct StorageEntry {
+    /// Position in the storage order.
+    Index u32
+    /// Owned GString containing a quoted key.
+    Key *void
+    /// Owned GString containing a serialized JSON value.
+    Value *void
+}
+
+/// Storage state for one installed extension.
+struct ExtensionStorage {
+    /// File whose contents are replaced after mutations.
+    Path *const u8
+    /// Borrowed keys and values owned by Entries.
+    Index *void
+    /// Owned entries in insertion order, with swap removal.
+    Entries *void
+}
+
+extern c fn storageIndex(
+    hash extern c fn(*const void) u32,
+    equal extern c fn(*const u8, *const u8) i32
+) *void as g_hash_table_new
+extern c fn storageLookupValue(
+    table *void,
+    key *const u8,
+    original *void,
+    &value FrameError
+) i32 as g_hash_table_lookup_extended
+extern c fn storageClearIndex(table *void) void as g_hash_table_remove_all
+extern c fn storageFreeIndex(table *void) void as g_hash_table_unref
+extern c fn storageRemoveEntry(list *PointerArray, index u32)
+*void as g_ptr_array_remove_index_fast
+extern c fn storageSetSize(list *PointerArray, size i32)
+void as g_ptr_array_set_size
+extern c fn storageDirectory(path *const u8) *u8 as g_path_get_dirname
+extern c fn storageMkdir(path *const u8, mode i32)
+i32 as g_mkdir_with_parents
+extern c fn storageWrite(
+    path *const u8,
+    data *const u8,
+    size isize,
+    flags i32,
+    mode i32,
+    &errorValue FrameError
+) i32 as g_file_set_contents_full
+
+fn storageKey(name String) *void {
+    const key = newRuleBuffer()
+    ruleText(key, name)
+    key
+}
+
+fn storageData(buffer *void) *const u8 {
+    // SAFETY: buffer borrows a live GString.
+    unsafe { return (*pointerCast<*RuleBuffer>(buffer)).Data }
+}
+
+fn storageLookup(table *void, key *const u8) *StorageEntry {
+    // SAFETY: the live table writes a borrowed entry only when the key exists.
+    unsafe {
+        var found = FrameError { Value = null<*void>() }
+        discard storageLookupValue(table, key, null<*void>(), &found)
+        return pointerCast<*StorageEntry>(found.Value)
+    }
+}
+
+fn storageEntries(state *ExtensionStorage) *PointerArray {
+    // SAFETY: each storage instance owns an initialized GPtrArray.
+    unsafe { return pointerCast<*PointerArray>((*state).Entries) }
+}
+
+fn storagePut(state *ExtensionStorage, name String, entry String) void {
+    const key = storageKey(name)
+    const value = newRuleBuffer()
+    ruleAppend(value, entry)
+    // SAFETY: index borrows strings and each ordered entry owns its buffers.
+    unsafe {
+        const index = (*state).Index
+        const data = storageData(key)
+        const found = storageLookup(index, data)
+        if !isNull(found) {
+            ReleaseRuleBuffer(key)
+            ReleaseRuleBuffer((*found).Value)
+            (*found).Value = value
+            return
+        }
+        const entries = storageEntries(state)
+        const offset = u32.From(ptrArrayLength(entries)) else {
+            ReleaseRuleBuffer(key)
+            ReleaseRuleBuffer(value)
+            return
+        }
+        const item = nativeAllocate(sizeOf<StorageEntry>())
+        *pointerCast<*StorageEntry>(item) = StorageEntry {
+            Index = offset
+            Key = key
+            Value = value
+        }
+        ptrArrayAdd(entries, item)
+        const keyData = pointerCast<*void>(data)
+        discard permissionInsert(index, keyData, item)
+    }
+}
+
+/// Free an entry after removing it from the index.
+/// SAFETY: item is an owned StorageEntry with two owned GStrings.
+extern c fn ReleaseStorageEntry(item *void) void
+as fotone_release_storage_entry {
+    // SAFETY: GLib calls this only with live entries in the array.
+    unsafe {
+        const entry = pointerCast<*StorageEntry>(item)
+        ReleaseRuleBuffer((*entry).Key)
+        ReleaseRuleBuffer((*entry).Value)
+        nativeFree(item)
+    }
+}
+
+fn storageDrop(state *ExtensionStorage, name String) void {
+    const key = storageKey(name)
+    // SAFETY: the hash table's key must be removed before its entry is freed.
+    unsafe {
+        const index = (*state).Index
+        const data = storageData(key)
+        const found = storageLookup(index, data)
+        if !isNull(found) {
+            const offset = (*found).Index
+            const entries = storageEntries(state)
+            var stolenKey = FrameError { Value = null<*void>() }
+            var stolenValue = FrameError { Value = null<*void>() }
+            discard ruleSteal(index, data, &stolenKey, &stolenValue)
+            discard storageRemoveEntry(entries, offset)
+            const position = usize.From(offset)
+            if position < ptrArrayLength(entries) {
+                const moved = pointerCast<*StorageEntry>(
+                    ptrArrayAt(entries, position))
+                (*moved).Index = offset
+            }
+        }
+    }
+    ReleaseRuleBuffer(key)
+}
+
+fn storageClear(state *ExtensionStorage) void {
+    // SAFETY: clearing the index releases all borrowed references first.
+    unsafe {
+        storageClearIndex((*state).Index)
+        storageSetSize(storageEntries(state), 0)
+    }
+}
+
+fn storageReadObject(state *ExtensionStorage, source String) void {
+    var fields = readExtensionObject(source)
+    while true {
+        match fields.next(source) {
+            Some(field): { storagePut(state, field.name, field.value) }
+            None: { return }
+        }
+    }
+}
+
+fn parseExtensionJSON(source String) Result<json.Value, bool> {
+    if !validDocument(source) return .Err(false)
+    const options = json.ParseOptions { MaxDepth = text.ByteLen(source) }
+    const result = json.ParseWithOptions(source, options) else {
+        return .Err(false)
+    }
+    .Ok(result)
+}
+
+fn loadExtensionStorage(state *ExtensionStorage) void {
+    // SAFETY: GLib returns owned file bytes, released after parsing.
+    unsafe {
+        var data = DevtoolsText { Data = null<*u8>() }
+        var size usize = 0
+        if devtoolsRead((*state).Path, &data, &size, null<*void>()) == 0 return
+        const contents = copyNativeText(data.Data, size)
+        match parseExtensionJSON(contents) {
+            Ok(value): match value {
+                Object(_): { storageReadObject(state, contents) }
+                _: {}
+            }
+            Err(_): {}
+        }
+        nativeFree(pointerCast<*void>(data.Data))
+    }
+}
+
+fn storageWriteEntry(out *void, entry *StorageEntry, first bool) void {
+    // SAFETY: entry borrows initialized buffers owned by its storage array.
+    unsafe {
+        if !first { ruleByte(out, 44) }
+        ruleCopy(out, (*entry).Key)
+        ruleByte(out, 58)
+        ruleCopy(out, (*entry).Value)
+    }
+}
+
+fn storageWriteAll(out *void, state *ExtensionStorage) void {
+    // SAFETY: every initialized slot is an owned StorageEntry.
+    unsafe {
+        const entries = storageEntries(state)
+        var position usize = 0
+        while position < ptrArrayLength(entries) {
+            const entry = pointerCast<*StorageEntry>(
+                ptrArrayAt(entries, position))
+            storageWriteEntry(out, entry, position == 0)
+            position += 1
+        }
+    }
+}
+
+fn storageWriteKey(
+    out *void,
+    state *ExtensionStorage,
+    name String,
+    first bool
+) bool {
+    const key = storageKey(name)
+    // SAFETY: lookup returns an entry borrowed from the storage array.
+    unsafe {
+        const entry = storageLookup((*state).Index, storageData(key))
+        ReleaseRuleBuffer(key)
+        if isNull(entry) return false
+        storageWriteEntry(out, entry, first)
+        return true
+    }
+}
+
+fn storageWriteKeys(out *void, state *ExtensionStorage, &keys json.Array) void {
+    var first = true
+    while keys.Len() > 0 {
+        match keys.PopFront() {
+            Some(entry): match entry {
+                Text(name): {
+                    if storageWriteKey(out, state, name, first) {
+                        first = false
+                    }
+                }
+                _: {}
+            }
+            None: { return }
+        }
+    }
+}
+
+fn saveExtensionStorage(state *ExtensionStorage) void {
+    const out = newRuleBuffer()
+    ruleByte(out, 123)
+    storageWriteAll(out, state)
+    ruleByte(out, 125)
+    // SAFETY: the file path and completed JSON remain live during the write.
+    unsafe {
+        const path = (*state).Path
+        const dir = storageDirectory(path)
+        discard storageMkdir(dir, 448)
+        nativeFree(pointerCast<*void>(dir))
+        const size = isize.From((*pointerCast<*RuleBuffer>(out)).Length)
+        else {
+            ReleaseRuleBuffer(out)
+            return
+        }
+        var failure = FrameError { Value = null<*void>() }
+        if storageWrite(path, storageData(out), size, 1, 384, &failure) == 0 {
+            extensionStorageWarning(path, failure.Value)
+        }
+    }
+    ReleaseRuleBuffer(out)
+}
+
+/// Resolve the existing storage.json location for an extension.
+/// SAFETY: id is NUL-terminated; the result belongs to the caller.
+extern c fn ExtensionStoragePath(id *const u8) *u8
+as fotone_extension_storage_path {
+    // SAFETY: GLib joins all path components into new allocations.
+    unsafe {
+        const base = nativePath(nativeUserData(), cString("fotone"),
+            cString("extensions"))
+        const path = nativePath(base, id, cString("storage.json"))
+        nativeFree(base)
+        return pointerCast<*u8>(path)
+    }
+}
+
+/// Open an extension's storage, loading any existing JSON object.
+/// SAFETY: transfers one GLib-owned NUL-terminated file path.
+extern c fn OpenExtensionStorage(path *const u8) *ExtensionStorage
+as fotone_extension_storage_open {
+    // SAFETY: the storage takes ownership of path and its two collections.
+    unsafe {
+        const state = pointerCast<*ExtensionStorage>(
+            nativeAllocate(sizeOf<ExtensionStorage>()))
+        *state = ExtensionStorage {
+            Path = path
+            Index = storageIndex(permissionHash, nativePathEqual)
+            Entries = pointerCast<*void>(ruleArray(ReleaseStorageEntry))
+        }
+        loadExtensionStorage(state)
+        return state
+    }
+}
+
+/// Release all memory for one extension's storage.
+/// SAFETY: takes ownership of a live store created by OpenExtensionStorage.
+extern c fn CloseExtensionStorage(state *ExtensionStorage) void
+as fotone_extension_storage_close {
+    // SAFETY: the index is released before the entries it borrows.
+    unsafe {
+        storageFreeIndex((*state).Index)
+        ruleArrayFree(storageEntries(state))
+        nativeFree(pointerCast<*void>((*state).Path))
+        nativeFree(pointerCast<*void>(state))
+    }
+}
+
+fn extensionStorageGet(state *ExtensionStorage, &request json.Object) *void {
+    const out = newRuleBuffer()
+    // SAFETY: the JSON envelope consists of NUL-terminated literals.
+    unsafe { ruleRaw(out, cString("{\"items\":{")) }
+    match arrayField(&request, "keys") {
+        Some(entries): {
+            var keys = entries
+            storageWriteKeys(out, state, &keys)
+        }
+        None: storageWriteAll(out, state)
+    }
+    // SAFETY: this literal is NUL-terminated.
+    unsafe { ruleRaw(out, cString("}}")) }
+    out
+}
+
+fn extensionStorageRemove(state *ExtensionStorage, $value json.Value) void {
+    match value {
+        Array(entries): {
+            var keys = entries
+            while keys.Len() > 0 {
+                match keys.PopFront() {
+                    Some(entry): match entry {
+                        Text(name): { storageDrop(state, name) }
+                        _: {}
+                    }
+                    None: { break }
+                }
+            }
+        }
+        _: {}
+    }
+}
+
+fn mutateExtensionStorage(
+    state *ExtensionStorage,
+    &request json.Object,
+    op String,
+    source String
+) bool {
+    if text.Equal(op, "set") {
+        match objectField(&request, "items") {
+            Some(_): {
+                storageReadObject(state, extensionMember(source, "items"))
+                return true
+            }
+            None: { return false }
+        }
+    }
+    if text.Equal(op, "remove") {
+        match request.Take("keys") {
+            Some(value): {
+                extensionStorageRemove(state, $value)
+                return true
+            }
+            None: { return false }
+        }
+    }
+    if text.Equal(op, "clear") {
+        storageClear(state)
+        return true
+    }
+    false
+}
+
+fn extensionStorageRequest(
+    state *ExtensionStorage,
+    &request json.Object,
+    &send i32,
+    source String
+) *void {
+    // SAFETY: NULL means no storage response was produced.
+    unsafe {
+        const op = match stringField(&request, "op") {
+            Some(op): op
+            None: { return null<*void>() }
+        }
+        if text.Equal(op, "send") {
+            send = 1
+            return null<*void>()
+        }
+        if text.Equal(op, "get") {
+            return extensionStorageGet(state, &request)
+        }
+        if !mutateExtensionStorage(state, &request, op, source) {
+            return null<*void>()
+        }
+        saveExtensionStorage(state)
+        return devtoolsString(cString("{}"))
+    }
+}
+
+/// Dispatch storage requests and flag extension messaging for the caller.
+/// SAFETY: state and send are live; result is an owned GString or NULL.
+extern c fn ExtensionRequest(
+    state *ExtensionStorage,
+    source String,
+    &send i32
+) *void as fotone_extension_request {
+    send = 0
+    // SAFETY: NULL reports a malformed or unrecognized request.
+    unsafe {
+        const parsed = parseExtensionJSON(source) else {
+            return null<*void>()
+        }
+        match parsed {
+            Object(fields): {
+                var request = fields
+                return extensionStorageRequest(state, &request, &send, source)
+            }
+            _: { return null<*void>() }
+        }
+    }
+}
+
+extern c fn storageFileTest(path *const u8, testFlags u32) i32 as g_file_test
+
+/// Record the first run when the extension has no existing storage file.
+/// SAFETY: state is a live extension store.
+extern c fn StartExtensionStorage(state *ExtensionStorage) bool
+as fotone_extension_storage_first {
+    // SAFETY: the live storage owns a NUL-terminated path.
+    unsafe {
+        if storageFileTest((*state).Path, 16) != 0 return false
+    }
+    saveExtensionStorage(state)
+    true
+}

@@ -1,0 +1,272 @@
+package fotone.hooks
+
+/// One H.264 reference-list modification.
+@layout(c)
+struct VaListEdit {
+    /// Short-term delta direction or long-term selection.
+    Kind u32
+    /// Raw modification operand.
+    Value u32
+}
+
+/// One memory-management control operation.
+@layout(c)
+struct VaMemoryEdit {
+    /// H.264 operation number.
+    Kind u32
+    /// First operation operand.
+    First u32
+    /// Second operation operand.
+    Second u32
+}
+
+/// Parsed header before selecting VA surfaces or issuing driver calls.
+@layout(c)
+struct VaSliceHead {
+    /// Nonzero for a reference NAL.
+    Reference u8
+    /// Instantaneous decoder refresh picture.
+    Idr bool
+    /// First macroblock of the slice.
+    FirstMb u32
+    /// Normalized I, P or B slice type.
+    Kind u32
+    /// Picture parameter set index.
+    PictureSet u32
+    /// Frame identifier in decode order.
+    Frame u32
+    /// IDR identifier.
+    IdrNumber u32
+    /// Picture order count low bits.
+    OrderLsb u32
+    /// Bottom-field order delta for POC mode zero.
+    DeltaBottom i32
+    /// Field order deltas for POC mode one.
+    Delta [2]i32
+    /// Redundant picture count.
+    Redundant u32
+    /// Select spatial direct motion-vector prediction.
+    Direct bool
+    /// Active list 0 reference count minus one.
+    List0 u32
+    /// Active list 1 reference count minus one.
+    List1 u32
+    /// List modifications, indexed by reference list and operation.
+    Mods [2][33]VaListEdit
+    /// Number of initialized modifications in each list.
+    ModCount [2]usize
+    /// Log base two of the luma weight divisor.
+    LumaWeight u32
+    /// Log base two of the chroma weight divisor.
+    ChromaWeight u32
+    /// Drop prior output on IDR.
+    NoPrior bool
+    /// Mark this IDR as a long-term reference.
+    LongTerm bool
+    /// Use explicit reference memory management.
+    Adaptive bool
+    /// Memory-management operations.
+    Memory [66]VaMemoryEdit
+    /// Number of initialized memory-management operations.
+    MemoryCount usize
+    /// CABAC initialization selector.
+    Cabac u32
+    /// Slice QP relative to the picture default.
+    Qp i32
+    /// Deblocking mode.
+    Deblock u32
+    /// Deblocking alpha relative offset.
+    Alpha i32
+    /// Deblocking beta relative offset.
+    Beta i32
+    /// End of header in RBSP bits.
+    Bits usize
+}
+
+/// C ABI for borrowed bitstream and parameter sets.
+@layout(c)
+struct VaSliceInput {
+    /// RBSP data including the NAL header.
+    Data *const u8
+    /// Number of borrowed bytes.
+    Length usize
+    /// Contiguous native sequence-set records.
+    Sequence *const void
+    /// Number of sequence-set records.
+    SequenceCount usize
+    /// Contiguous native picture-set records.
+    Picture *const void
+    /// Number of picture-set records.
+    PictureCount usize
+}
+
+fn readVaSlicePrefix(&r VaParameterReader, &h VaSliceHead) bool {
+    discard vaParameterWord(&r, 1)
+    const reference = u8.From(vaParameterWord(&r, 2)) else { return false }
+    h.Reference = reference
+    h.Idr = vaParameterWord(&r, 5) == 5
+    h.FirstMb = vaParameterExp(&r)
+    h.Kind = vaParameterExp(&r) % 5
+    if h.Kind == 3 || h.Kind == 4 return false
+    h.PictureSet = vaParameterExp(&r)
+    r.Failure == 0
+}
+
+fn readVaOrder(
+    &r VaParameterReader,
+    &h VaSliceHead,
+    sps *const VaSps,
+    pps VaPps
+) void {
+    // SAFETY: sps borrows the parameter set selected for this slice.
+    unsafe {
+        h.Frame = vaParameterWord(&r, u32.From((*sps).FrameBits))
+        if h.Idr { h.IdrNumber = vaParameterExp(&r) }
+        if (*sps).OrderType == 0 {
+            h.OrderLsb = vaParameterWord(&r, u32.From((*sps).OrderBits))
+            if pps.BottomOrder { h.DeltaBottom = vaParameterSigned(&r) }
+        }
+        if (*sps).OrderType == 1 && !(*sps).ZeroDeltas {
+            h.Delta[0] = vaParameterSigned(&r)
+            if pps.BottomOrder { h.Delta[1] = vaParameterSigned(&r) }
+        }
+    }
+}
+
+fn readVaListMods(&r VaParameterReader, &h VaSliceHead, list usize) bool {
+    if vaParameterWord(&r, 1) == 0 return r.Failure == 0
+    while r.Failure == 0 {
+        const kind = vaParameterExp(&r)
+        if kind == 3 return true
+        const index = h.ModCount[list]
+        if kind > 2 || index >= 33 return false
+        const value = vaParameterExp(&r)
+        if r.Failure != 0 return false
+        h.Mods[list][index] = VaListEdit { Kind = kind Value = value }
+        h.ModCount[list] = index + 1
+    }
+    false
+}
+
+fn readVaRefCounts(&r VaParameterReader, &h VaSliceHead) bool {
+    if vaParameterWord(&r, 1) != 0 {
+        h.List0 = vaParameterExp(&r)
+        if h.Kind == 1 { h.List1 = vaParameterExp(&r) }
+    }
+    h.List0 <= 31 && h.List1 <= 31 && r.Failure == 0
+}
+
+fn readVaReferences(&r VaParameterReader, &h VaSliceHead, pps VaPps) bool {
+    if pps.Redundant { h.Redundant = vaParameterExp(&r) }
+    if h.Kind == 1 { h.Direct = vaParameterWord(&r, 1) != 0 }
+    h.List0 = pps.List0
+    h.List1 = pps.List1
+    if h.Kind == 2 return r.Failure == 0
+    if !readVaRefCounts(&r, &h) return false
+    if !readVaListMods(&r, &h, 0) return false
+    if h.Kind == 1 return readVaListMods(&r, &h, 1)
+    true
+}
+
+fn readVaMemoryEdit(&r VaParameterReader, kind u32) VaMemoryEdit {
+    var operation = VaMemoryEdit { Kind = kind First = 0 Second = 0 }
+    if kind == 1 || kind == 2 || kind == 3 || kind == 4 {
+        operation.First = vaParameterExp(&r)
+    }
+    if kind == 3 || kind == 6 { operation.Second = vaParameterExp(&r) }
+    operation
+}
+
+fn readVaMarking(&r VaParameterReader, &h VaSliceHead) bool {
+    if h.Reference == 0 return true
+    if h.Idr {
+        h.NoPrior = vaParameterWord(&r, 1) != 0
+        h.LongTerm = vaParameterWord(&r, 1) != 0
+        return r.Failure == 0
+    }
+    h.Adaptive = vaParameterWord(&r, 1) != 0
+    if !h.Adaptive return r.Failure == 0
+    while r.Failure == 0 {
+        const kind = vaParameterExp(&r)
+        if r.Failure != 0 return false
+        if kind == 0 return true
+        if kind > 6 || h.MemoryCount >= 66 return false
+        h.Memory[h.MemoryCount] = readVaMemoryEdit(&r, kind)
+        h.MemoryCount += 1
+    }
+    false
+}
+
+fn readVaSliceTail(&r VaParameterReader, &h VaSliceHead, pps VaPps) bool {
+    if pps.Entropy && h.Kind != 2 { h.Cabac = vaParameterExp(&r) }
+    h.Qp = vaParameterSigned(&r)
+    if pps.Deblocking {
+        h.Deblock = vaParameterExp(&r)
+        if h.Deblock != 1 {
+            h.Alpha = vaParameterSigned(&r)
+            h.Beta = vaParameterSigned(&r)
+        }
+    }
+    h.Bits = r.Cursor.Position
+    r.Failure == 0
+}
+
+fn readVaSliceSyntax(
+    &r VaParameterReader,
+    &h VaSliceHead,
+    sps *const VaSps,
+    pps VaPps,
+    weights *u8
+) bool {
+    readVaOrder(&r, &h, sps, pps)
+    if !readVaReferences(&r, &h, pps) return false
+    if (pps.Weighted && h.Kind == 0) || (pps.WeightedBi == 1 && h.Kind == 1) {
+        // SAFETY: sps points to the chosen valid sequence set.
+        unsafe {
+            const chroma = (*sps).Chroma != 0
+            if !readVaWeights(&r, &h, chroma, weights) return false
+        }
+    }
+    if !readVaMarking(&r, &h) return false
+    readVaSliceTail(&r, &h, pps)
+}
+
+fn parseVaSliceBody(
+    &r VaParameterReader,
+    &h VaSliceHead,
+    &input VaSliceInput,
+    weights *u8
+) i64 {
+    if !readVaSlicePrefix(&r, &h) return vaParameterFailure(r.Failure)
+    if usize.From(h.PictureSet) >= input.PictureCount return -3
+    // SAFETY: both parameter records are read within their checked arrays.
+    unsafe {
+        const pictures = pointerCast<*const VaPps>(input.Picture)
+        const picture = *(pictures + usize.From(h.PictureSet))
+        const set = usize.From(picture.Sequence)
+        if !picture.Valid || set >= input.SequenceCount return -3
+        const sequences = pointerCast<*const VaSps>(input.Sequence)
+        const sequence = sequences + set
+        if !(*sequence).Valid return -3
+        if !readVaSliceSyntax(&r, &h, sequence, picture, weights) {
+            return vaParameterFailure(r.Failure)
+        }
+        return 0
+    }
+}
+
+/// Read a slice header and its optional VA prediction weights.
+/// SAFETY: input and both result records must remain live and disjoint.
+extern c fn ParseVaSlice(&input VaSliceInput, head *void, weights *u8)
+i64 as fotone_vadec_parse_slice {
+    var reader = VaParameterReader {
+        Cursor = VaBitCursor { Data = input.Data Length = input.Length
+            Position = 0 }
+    }
+    // SAFETY: head has the native VaSliceHead size and alignment.
+    unsafe {
+        discard clearVaBytes(head, 0, sizeOf<VaSliceHead>())
+        const result = pointerCast<*VaSliceHead>(head)
+        return parseVaSliceBody(&reader, &(*result), &input, weights)
+    }
+}

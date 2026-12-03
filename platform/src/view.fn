@@ -25,13 +25,6 @@ extern c fn retainObject(buffer *void) *void as g_object_ref
 extern c fn unrefObject(buffer *void) void as g_object_unref
 extern c fn copyDamage(output *void, input *const void, size usize) *void
     as memcpy
-extern c fn callFrame(
-    callback *const void,
-    target *void,
-    buffer *void,
-    data *void
-) void as fotone_platform_call_frame
-
 /// Synchronize mapping and size with the current WPE toplevel.
 /// SAFETY: target is a live WPE view during the UI notification.
 extern c fn ViewToplevelChanged(target *void) void
@@ -88,7 +81,13 @@ extern c fn RenderFrame(
     if isNull(state.Handler.Callback) {
         PresentFrame(&state, target)
     } else {
-        callFrame(state.Handler.Callback, target, buffer, state.Handler.Data)
+        // SAFETY: the host callback borrows the live WPE frame.
+        unsafe {
+            const callback = pointerCast<
+                extern c fn(*void, *void, *void) void
+            >(state.Handler.Callback)
+            callback(target, buffer, state.Handler.Data)
+        }
     }
     1
 }

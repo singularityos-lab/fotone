@@ -1,0 +1,491 @@
+package fotone.webgpu
+
+/// WebKit ABI record for ConstantEntry.
+@layout(c)
+struct WebKitConstantEntry {
+    /// Key.
+    Key *const u8
+    /// Value.
+    Value f64
+}
+
+/// WebKit ABI record for ComputePipelineDescriptor.
+@layout(c)
+struct WebKitComputePipelineDescriptor {
+    /// Label.
+    Label *const u8
+    /// Layout.
+    Layout *void
+    /// Compute.
+    Compute WebKitComputeState
+}
+
+/// WebKit ABI record for StencilFaceState.
+@layout(c)
+struct WebKitStencilFaceState {
+    /// Compare.
+    Compare u32
+    /// Fail op.
+    FailOp u32
+    /// Depth fail op.
+    DepthFailOp u32
+    /// Pass op.
+    PassOp u32
+}
+
+/// WebKit ABI record for BlendComponent.
+@layout(c)
+struct WebKitBlendComponent {
+    /// Operation.
+    Operation u32
+    /// Src factor.
+    SrcFactor u32
+    /// Dst factor.
+    DstFactor u32
+}
+
+/// WebKit ABI record for BlendState.
+@layout(c)
+struct WebKitBlendState {
+    /// Color.
+    Color WebKitBlendComponent
+    /// Alpha.
+    Alpha WebKitBlendComponent
+}
+
+/// WebKit ABI record for RenderPipelineDescriptor.
+@layout(c)
+struct WebKitRenderPipelineDescriptor {
+    /// Label.
+    Label *const u8
+    /// Layout.
+    Layout *void
+    /// Vertex.
+    Vertex WebKitVertexState
+    /// Primitive.
+    Primitive WebKitPrimitiveState
+    /// Depth stencil.
+    DepthStencil *const void
+    /// Multisample.
+    Multisample WebKitMultisampleState
+    /// Fragment.
+    Fragment *const void
+}
+
+/// WebKit ABI record for VertexState.
+@layout(c)
+struct WebKitVertexState {
+    /// Module.
+    Module *void
+    /// Entry point.
+    EntryPoint *const u8
+    /// Constant count.
+    ConstantCount usize
+    /// Constants.
+    Constants *const void
+    /// Buffer count.
+    BufferCount usize
+    /// Buffers.
+    Buffers *const void
+}
+
+/// WebKit ABI record for VertexBufferLayout.
+@layout(c)
+struct WebKitVertexBufferLayout {
+    /// Array stride.
+    ArrayStride u64
+    /// Step mode.
+    StepMode u32
+    /// Attribute count.
+    AttributeCount usize
+    /// Attributes.
+    Attributes *const void
+}
+
+/// WebKit ABI record for VertexAttribute.
+@layout(c)
+struct WebKitVertexAttribute {
+    /// Format.
+    Format u32
+    /// Offset.
+    Offset u64
+    /// Shader location.
+    ShaderLocation u32
+}
+
+/// WebKit ABI record for PrimitiveState.
+@layout(c)
+struct WebKitPrimitiveState {
+    /// Topology.
+    Topology u32
+    /// Strip index format.
+    StripIndexFormat u32
+    /// Front face.
+    FrontFace u32
+    /// Cull mode.
+    CullMode u32
+    /// Unclipped depth.
+    UnclippedDepth u32
+}
+
+/// WebKit ABI record for DepthStencilState.
+@layout(c)
+struct WebKitDepthStencilState {
+    /// Format.
+    Format u32
+    /// Depth write enabled.
+    DepthWriteEnabled OptionalU32
+    /// Depth compare.
+    DepthCompare u32
+    /// Stencil front.
+    StencilFront WebKitStencilFaceState
+    /// Stencil back.
+    StencilBack WebKitStencilFaceState
+    /// Stencil read mask.
+    StencilReadMask u32
+    /// Stencil write mask.
+    StencilWriteMask u32
+    /// Depth bias.
+    DepthBias i32
+    /// Depth bias slope scale.
+    DepthBiasSlopeScale f32
+    /// Depth bias clamp.
+    DepthBiasClamp f32
+}
+
+/// WebKit ABI record for MultisampleState.
+@layout(c)
+struct WebKitMultisampleState {
+    /// Count.
+    Count u32
+    /// Mask.
+    Mask u32
+    /// Alpha to coverage enabled.
+    AlphaToCoverageEnabled u32
+}
+
+/// WebKit ABI record for FragmentState.
+@layout(c)
+struct WebKitFragmentState {
+    /// Module.
+    Module *void
+    /// Entry point.
+    EntryPoint *const u8
+    /// Constant count.
+    ConstantCount usize
+    /// Constants.
+    Constants *const void
+    /// Target count.
+    TargetCount usize
+    /// Targets.
+    Targets *const void
+}
+
+/// WebKit ABI record for ColorTargetState.
+@layout(c)
+struct WebKitColorTargetState {
+    /// Format.
+    Format u32
+    /// Blend.
+    Blend *const void
+    /// Write mask.
+    WriteMask u32
+}
+
+/// WebKit ABI record for ComputeState.
+@layout(c)
+struct WebKitComputeState {
+    /// Module.
+    Module *void
+    /// Entry point.
+    EntryPoint *const u8
+    /// Constant count.
+    ConstantCount usize
+    /// Constants.
+    Constants *const void
+}
+
+/// Dawn ABI record for ConstantEntry.
+@layout(c)
+struct DawnConstantEntry {
+    /// Next in chain.
+    NextInChain *void
+    /// Key.
+    Key DawnText
+    /// Value.
+    Value f64
+}
+
+/// Dawn ABI record for ComputePipelineDescriptor.
+@layout(c)
+struct DawnComputePipelineDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Layout.
+    Layout *void
+    /// Compute.
+    Compute DawnComputeState
+}
+
+/// Dawn ABI record for StencilFaceState.
+@layout(c)
+struct DawnStencilFaceState {
+    /// Compare.
+    Compare u32
+    /// Fail op.
+    FailOp u32
+    /// Depth fail op.
+    DepthFailOp u32
+    /// Pass op.
+    PassOp u32
+}
+
+/// Dawn ABI record for BlendComponent.
+@layout(c)
+struct DawnBlendComponent {
+    /// Operation.
+    Operation u32
+    /// Src factor.
+    SrcFactor u32
+    /// Dst factor.
+    DstFactor u32
+}
+
+/// Dawn ABI record for BlendState.
+@layout(c)
+struct DawnBlendState {
+    /// Color.
+    Color DawnBlendComponent
+    /// Alpha.
+    Alpha DawnBlendComponent
+}
+
+/// Dawn ABI record for RenderPipelineDescriptor.
+@layout(c)
+struct DawnRenderPipelineDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Layout.
+    Layout *void
+    /// Vertex.
+    Vertex DawnVertexState
+    /// Primitive.
+    Primitive DawnPrimitiveState
+    /// Depth stencil.
+    DepthStencil *const void
+    /// Multisample.
+    Multisample DawnMultisampleState
+    /// Fragment.
+    Fragment *const void
+}
+
+/// Dawn ABI record for VertexState.
+@layout(c)
+struct DawnVertexState {
+    /// Next in chain.
+    NextInChain *void
+    /// Module.
+    Module *void
+    /// Entry point.
+    EntryPoint DawnText
+    /// Constant count.
+    ConstantCount usize
+    /// Constants.
+    Constants *const void
+    /// Buffer count.
+    BufferCount usize
+    /// Buffers.
+    Buffers *const void
+}
+
+/// Dawn ABI record for VertexBufferLayout.
+@layout(c)
+struct DawnVertexBufferLayout {
+    /// Next in chain.
+    NextInChain *void
+    /// Step mode.
+    StepMode u32
+    /// Array stride.
+    ArrayStride u64
+    /// Attribute count.
+    AttributeCount usize
+    /// Attributes.
+    Attributes *const void
+}
+
+/// Dawn ABI record for VertexAttribute.
+@layout(c)
+struct DawnVertexAttribute {
+    /// Next in chain.
+    NextInChain *void
+    /// Format.
+    Format u32
+    /// Offset.
+    Offset u64
+    /// Shader location.
+    ShaderLocation u32
+}
+
+/// Dawn ABI record for PrimitiveState.
+@layout(c)
+struct DawnPrimitiveState {
+    /// Next in chain.
+    NextInChain *void
+    /// Topology.
+    Topology u32
+    /// Strip index format.
+    StripIndexFormat u32
+    /// Front face.
+    FrontFace u32
+    /// Cull mode.
+    CullMode u32
+    /// Unclipped depth.
+    UnclippedDepth u32
+}
+
+/// Dawn ABI record for DepthStencilState.
+@layout(c)
+struct DawnDepthStencilState {
+    /// Next in chain.
+    NextInChain *void
+    /// Format.
+    Format u32
+    /// Depth write enabled.
+    DepthWriteEnabled u32
+    /// Depth compare.
+    DepthCompare u32
+    /// Stencil front.
+    StencilFront DawnStencilFaceState
+    /// Stencil back.
+    StencilBack DawnStencilFaceState
+    /// Stencil read mask.
+    StencilReadMask u32
+    /// Stencil write mask.
+    StencilWriteMask u32
+    /// Depth bias.
+    DepthBias i32
+    /// Depth bias slope scale.
+    DepthBiasSlopeScale f32
+    /// Depth bias clamp.
+    DepthBiasClamp f32
+}
+
+/// Dawn ABI record for MultisampleState.
+@layout(c)
+struct DawnMultisampleState {
+    /// Next in chain.
+    NextInChain *void
+    /// Count.
+    Count u32
+    /// Mask.
+    Mask u32
+    /// Alpha to coverage enabled.
+    AlphaToCoverageEnabled u32
+}
+
+/// Dawn ABI record for FragmentState.
+@layout(c)
+struct DawnFragmentState {
+    /// Next in chain.
+    NextInChain *void
+    /// Module.
+    Module *void
+    /// Entry point.
+    EntryPoint DawnText
+    /// Constant count.
+    ConstantCount usize
+    /// Constants.
+    Constants *const void
+    /// Target count.
+    TargetCount usize
+    /// Targets.
+    Targets *const void
+}
+
+/// Dawn ABI record for ColorTargetState.
+@layout(c)
+struct DawnColorTargetState {
+    /// Next in chain.
+    NextInChain *void
+    /// Format.
+    Format u32
+    /// Blend.
+    Blend *const void
+    /// Write mask.
+    WriteMask u64
+}
+
+/// Dawn ABI record for ComputeState.
+@layout(c)
+struct DawnComputeState {
+    /// Next in chain.
+    NextInChain *void
+    /// Module.
+    Module *void
+    /// Entry point.
+    EntryPoint DawnText
+    /// Constant count.
+    ConstantCount usize
+    /// Constants.
+    Constants *const void
+}
+
+fn convertVertexFormat(value u32) u32 {
+    if value > 39 { return 0 }
+    value
+}
+
+fn convertVertexStepMode(value u32) u32 {
+    if value > 2 { return 0 }
+    const native [3]u32 = [1, 2, 0]
+    native[usize.From(value)]
+}
+
+fn convertPrimitiveTopology(value u32) u32 {
+    if value > 4 { return 0 }
+    const native [5]u32 = [1, 2, 3, 4, 5]
+    native[usize.From(value)]
+}
+
+fn convertIndexFormat(value u32) u32 {
+    if value > 2 { return 0 }
+    const native [3]u32 = [0, 1, 2]
+    native[usize.From(value)]
+}
+
+fn convertFrontFace(value u32) u32 {
+    if value > 1 { return 0 }
+    const native [2]u32 = [1, 2]
+    native[usize.From(value)]
+}
+
+fn convertCullMode(value u32) u32 {
+    if value > 2 { return 0 }
+    const native [3]u32 = [1, 2, 3]
+    native[usize.From(value)]
+}
+
+fn convertStencilOperation(value u32) u32 {
+    if value > 7 { return 0 }
+    const native [8]u32 = [1, 2, 3, 4, 5, 6, 7, 8]
+    native[usize.From(value)]
+}
+
+fn convertBlendOperation(value u32) u32 {
+    if value > 4 { return 0 }
+    const native [5]u32 = [1, 2, 3, 4, 5]
+    native[usize.From(value)]
+}
+
+fn convertBlendFactor(value u32) u32 {
+    if value > 12 { return 0 }
+    const native [13]u32 = [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+        13
+    ]
+    native[usize.From(value)]
+}

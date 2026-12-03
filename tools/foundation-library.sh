@@ -2,7 +2,13 @@
 set -eu
 
 if [ "${FOTONE_NATIVE_CC:-}" ]; then
-    exec $FOTONE_NATIVE_CC -O2 ${FOTONE_NATIVE_CFLAGS:-} "$@"
+    if [ "${FOTONE_WEBVIEW_TEST_LIB:-}" ]; then
+        exec $FOTONE_NATIVE_CC -O2 ${FOTONE_NATIVE_CFLAGS:-} \
+            $(pkg-config --cflags gio-2.0) "$@" \
+            -L"$FOTONE_WEBVIEW_TEST_LIB" -Wl,-rpath,"$FOTONE_WEBVIEW_TEST_LIB" \
+            -lWPEWebKit-2.0 $(pkg-config --libs gtk4 gio-2.0 libsoup-3.0 libsecret-1)
+    fi
+    exec $FOTONE_NATIVE_CC -O2 ${FOTONE_NATIVE_CFLAGS:-} "$@" ${FOTONE_NATIVE_CFLAGS_AFTER:-}
 fi
 
 : "${CC:=cc}"

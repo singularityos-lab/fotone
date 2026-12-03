@@ -1,0 +1,321 @@
+package fotone.ocdm
+
+/// Native GLib mutex storage.
+@layout(c)
+struct OcdmMutex {
+    /// Aligned storage for GLib's mutex union.
+    State usize
+}
+
+/// Native GLib condition storage.
+@layout(c)
+struct OcdmCond {
+    /// GLib condition implementation.
+    State usize
+    /// GLib condition implementation counters.
+    Counters [2]u32
+}
+
+/// Storage for one reference to a registered session.
+@layout(c)
+struct OcdmSlot {
+    /// Session whose caller references are tracked by the registry.
+    Session *void
+}
+
+/// One process-owned registry for the OpenCDM ABI.
+@layout(c)
+struct OcdmRegistry {
+    /// Serializes the session array, reference counts and keys.
+    Lock OcdmMutex
+    /// Broadcast when a key status can satisfy a waiter.
+    Ready OcdmCond
+    /// Ordered, growable session array.
+    Slots *OcdmSlot
+    /// Number of initialized entries.
+    Count usize
+    /// Total allocated entries.
+    Capacity usize
+    /// Last allocated session identifier.
+    Serial u32
+}
+
+/// State privately owned by one OpenCDM session.
+@layout(c)
+struct OcdmSession {
+    /// Number of references held by callers.
+    Refs u32
+    /// The system borrowed from the caller.
+    System *void
+    /// Process registry.
+    Registry *void
+    /// NUL-terminated public session identifier.
+    Name [41]u8
+    /// Callbacks copied at construction.
+    Callbacks OcdmCallbacks
+    /// Host callback context.
+    Context *void
+    /// Whether a persistent license was requested.
+    Persistent bool
+    /// Whether lookups may still return this session.
+    Closed bool
+    /// Keys and statuses owned by the session.
+    Keys OcdmKeys
+    /// Optional handle owned by the Widevine worker.
+    Widevine *void
+}
+
+extern c fn registryOwner() *void as g_vfs_get_local
+extern c fn registryData(owner *void, name *const u8) *void as g_object_get_data
+extern c fn publishRegistry(
+    owner *void,
+    key *const u8,
+    old *void,
+    fresh *void,
+    destroy *void,
+    previousDestroy *void
+) i32 as g_object_replace_data
+extern c fn growSlots(old *OcdmSlot, count usize, bytes usize) *OcdmSlot
+    as g_try_realloc_n
+extern c fn nativeRegistryLock(&lock OcdmMutex) void as g_mutex_lock
+extern c fn nativeRegistryUnlock(&lock OcdmMutex) void as g_mutex_unlock
+extern c fn signalRegistry(&cond OcdmCond) void as g_cond_broadcast
+extern c fn waitRegistry(cond *OcdmCond, lock *OcdmMutex, deadline i64)
+i32 as g_cond_wait_until
+extern c fn registryNow() i64 as g_get_monotonic_time
+extern c fn ocdmPID() i32 as getpid
+extern c fn ocdmFormat(out *u8, size usize, format *const u8, ...)
+i32 as g_snprintf
+
+fn processRegistry() *OcdmRegistry {
+    // SAFETY: the process-owned GVfs instance retains the winning registry.
+    unsafe {
+        const owner = registryOwner()
+        const key = cString("fotone-ocdm-sessions")
+        const existing = registryData(owner, key)
+        if !isNull(existing) { return pointerCast<*OcdmRegistry>(existing) }
+        const fresh = zeroOcdm(sizeOf<OcdmRegistry>())
+        if isNull(fresh) { return null<*OcdmRegistry>() }
+        const none = null<*void>()
+        if publishRegistry(owner, key, none, fresh, none, none) != 0 {
+            return pointerCast<*OcdmRegistry>(fresh)
+        }
+        ocdmFree(fresh)
+        return pointerCast<*OcdmRegistry>(registryData(owner, key))
+    }
+}
+
+fn lockRegistry(registry *OcdmRegistry) void {
+    // SAFETY: the process registry owns the initialized GLib mutex storage.
+    unsafe { nativeRegistryLock(&(*registry).Lock) }
+}
+
+fn unlockRegistry(registry *OcdmRegistry) void {
+    // SAFETY: caller holds this registry's mutex.
+    unsafe { nativeRegistryUnlock(&(*registry).Lock) }
+}
+
+fn wakeRegistry(registry *OcdmRegistry) void {
+    // SAFETY: the process registry owns the condition storage.
+    unsafe { signalRegistry(&(*registry).Ready) }
+}
+
+fn awaitRegistry(registry *OcdmRegistry, deadline i64) void {
+    // SAFETY: the caller holds the lock required by GLib's condition wait.
+    unsafe {
+        const base = pointerCast<*u8>(registry)
+        const ready = pointerCast<*OcdmCond>(base +
+            offsetOf<OcdmRegistry>("Ready"))
+        const lock = pointerCast<*OcdmMutex>(base +
+            offsetOf<OcdmRegistry>("Lock"))
+        discard waitRegistry(ready, lock, deadline)
+    }
+}
+
+fn sessionRegistry(s *OcdmSession) *OcdmRegistry {
+    // SAFETY: the session keeps the process registry pointer.
+    unsafe { return pointerCast<*OcdmRegistry>((*s).Registry) }
+}
+
+fn sessionSystem(s *OcdmSession) *OcdmSystem {
+    // SAFETY: the caller retains the system while its sessions are alive.
+    unsafe { return pointerCast<*OcdmSystem>((*s).System) }
+}
+
+fn sessionName(s *OcdmSession) *u8 {
+    // SAFETY: the live session owns the name storage.
+    unsafe {
+        const raw = pointerCast<*u8>(s)
+        return raw + offsetOf<OcdmSession>("Name")
+    }
+}
+
+fn sessionKeys(s *OcdmSession) *OcdmKeys {
+    // SAFETY: the live session owns the key table.
+    unsafe {
+        const raw = pointerCast<*u8>(s)
+        return pointerCast<*OcdmKeys>(raw + offsetOf<OcdmSession>("Keys"))
+    }
+}
+
+fn sessionCallbacks(s *OcdmSession) *const OcdmCallbacks {
+    // SAFETY: the live session owns the immutable callback table.
+    unsafe {
+        const raw = pointerCast<*u8>(s)
+        return pointerCast<*const OcdmCallbacks>(
+            raw + offsetOf<OcdmSession>("Callbacks"))
+    }
+}
+
+fn growRegistry(&registry OcdmRegistry) bool {
+    if registry.Count < registry.Capacity { return true }
+    const size usize = if registry.Capacity == 0 { 16 } else {
+        registry.Capacity * 2
+    }
+    const slots = growSlots(registry.Slots, size, sizeOf<OcdmSlot>())
+    if isNull(slots) { return false }
+    registry.Slots = slots
+    registry.Capacity = size
+    true
+}
+
+fn registerSession(&registry OcdmRegistry, s *OcdmSession) bool {
+    if !growRegistry(&registry) { return false }
+    // SAFETY: the caller owns the locked registry and the new session.
+    unsafe {
+        registry.Serial = if registry.Serial == 4294967295 { 0 } else {
+            registry.Serial + 1
+        }
+        discard ocdmFormat(sessionName(s), 41, cString("fotone-%d-%u"),
+            ocdmPID(), registry.Serial)
+        *(registry.Slots + registry.Count) = OcdmSlot { Session = s }
+        registry.Count += 1
+        return true
+    }
+}
+
+fn unregisterSession(&registry OcdmRegistry, s *OcdmSession) void {
+    // SAFETY: the caller holds the lock and Count bounds the initialized slots.
+    unsafe {
+        var index usize = 0
+        while index < registry.Count {
+            const slot = registry.Slots + index
+            if (*slot).Session == s {
+                registry.Count -= 1
+                *slot = *(registry.Slots + registry.Count)
+                return
+            }
+            index += 1
+        }
+    }
+}
+
+fn initializeSession(
+    &s OcdmSession,
+    system *OcdmSystem,
+    registry *OcdmRegistry,
+    license u32,
+    callbacks *const OcdmCallbacks,
+    context *void
+) void {
+    s.Refs = 1
+    s.System = system
+    s.Registry = registry
+    s.Persistent = license != 0
+    s.Context = context
+    // SAFETY: the caller supplies the complete callback table when non-null.
+    unsafe {
+        if !isNull(callbacks) { s.Callbacks = *callbacks }
+    }
+}
+
+fn allocateSession(
+    system *OcdmSystem,
+    license u32,
+    callbacks *const OcdmCallbacks,
+    context *void
+) *OcdmSession {
+    // SAFETY: the allocation stays owned until registered or freed.
+    unsafe {
+        const registry = processRegistry()
+        if isNull(registry) { return null<*OcdmSession>() }
+        const raw = zeroOcdm(sizeOf<OcdmSession>())
+        if isNull(raw) { return null<*OcdmSession>() }
+        const s = pointerCast<*OcdmSession>(raw)
+        initializeSession(&(*s), system, registry, license, callbacks, context)
+        lockRegistry(registry)
+        const added = registerSession(&(*registry), s)
+        unlockRegistry(registry)
+        if !added {
+            ocdmFree(raw)
+            return null<*OcdmSession>()
+        }
+        return s
+    }
+}
+
+fn lastSessionReference(&s OcdmSession) bool {
+    s.Refs -= 1
+    s.Refs == 0
+}
+
+fn dropSession(s *OcdmSession) void {
+    // SAFETY: the caller releases one live session reference.
+    unsafe {
+        const registry = sessionRegistry(s)
+        lockRegistry(registry)
+        const last = lastSessionReference(&(*s))
+        if last { unregisterSession(&(*registry), s) }
+        unlockRegistry(registry)
+        if last {
+            closeSession(s)
+            WipeOcdmKeys(sessionKeys(s))
+            ocdmFree(s)
+        }
+    }
+}
+
+fn tryRetainHolder(s *OcdmSession, id *const u8, size usize) bool {
+    // SAFETY: the caller holds the lock for refs, state and keys.
+    unsafe {
+        if (*s).Closed { return false }
+        const key = FindOcdmKey(sessionKeys(s), id, size)
+        if isNull(key) || (*key).Status != 0 { return false }
+        // SAFETY: the registered session remains live under this lock.
+        unsafe { (*s).Refs += 1 }
+        return true
+    }
+}
+
+fn retainHolder(&registry OcdmRegistry, id *const u8, size usize)
+*OcdmSession {
+    // SAFETY: the caller holds the mutex while observing entries and keys.
+    unsafe {
+        var index usize = 0
+        while index < registry.Count {
+            const slot = *(registry.Slots + index)
+            const s = pointerCast<*OcdmSession>(slot.Session)
+            if tryRetainHolder(s, id, size) { return s }
+            index += 1
+        }
+        return null<*OcdmSession>()
+    }
+}
+
+fn waitForHolder(
+    registry *OcdmRegistry,
+    id *const u8,
+    size usize,
+    deadline i64
+) *OcdmSession {
+    // SAFETY: waitRegistry reacquires the lock before checking the holder.
+    unsafe {
+        var result = null<*OcdmSession>()
+        while true {
+            result = retainHolder(&(*registry), id, size)
+            if !isNull(result) || registryNow() >= deadline { break }
+            awaitRegistry(registry, deadline)
+        }
+        return result
+    }
+}

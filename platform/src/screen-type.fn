@@ -1,0 +1,248 @@
+package fotone.platform
+
+/// State appended to the WPE refresh observer.
+@layout(c)
+struct RefreshState {
+    /// Set while a worker is enabled.
+    Running i32
+    /// Incremented for each start.
+    Generation i32
+    /// Borrowed DRM descriptor.
+    Fd i32
+    /// Relative vblank target.
+    Crtc i32
+    /// Interval in nanoseconds.
+    Period i64
+}
+
+/// WPE observer virtual methods after GObjectClass.
+@layout(c)
+struct ObserverVirtuals {
+    /// Start emitting display sync callbacks.
+    Start extern c fn(*void) void
+    /// Stop emitting callbacks.
+    Stop extern c fn(*void) void
+    /// Deliver the next sync.
+    Sync extern c fn(*void) void
+}
+
+/// WPE screen virtual methods after GObjectClass.
+@layout(c)
+struct ScreenVirtuals {
+    /// Inherited screen invalidation.
+    Invalidate *void
+    /// Return the screen's refresh observer.
+    Observer extern c fn(*void) *void
+}
+
+/// Prefix of a GTypeInstance.
+@layout(c)
+struct PlatformInstance {
+    /// Pointer to the native class.
+    Klass *void
+}
+
+extern c fn nativeObserverType() usize as wpe_screen_sync_observer_get_type
+extern c fn nativeScreenType() usize as wpe_screen_get_type
+extern c fn screenAtomicRead(&word i32) i32 as g_atomic_int_get
+extern c fn screenAtomicWrite(&word i32, value i32) void as g_atomic_int_set
+extern c fn screenAtomicAdd(&word i32, amount i32) i32 as g_atomic_int_add
+extern c fn screenPeriodRead(&word i64, amount i64) i64 as g_atomic_pointer_add
+extern c fn screenPeriodWrite(&word i64, value i64) void as g_atomic_pointer_set
+
+fn observerType() usize {
+    const extra = u32.From(sizeOf<RefreshState>()) else { return 0 }
+    // SAFETY: the type and slot names are static native strings.
+    unsafe {
+        return platformSubclass(nativeObserverType(),
+            cString("FotoneScreenSyncObserver"),
+            cString("fotone-screen-observer-type"), extra, observerClassInit,
+            observerInitialize)
+    }
+}
+
+fn screenType() usize {
+    const extra = u32.From(sizeOf<ScreenObservers>()) else { return 0 }
+    // SAFETY: this subclass needs no instance initializer.
+    unsafe {
+        const none = pointerCast<extern c fn(*void, *void) void>(null<*void>())
+        return platformSubclass(nativeScreenType(), cString("FotoneScreen"),
+            cString("fotone-screen-type"), extra, screenClassInit, none)
+    }
+}
+
+fn observerState(observer *void) *RefreshState {
+    // SAFETY: the observer subtype appends state after the WPE instance.
+    unsafe {
+        const info = platformTypeInfo(nativeObserverType())
+        const offset = usize.From(info.InstanceBytes)
+        const bytes = pointerCast<*u8>(observer) + offset
+        return pointerCast<*RefreshState>(bytes)
+    }
+}
+
+fn screenObservers(target *void) *ScreenObservers {
+    // SAFETY: registration appends the cached observer slot to the screen.
+    unsafe {
+        const info = platformTypeInfo(nativeScreenType())
+        const bytes = pointerCast<*u8>(target) + usize.From(info.InstanceBytes)
+        return pointerCast<*ScreenObservers>(bytes)
+    }
+}
+
+fn observerVirtuals(klass *void) *ObserverVirtuals {
+    // SAFETY: WPE appends its observer virtuals after GObjectClass.
+    unsafe {
+        const base = platformTypeInfo(platformObjectType())
+        const start = pointerCast<*u8>(klass) + usize.From(base.ClassBytes)
+        return pointerCast<*ObserverVirtuals>(start)
+    }
+}
+
+extern c fn observerInitialize(observer *void, data *void)
+void as fotone_screen_observer_initialize {
+    // SAFETY: GLib supplies a new observer before it is shared.
+    unsafe {
+        const state = observerState(observer)
+        *state = RefreshState { Running = 0 Generation = 0 Fd = -1 Crtc = -1
+            Period = 16666666 }
+    }
+}
+
+extern c fn observerClassInit(klass *void, data *void)
+void as fotone_screen_observer_class_init {
+    // SAFETY: GLib supplies the writable subclass virtuals.
+    unsafe {
+        const slots = observerVirtuals(klass)
+        (*slots).Start = StartObserver
+        // SAFETY: stop is the matching inherited slot.
+        unsafe { (*slots).Stop = stopObserver }
+    }
+}
+
+extern c fn screenClassInit(klass *void, data *void)
+void as fotone_screen_class_init {
+    // SAFETY: the subclass inherits the public WPEScreenClass layout.
+    unsafe {
+        const object = pointerCast<*PlatformObjectClass>(klass)
+        (*object).Finalize = screenFinalize
+        const base = platformTypeInfo(platformObjectType())
+        const start = pointerCast<*u8>(klass) + usize.From(base.ClassBytes)
+        const slots = pointerCast<*ScreenVirtuals>(start)
+        (*slots).Observer = screenSyncObserver
+    }
+}
+
+extern c fn screenFinalize(target *void) void as fotone_screen_finalize {
+    // SAFETY: GLib retains the parent class while finalizing the screen.
+    unsafe {
+        const state = screenObservers(target)
+        ReleaseScreenObserver(&(*state))
+        const parent = pointerCast<*PlatformObjectClass>(
+            platformClass(nativeScreenType()))
+        const call = (*parent).Finalize
+        call(target)
+    }
+}
+
+extern c fn screenSyncObserver(target *void) *void
+    as fotone_screen_sync_observer {
+    // SAFETY: the UI thread controls the screen's cached observer.
+    unsafe {
+        const state = screenObservers(target)
+        return GetScreenObserver(&(*state))
+    }
+}
+
+/// Construct the platform screen and apply the default refresh rate.
+/// SAFETY: the caller owns the returned native reference.
+extern c fn NewScreen(id u32) *void as fotone_platform_new_screen {
+    // SAFETY: the native id property accepts a guint.
+    unsafe {
+        const target = platformNewObject(screenType(), cString("id"), id,
+            null<*const u8>())
+        InitScreen(target)
+        return target
+    }
+}
+
+fn allocateObserver() *void {
+    // SAFETY: this type has no construction property arguments.
+    unsafe { return platformNewObject(observerType(), null<*const u8>()) }
+}
+
+fn beginGeneration(observer *void) i32 {
+    // SAFETY: the worker and UI thread share only atomic state fields.
+    unsafe {
+        const state = observerState(observer)
+        const old = screenAtomicAdd(&(*state).Generation, 1)
+        screenAtomicWrite(&(*state).Running, 1)
+        return if old == 2147483647 { -2147483648 } else { old + 1 }
+    }
+}
+
+/// Stop delivering ticks for the current generation.
+/// SAFETY: observer is a live Fotone refresh observer.
+extern c fn stopObserver(observer *void) void as fotone_screen_stop_observer {
+    // SAFETY: other threads read the running flag atomically.
+    unsafe {
+        const state = observerState(observer)
+        screenAtomicWrite(&(*state).Running, 0)
+    }
+}
+
+fn observerLive(observer *void, generation i32) bool {
+    // SAFETY: the worker retains the observer and reads its atomic state.
+    unsafe {
+        const state = observerState(observer)
+        return screenAtomicRead(&(*state).Running) != 0 &&
+            screenAtomicRead(&(*state).Generation) == generation
+    }
+}
+
+fn observerVBlank(observer *void) bool {
+    // SAFETY: the worker reads both parts of the DRM target atomically.
+    unsafe {
+        const state = observerState(observer)
+        const fd = screenAtomicRead(&(*state).Fd)
+        const crtc = screenAtomicRead(&(*state).Crtc)
+        var record = VBlankRequest { Flags = 0 Sequence = 0 Signal = 0
+            ReplyTail = 0 }
+        return WaitScreenVBlank(fd, crtc, &record)
+    }
+}
+
+fn writePeriod(observer *void, period i64) void {
+    // SAFETY: on the supported Linux targets the GLib word is 64 bits.
+    unsafe {
+        const state = observerState(observer)
+        screenPeriodWrite(&(*state).Period, period)
+    }
+}
+
+fn observerPeriod(observer *void) i64 {
+    // SAFETY: an atomic zero add reads the aligned 64-bit GLib word.
+    unsafe {
+        const state = observerState(observer)
+        return screenPeriodRead(&(*state).Period, 0)
+    }
+}
+
+fn writeVBlank(observer *void, fd i32, crtc i32) void {
+    // SAFETY: publish the CRTC index before the descriptor as in the worker.
+    unsafe {
+        const state = observerState(observer)
+        screenAtomicWrite(&(*state).Crtc, crtc)
+        screenAtomicWrite(&(*state).Fd, fd)
+    }
+}
+
+fn observerSync(observer *void) void {
+    // SAFETY: a retained observer has an initialized native sync virtual.
+    unsafe {
+        const instance = pointerCast<*PlatformInstance>(observer)
+        const slots = observerVirtuals((*instance).Klass)
+        const sync = (*slots).Sync
+        sync(observer)
+    }
+}

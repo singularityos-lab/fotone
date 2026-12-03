@@ -1,0 +1,120 @@
+package fotone.files
+
+import std.text as text
+
+/// Parsed request fields borrowed for the synchronous file action.
+struct Request {
+    /// Handle for the primary path.
+    ID usize
+    /// Second handle for resolution.
+    Target usize
+    /// First handle for equality.
+    Left usize
+    /// Second handle for equality.
+    Right usize
+    /// Raw child name.
+    Name *const u8
+    /// Length of the child name.
+    NameSize usize
+    /// Base64 body for a write.
+    Data *const u8
+    /// Length of the body.
+    DataSize usize
+    /// Whether a child is expected to be a directory.
+    Directory bool
+    /// Whether a missing child should be created.
+    Create bool
+    /// Whether directory removal may recurse.
+    Recursive bool
+    /// Whether the permission request needs write access.
+    Write bool
+    /// Whether lack of permission is an error.
+    Required bool
+}
+
+fn emptyGrant() Grant {
+    // SAFETY: this placeholder has no path until Lookup fills it.
+    unsafe { return Grant { Owner = 0 Path = null<*u8>()
+        Directory = false Write = false } }
+}
+
+fn compareHandles(owner usize, &request Request) *u8 {
+    var left = emptyGrant()
+    if !Lookup(owner, request.Left, &left) return notFound()
+    var right = emptyGrant()
+    const found = Lookup(owner, request.Right, &right)
+    // SAFETY: Lookup returns independently owned path copies.
+    unsafe {
+        var same = false
+        if found {
+            same = left.Directory == right.Directory &&
+                nameEquals(left.Path, right.Path) == 0
+            freePath(right.Path)
+        }
+        freePath(left.Path)
+        if !found return notFound()
+        if same return reply("{\"same\":true}")
+        return reply("{\"same\":false}")
+    }
+}
+
+fn resolveHandle(owner usize, id usize, &base Grant) *u8 {
+    // SAFETY: Lookup transfers a live target path that is freed below.
+    unsafe {
+        var target = emptyGrant()
+        if !Lookup(owner, id, &target) { return reply("{\"path\":null}") }
+        const result = Resolve(&base, &target)
+        freePath(target.Path)
+        return result
+    }
+}
+
+fn dispatchDirectory(op String, &request Request, &grant Grant) *u8 {
+    // SAFETY: dispatch borrows the parsed name and owns its returned reply.
+    unsafe {
+        if text.Equal(op, "child") {
+            return Child(&grant, request.Name, request.NameSize,
+                request.Directory, request.Create)
+        }
+        if text.Equal(op, "remove") {
+            return Remove(&grant, request.Name, request.NameSize,
+                request.Recursive)
+        }
+        if text.Equal(op, "resolve") {
+            return resolveHandle(grant.Owner, request.Target, &grant)
+        }
+        return reply("{\"error\":\"TypeError\"," +
+            "\"message\":\"Unknown operation.\"}")
+    }
+}
+
+fn dispatchAction(op String, &request Request, &grant Grant) *u8 {
+    // SAFETY: each operation borrows the grant and request data.
+    unsafe {
+        if text.Equal(op, "query") || text.Equal(op, "permit") {
+            return Permission(grant.Write, request.Write, request.Required)
+        }
+        if text.Equal(op, "read") return Read(&grant)
+        if text.Equal(op, "write") {
+            return Save(&grant, request.Data, request.DataSize)
+        }
+        if text.Equal(op, "list") return List(&grant)
+        return dispatchDirectory(op, &request, &grant)
+    }
+}
+
+/// Dispatch one parsed request with permission checks for each handle.
+/// SAFETY: name and data are readable for their lengths during the call.
+/// The caller frees the returned JSON with g_free.
+extern c fn Dispatch(owner usize, op String, &request Request)
+    *u8 as fotone_files_dispatch {
+    // SAFETY: the returned grant owns a path that survives dispatch.
+    unsafe {
+        if text.Equal(op, "same") return compareHandles(owner, &request)
+        var grant = emptyGrant()
+        if !Lookup(owner, request.ID, &grant) return notFound()
+        const result = dispatchAction(op, &request, &grant)
+        freePath(grant.Path)
+        return result
+    }
+}

@@ -1,0 +1,178 @@
+package fotone.webview
+
+/// References held until the update and download callbacks finish.
+struct WidevineJob {
+    /// Owned WebView reference transferred from the consent callback.
+    Web *void
+    /// Owned HTTP session.
+    Session *void
+    /// Owned package metadata, if the update request succeeded.
+    Offer *void
+}
+
+extern c fn widevineArm64() bool as fotone_widevine_is_arm64
+extern c fn widevineMessage(method *const u8, address *const u8)
+*void as soup_message_new
+extern c fn widevineBody(message *void, mime *const u8, bytes *void)
+void as soup_message_set_request_body_from_bytes
+extern c fn widevineSend(
+    session *void,
+    message *void,
+    priority i32,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    context *void
+) void as soup_session_send_and_read_async
+extern c fn widevineReload(web *void) void as webkit_web_view_reload
+
+fn widevineRequestBody() *void {
+    const out = newRuleBuffer()
+    // SAFETY: the JSON is assembled from static strings for the current host.
+    unsafe {
+        ruleRaw(out, cString("{\"request\":{\"@os\":\"linux\","))
+        ruleRaw(out, cString("\"@updater\":\"chrome\",\"protocol\":\"3.1\","))
+        ruleRaw(out, cString("\"acceptformat\":\"crx3\","))
+        ruleRaw(out, cString("\"prodchannel\":\"stable\","))
+        ruleRaw(out, cString("\"prodversion\":\"141.0.7390.0\","))
+        ruleRaw(out, cString("\"updaterversion\":\"141.0.7390.0\","))
+        ruleRaw(out, cString("\"os\":{\"platform\":\"Linux\",\"arch\":"))
+        const arm64 = widevineArm64()
+        ruleText(out, "aarch64" if arm64 else "x86_64")
+        ruleRaw(out, cString(",\"version\":\"6.0\"},\"arch\":"))
+        ruleText(out, "arm64" if arm64 else "x64")
+        ruleRaw(out, cString(",\"app\":[{\"appid\":"))
+        ruleText(out, "oimompecagnajdejgnnjijobebaeigek")
+        ruleRaw(out, cString(",\"version\":\"0.0.0.0\",\"updatecheck\":{}}]}}"))
+        const length = (*pointerCast<*RuleBuffer>(out)).Length
+        return extensionTakeBytes(devtoolsFreeString(out, 0), length)
+    }
+}
+
+fn widevinePackageEntry() *const u8 {
+    // SAFETY: each architecture uses a static ZIP entry path.
+    unsafe {
+        if widevineArm64() {
+            return cString("_platform_specific/linux_arm64/libwidevinecdm.so")
+        }
+        return cString("_platform_specific/linux_x64/libwidevinecdm.so")
+    }
+}
+
+fn finishWidevineJob(job *WidevineJob, message *const u8) void {
+    // SAFETY: a job and its references are released by exactly one callback.
+    unsafe {
+        const state = widevineState()
+        (*state).Busy = false
+        const web = (*job).Web
+        if isNull(message) {
+            extensionTerminate(web)
+            widevineReload(web)
+        } else { widevineShowError(web, message) }
+        const offer = pointerCast<*WidevineOffer>((*job).Offer)
+        if !isNull(offer) { ReleaseWidevineOffer(offer) }
+        nativeUnref((*job).Session)
+        nativeUnref(web)
+        nativeFree(pointerCast<*void>(job))
+    }
+}
+
+fn widevinePackageError(status i32) *const u8 {
+    // SAFETY: NULL means success; all other responses use static messages.
+    unsafe {
+        if status == 0 return null<*const u8>()
+        if status == 1 return cString("The download has the wrong size.")
+        if status == 2 {
+            return cString("The download does not match its checksum.")
+        }
+        if status == 3 {
+            return cString("The download is not a component package.")
+        }
+        if status == 4 return cString("The package has no Linux module.")
+        return cString("The module could not be saved.")
+    }
+}
+
+/// Check and save the package after the second HTTP request completes.
+/// SAFETY: data owns the pending WidevineJob.
+extern c fn WidevineDownloaded(session *void, result *void, data *void)
+void as fotone_widevine_downloaded {
+    // SAFETY: GBytes lives through verification and the on-disk write.
+    unsafe {
+        const job = pointerCast<*WidevineJob>(data)
+        const bytes = devtoolsResponse(session, result, null<*void>())
+        if isNull(bytes) {
+            finishWidevineJob(job, cString("The download failed."))
+            return
+        }
+        const offer = pointerCast<*WidevineOffer>((*job).Offer)
+        const status = InstallWidevinePackage(offer, bytes,
+            widevinePackageEntry())
+        devtoolsUnrefBytes(bytes)
+        finishWidevineJob(job, widevinePackageError(status))
+    }
+}
+
+fn widevineQueuePackage(job *WidevineJob, offer *WidevineOffer) void {
+    // SAFETY: the offer transfers to the job, and Soup retains the message.
+    unsafe {
+        (*job).Offer = pointerCast<*void>(offer)
+        const message = widevineMessage(cString("GET"), (*offer).URL)
+        if isNull(message) {
+            finishWidevineJob(job, cString("Bad download address."))
+            return
+        }
+        widevineSend((*job).Session, message, 0, null<*void>(),
+            WidevineDownloaded, pointerCast<*void>(job))
+        nativeUnref(message)
+    }
+}
+
+/// Read the update response and, if it offers a module, queue the download.
+/// SAFETY: data owns the pending WidevineJob.
+extern c fn WidevineChecked(session *void, result *void, data *void)
+void as fotone_widevine_checked {
+    // SAFETY: metadata borrows the HTTP response only while being parsed.
+    unsafe {
+        const job = pointerCast<*WidevineJob>(data)
+        const bytes = devtoolsResponse(session, result, null<*void>())
+        if isNull(bytes) {
+            finishWidevineJob(job,
+                cString("The update service did not answer."))
+            return
+        }
+        const contents = widevineBytesView(bytes)
+        var failure i32 = 0
+        const offer = ParseWidevineOffer(
+            copyNativeText(contents.Data, contents.Length), &failure)
+        devtoolsUnrefBytes(bytes)
+        if isNull(offer) {
+            finishWidevineJob(job,
+                cString("The update service offered no module."))
+            return
+        }
+        widevineQueuePackage(job, offer)
+    }
+}
+
+fn startWidevineJob(web *void) void {
+    const session = devtoolsSoup()
+    // SAFETY: the job takes the WebView reference owned by the caller.
+    unsafe {
+        const job = pointerCast<*WidevineJob>(
+            nativeAllocate(sizeOf<WidevineJob>()))
+        *job = WidevineJob { Web = web Session = session Offer = null<*void>() }
+        const endpoint = cString(
+            "https://update.googleapis.com/service/update2/json")
+        const message = widevineMessage(cString("POST"), endpoint)
+        if isNull(message) {
+            finishWidevineJob(job, cString("Bad update address."))
+            return
+        }
+        const body = widevineRequestBody()
+        widevineBody(message, cString("application/json"), body)
+        devtoolsUnrefBytes(body)
+        widevineSend(session, message, 0, null<*void>(), WidevineChecked,
+            pointerCast<*void>(job))
+        nativeUnref(message)
+    }
+}

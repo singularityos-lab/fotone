@@ -1,0 +1,106 @@
+package fotone.ocdm
+
+/// OpenCDMSessionCallbacks function pointers supplied by the host.
+@layout(c)
+struct OcdmCallbacks {
+    /// New license challenge or renewal.
+    Challenge *const void
+    /// Status update for one key.
+    KeyUpdate *const void
+    /// Backend error notification.
+    Failure *const void
+    /// End of a batch of key changes.
+    Updated *const void
+}
+
+fn challengePayload(out *u8, kind u8, payload *const u8, size usize) void {
+    // SAFETY: out holds the prefix plus the complete payload.
+    unsafe {
+        *out = 48 + kind
+        discard copyOcdm(out + 1, cString(":Type:"), 6)
+        if size != 0 { discard copyOcdm(out + 7, payload, size) }
+    }
+}
+
+/// Send the host a prefixed license request.
+/// SAFETY: the session, callbacks and payload are live during the call.
+extern c fn OcdmChallenge(
+    callbacks *const OcdmCallbacks,
+    session *void,
+    context *void,
+    kind u8,
+    payload *const u8,
+    size usize
+) void as fotone_ocdm_challenge {
+    // SAFETY: the encoded body is borrowed only during the host callback.
+    unsafe {
+        if isNull(callbacks) || isNull((*callbacks).Challenge) { return }
+        const bytes = size + 7
+        const body = pointerCast<*u8>(allocateOcdm(bytes))
+        if isNull(body) { return }
+        challengePayload(body, kind, payload, size)
+        const bounded usize = if bytes < 65535 { bytes } else { 65535 }
+        const length = u16.From(bounded) else {
+            ocdmFree(body)
+            return
+        }
+        const call = pointerCast<
+            extern c fn(*void, *void, *const u8, *const u8, u16) void
+        >((*callbacks).Challenge)
+        call(session, context, cString(""), body, length)
+        ocdmFree(body)
+    }
+}
+
+/// Notify the host of a single key update.
+/// SAFETY: the callback borrows a readable 16-byte key ID.
+extern c fn OcdmKeyUpdated(
+    callbacks *const OcdmCallbacks,
+    session *void,
+    context *void,
+    id *const u8
+) void as fotone_ocdm_key_updated {
+    // SAFETY: the callback and its context remain live throughout this call.
+    unsafe {
+        if isNull(callbacks) || isNull((*callbacks).KeyUpdate) { return }
+        const call = pointerCast<
+            extern c fn(*void, *void, *const u8, u8) void
+        >((*callbacks).KeyUpdate)
+        call(session, context, id, 16)
+    }
+}
+
+/// Notify the host that the backend finished updating keys.
+/// SAFETY: session and callback table are live until the call returns.
+extern c fn OcdmUpdated(
+    callbacks *const OcdmCallbacks,
+    session *void,
+    context *void
+) void as fotone_ocdm_updated {
+    // SAFETY: the host installed the callback with the OpenCDM signature.
+    unsafe {
+        if isNull(callbacks) || isNull((*callbacks).Updated) { return }
+        const call = pointerCast<
+            extern c fn(*void, *void) void
+        >((*callbacks).Updated)
+        call(session, context)
+    }
+}
+
+/// Deliver a backend error to the host.
+/// SAFETY: message is a readable NUL-terminated string.
+extern c fn OcdmFailed(
+    callbacks *const OcdmCallbacks,
+    session *void,
+    context *void,
+    message *const u8
+) void as fotone_ocdm_failed {
+    // SAFETY: the host installed the callback with the OpenCDM signature.
+    unsafe {
+        if isNull(callbacks) || isNull((*callbacks).Failure) { return }
+        const call = pointerCast<
+            extern c fn(*void, *void, *const u8) void
+        >((*callbacks).Failure)
+        call(session, context, message)
+    }
+}

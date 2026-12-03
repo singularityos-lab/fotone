@@ -1,0 +1,140 @@
+package fotone.proxy.gtk4
+
+extern c fn nativeViewType() usize as fotone_proxy4_type
+extern c fn nativeViewBaseType() usize as fotone_proxy4_base_type
+extern c fn nativeViewNew() *void as fotone_proxy4_new
+extern c fn nativeViewFavicon(object *void) *void as fotone_proxy4_icon
+extern c fn nativeViewBackground(object *void, rgba *void)
+    void as fotone_proxy4_background
+extern c fn nativeViewSetBackground(object *void, rgba *const void)
+    void as fotone_proxy4_set_background
+extern c fn nativeViewTheme(object *void, rgba *void) i32 as fotone_proxy4_theme
+extern c fn nativeViewSnapshot(object *void, result *void, errorOut *void)
+    *void as fotone_proxy4_snapshot
+extern c fn nativeProxyEngine(object *void) *void as fotone_proxy4_engine
+extern c fn nativeProxyWrap(object *void) *void as fotone_proxy4_wrap
+extern c fn nativeProxyPrint(
+    object *void,
+    parent *void,
+    settings *void,
+    setup *void,
+    dialog bool,
+    done *void,
+    data *void
+) bool as fotone_proxy4_print
+extern c fn nativeViewInspector(object *void) *void as fotone_proxy_inspector
+extern c fn nativeProxyDevtools(object *void) void as fotone_proxy4_devtools
+
+extern c fn settingsType() usize as webkit_settings_get_type
+extern c fn windowPropertiesType() usize as webkit_window_properties_get_type
+extern c fn fileChooserType() usize as webkit_file_chooser_request_get_type
+
+/// Return the registered WebKit web view type.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ViewType() usize as webkit_web_view_get_type {
+    nativeViewType()
+}
+
+/// Return the registered WebKit web view base type.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ViewBaseType() usize as webkit_web_view_base_get_type {
+    nativeViewBaseType()
+}
+
+/// Create a WebKit web view with the default properties.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ViewNew() *void as webkit_web_view_new {
+    nativeViewNew()
+}
+
+/// Return the WebKit web view favicon.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ViewFavicon(object *void) *void as webkit_web_view_get_favicon {
+    nativeViewFavicon(object)
+}
+
+/// Copy the web view background into GTK color storage.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ViewBackground(object *void, rgba *void)
+    void as webkit_web_view_get_background_color {
+    nativeViewBackground(object, rgba)
+}
+
+/// Set the web view background from a GTK color.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ViewSetBackground(object *void, rgba *const void)
+    void as webkit_web_view_set_background_color {
+    nativeViewSetBackground(object, rgba)
+}
+
+/// Query the theme color into GTK color storage.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ViewTheme(object *void, rgba *void)
+    i32 as webkit_web_view_get_theme_color {
+    nativeViewTheme(object, rgba)
+}
+
+/// Complete the WebKit web view snapshot.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ViewSnapshot(object *void, result *void, errorOut *void)
+    *void as webkit_web_view_get_snapshot_finish {
+    nativeViewSnapshot(object, result, errorOut)
+}
+
+/// Find the engine object behind a WebKitGTK view.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ProxyEngine(object *void) *void as fotone_proxy_to_engine {
+    nativeProxyEngine(object)
+}
+
+/// Find or create the WebKitGTK view around an engine object.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ProxyWrap(object *void) *void as fotone_proxy_to_proxy {
+    nativeProxyWrap(object)
+}
+
+/// Start a print operation in the host toolkit.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ProxyPrint(
+    object *void,
+    parent *void,
+    settings *void,
+    setup *void,
+    dialog bool,
+    done *void,
+    data *void
+) bool as fotone_proxy_host_print {
+    nativeProxyPrint(object, parent, settings, setup, dialog, done, data)
+}
+
+/// Return the WebKit web view inspector.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ViewInspector(object *void) *void as webkit_web_view_get_inspector {
+    nativeViewInspector(object)
+}
+
+/// Show the host web inspector for a WebKit web view.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ProxyDevtools(object *void) void as fotone_proxy_host_devtools {
+    nativeProxyDevtools(object)
+}
+
+/// Report the GTK ABI selected by this shared library.
+/// SAFETY: this reads a compile-time constant.
+extern c fn IsGTK3() bool as fotone_proxy_is_gtk3 {
+    false
+}
+
+/// Return the custom print widget type for this GTK ABI.
+/// SAFETY: the legacy type initializer returns a stable native type ID.
+extern c fn CustomWidgetType() usize as fotone_proxy_custom_widget_type {
+    0
+}
+
+/// Register types before consumers inspect the shared library.
+/// SAFETY: native type initializers are called once by the dynamic loader.
+extern c fn InitializeProxy() void as fotone_proxy_initialize {
+    discard settingsType()
+    discard windowPropertiesType()
+    discard fileChooserType()
+}

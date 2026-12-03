@@ -1,0 +1,8 @@
+format foundation.package/v1
+name fotone.proxy.legacy
+version 0.1.0
+language 1
+fcs standard
+source src
+native_library c
+native_name fotone_proxy_legacy

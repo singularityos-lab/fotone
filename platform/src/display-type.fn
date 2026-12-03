@@ -1,0 +1,275 @@
+package fotone.platform
+
+/// Display virtual methods after GObjectClass.
+@layout(c)
+struct DisplayVirtuals {
+    /// Connect to the native display.
+    Connect extern c fn(*void, **void) i32
+    /// Allocate a view for this display.
+    View extern c fn(*void) *void
+    /// Return the EGL display.
+    Egl extern c fn(*void, **void) *void
+    /// Return the cached XKB keymap.
+    Keymap extern c fn(*void) *void
+    /// Inherited clipboard.
+    Clipboard *void
+    /// Return host buffer formats.
+    Formats extern c fn(*void) *void
+    /// Report the number of screens.
+    ScreenCount extern c fn(*void) u32
+    /// Return the requested screen.
+    Screen extern c fn(*void, u32) *void
+    /// Return the selected DRM device.
+    Drm extern c fn(*void) *void
+    /// Inherited explicit sync policy.
+    ExplicitSync *void
+    /// Forward input method creation to the host.
+    InputMethod extern c fn(*void, *void) *void
+    /// Allocate a toplevel.
+    Toplevel extern c fn(*void, u32) *void
+}
+
+/// EGL extension function pointer exported by libepoxy.
+@layout(c)
+struct EglPlatformSlot {
+    /// Current libepoxy dispatch function.
+    Call extern c fn(u32, *void, *const i32) *void
+}
+
+extern c fn nativeDisplayType() usize as wpe_display_get_type
+extern c fn displayOpen(node *const u8, flags i32, ...) i32 as open
+extern c fn displaySymbol(handle *void, name *const u8) *void as dlsym
+
+fn displayState(display *void) *DisplayState {
+    // SAFETY: the live Fotone display stores state after WPEDisplay.
+    unsafe {
+        const info = platformTypeInfo(nativeDisplayType())
+        const data = pointerCast<*u8>(display) + usize.From(info.InstanceBytes)
+        return pointerCast<*DisplayState>(data)
+    }
+}
+
+fn displayScreen(display *void) *void {
+    // SAFETY: a live display owns its screen reference.
+    unsafe {
+        if isNull(display) return null<*void>()
+        return (*displayState(display)).Screen
+    }
+}
+
+fn openDisplayNode(node *const u8) i32 {
+    // SAFETY: Linux O_RDWR | O_CLOEXEC does not require a mode argument.
+    unsafe { return displayOpen(node, 524290) }
+}
+
+fn eglPlatformDisplay(platform u32, native *void) *void {
+    // SAFETY: libepoxy exports a dispatch pointer with the EGL EXT ABI.
+    unsafe {
+        const none = null<*void>()
+        const address = displaySymbol(none,
+            cString("epoxy_eglGetPlatformDisplayEXT"))
+        if isNull(address) return none
+        const slot = pointerCast<*const EglPlatformSlot>(address)
+        const call = (*slot).Call
+        return call(platform, native, null<*const i32>())
+    }
+}
+
+/// Register the native display subclass once.
+extern c fn DisplayType() usize as fotone_display_get_type {
+    const bytes = u32.From(sizeOf<DisplayState>()) else { return 0 }
+    // SAFETY: the type and slot names are static native strings.
+    unsafe {
+        return platformSubclass(nativeDisplayType(), cString("FotoneDisplay"),
+            cString("fotone-display-type"), bytes, displayClassInit,
+            displayInitialize)
+    }
+}
+
+extern c fn displayClassInit(klass *void, data *void)
+void as fotone_platform_display_class_init {
+    // SAFETY: the native class retains all inherited display virtuals.
+    unsafe {
+        const object = pointerCast<*PlatformObjectClass>(klass)
+        (*object).Finalize = displayFinalize
+        const base = platformTypeInfo(platformObjectType())
+        const start = pointerCast<*u8>(klass) + usize.From(base.ClassBytes)
+        const slots = pointerCast<*DisplayVirtuals>(start)
+        const inherited = *slots
+        *slots = DisplayVirtuals {
+            Connect = displayConnect View = displayView Egl = displayEgl
+            Keymap = displayKeymap Clipboard = inherited.Clipboard
+            Formats = displayFormats ScreenCount = displayScreenCount
+            Screen = displayGetScreen Drm = displayDrm
+            ExplicitSync = inherited.ExplicitSync
+            InputMethod = displayInputMethod Toplevel = displayToplevel
+        }
+    }
+}
+
+extern c fn displayInitialize(display *void, data *void)
+void as fotone_platform_display_initialize {
+    // SAFETY: GLib supplies a new display with zeroed storage.
+    unsafe {
+        const state = displayState(display)
+        InitDisplay(&(*state))
+    }
+}
+
+extern c fn displayFinalize(display *void) void
+    as fotone_platform_display_finalize {
+    // SAFETY: GLib retains the parent while finalizing the display.
+    unsafe {
+        const state = displayState(display)
+        ReleaseDisplay(&(*state))
+        const parent = pointerCast<*PlatformObjectClass>(
+            platformClass(nativeDisplayType()))
+        const call = (*parent).Finalize
+        call(display)
+    }
+}
+
+extern c fn displayConnect(display *void, failure **void) i32
+    as fotone_platform_connect {
+    // SAFETY: the display is live throughout DRM enumeration.
+    unsafe {
+        const state = displayState(display)
+        return ConnectDisplay(&(*state))
+    }
+}
+
+extern c fn displayView(display *void) *void as fotone_platform_new_view {
+    // SAFETY: the WPE display property takes a live native instance.
+    unsafe {
+        return platformNewObject(ViewType(), cString("display"), display,
+            null<*const u8>())
+    }
+}
+
+extern c fn displayToplevel(display *void, maximum u32) *void
+    as fotone_platform_new_toplevel {
+    // SAFETY: the WPE display property takes a live native instance.
+    unsafe {
+        return platformNewObject(ToplevelType(), cString("display"), display,
+            null<*const u8>())
+    }
+}
+
+extern c fn displayEgl(display *void, failure **void) *void
+    as fotone_platform_display_get_egl {
+    // SAFETY: WPE borrows the error slot for initialization.
+    unsafe {
+        const state = displayState(display)
+        return GetEglDisplay(&(*state), pointerCast<*void>(failure))
+    }
+}
+
+extern c fn displayKeymap(display *void) *void
+    as fotone_platform_display_get_keymap {
+    // SAFETY: the display keeps the cached keymap alive.
+    unsafe {
+        const state = displayState(display)
+        return GetDisplayKeymap(&(*state))
+    }
+}
+
+extern c fn displayFormats(display *void) *void
+    as fotone_platform_display_get_formats {
+    // SAFETY: the display owns the format list used to build the result.
+    unsafe {
+        const state = displayState(display)
+        return GetDisplayFormats(&(*state))
+    }
+}
+
+extern c fn displayScreenCount(display *void) u32
+    as fotone_platform_display_screen_count { 1 }
+
+extern c fn displayGetScreen(display *void, index u32) *void
+    as fotone_platform_display_get_screen {
+    if index == 0 { return displayScreen(display) }
+    // SAFETY: WPE expects a null result outside the advertised screen count.
+    unsafe { return null<*void>() }
+}
+
+extern c fn displayDrm(display *void) *void
+    as fotone_platform_display_get_drm {
+    // SAFETY: the live display owns the returned DRM device.
+    unsafe { return (*displayState(display)).Drm }
+}
+
+extern c fn displayInputMethod(display *void, surface *void) *void
+    as fotone_platform_display_create_im {
+    // SAFETY: WPE retains the display and view throughout the host callback.
+    unsafe {
+        const state = displayState(display)
+        return CreateInputMethod(&(*state), display, surface)
+    }
+}
+
+/// Create a display for the supplied render node.
+/// SAFETY: node is null or a readable NUL-terminated path.
+extern c fn DisplayNew(node *const u8) *void as fotone_display_new {
+    // SAFETY: the constructor takes no extra properties and owns its result.
+    unsafe {
+        const display = platformNewObject(DisplayType(), null<*const u8>())
+        const state = displayState(display)
+        SetDisplayNode(&(*state), node)
+        return display
+    }
+}
+
+/// Register a host DRM format and modifier.
+/// SAFETY: display is a live Fotone display.
+extern c fn DisplayAddFormat(display *void, fourcc u32, modifier u64)
+    void as fotone_display_add_format {
+    // SAFETY: the display owns the writable format list.
+    unsafe {
+        const state = displayState(display)
+        AddDisplayFormat(&(*state), fourcc, modifier)
+    }
+}
+
+/// Return the associated render node.
+/// SAFETY: the node is borrowed for the lifetime of the live display.
+extern c fn DisplayRenderNode(display *void) *const u8
+    as fotone_display_get_render_node {
+    // SAFETY: the caller keeps the display and its path alive.
+    unsafe { return (*displayState(display)).Node }
+}
+
+/// Update screen geometry and scale supplied by the host.
+/// SAFETY: display is a live Fotone display.
+extern c fn DisplaySetScreen(display *void, width i32, height i32, scale f64)
+    void as fotone_display_set_screen {
+    // SAFETY: the display owns its screen state.
+    unsafe {
+        const state = displayState(display)
+        SetDisplayScreen(&(*state), width, height, scale)
+    }
+}
+
+/// Update output timing and select the DRM connector.
+/// SAFETY: display is live and connector is null or a native string.
+extern c fn DisplaySetOutput(display *void, connector *const u8, refresh i32)
+    void as fotone_display_set_output {
+    // SAFETY: the display retains the selected output and screen.
+    unsafe {
+        const state = displayState(display)
+        SetDisplayOutput(&(*state), connector, refresh)
+    }
+}
+
+/// Set the host input method provider.
+/// SAFETY: display is live and the callback and context use the WPE ABI.
+extern c fn DisplaySetInputMethod(
+    display *void,
+    callback *const void,
+    data *void
+) void as fotone_display_set_input_method_func {
+    // SAFETY: the display owns this callback slot.
+    unsafe {
+        const state = displayState(display)
+        SetInputMethod(&(*state), callback, data)
+    }
+}

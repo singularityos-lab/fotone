@@ -1,0 +1,194 @@
+package fotone.webview
+
+/// A path vector with up to three components and a terminating null.
+struct DevtoolsPath {
+    /// Base directory.
+    Base *const u8
+    /// Relative path.
+    Name *const u8
+    /// Optional final path component.
+    Suffix *const u8
+    /// End of the vector.
+    End *const u8
+}
+
+/// One entry in GLib's null-terminated directory vector.
+struct DevtoolsDirectory {
+    /// Borrowed directory name.
+    Path *const u8
+}
+
+/// Storage for the error returned by GIO.
+struct DevtoolsError {
+    /// Null on success; otherwise owned by the caller.
+    Error *void
+}
+
+extern c fn devtoolsEnvironment(name *const u8) *const u8 as g_getenv
+extern c fn devtoolsSetEnvironment(
+    name *const u8,
+    value *const u8,
+    overwrite i32
+) i32 as g_setenv
+extern c fn devtoolsSystemData() *const DevtoolsDirectory
+    as g_get_system_data_dirs
+extern c fn devtoolsBuildFilename(&path DevtoolsPath) *u8 as g_build_filenamev
+extern c fn devtoolsSettings(web *void) *void as webkit_web_view_get_settings
+extern c fn devtoolsExtras(settings *void, enabled i32)
+    void as webkit_settings_set_enable_developer_extras
+extern c fn devtoolsAssetPath(request *void) *const u8
+    as webkit_uri_scheme_request_get_path
+extern c fn devtoolsFile(path *const u8) *void as g_file_new_for_path
+extern c fn devtoolsOpenFile(file *void, cancel *void, &errorOut DevtoolsError)
+    *void as g_file_read
+extern c fn devtoolsFinishAsset(
+    request *void,
+    stream *void,
+    size i64,
+    mime *const u8
+) void as webkit_uri_scheme_request_finish
+extern c fn devtoolsAssetError(request *void, errorValue *void)
+    void as webkit_uri_scheme_request_finish_error
+extern c fn devtoolsFreeError(errorValue *void) void as g_error_free
+
+fn configuredAddress(value *const u8, size usize) *u8 {
+    // SAFETY: value is a borrowed null-terminated environment string.
+    unsafe {
+        if size == 1 && *value == 49 { return devtoolsLoopbackAddress() }
+        return devtoolsCopy(value)
+    }
+}
+
+/// Read the opt-in setting and configure WebKit before creating a context.
+/// SAFETY: called by the UI thread during startup; result is GLib-owned.
+extern c fn DevtoolsPrepare(&invalid bool) *u8 as fotone_devtools_prepare {
+    invalid = false
+    // SAFETY: environment lookups return borrowed null-terminated strings.
+    unsafe {
+        const value = devtoolsEnvironment(cString("FOTONE_DEVTOOLS"))
+        if isNull(value) { return null<*u8>() }
+        const size = devtoolsLength(value)
+        if !(size == 1 && *value == 49) && !DevtoolsValidAddress(value, size) {
+            invalid = true
+            return null<*u8>()
+        }
+        const address = configuredAddress(value, size)
+        if !isNull(address) {
+            discard devtoolsSetEnvironment(
+                cString("WEBKIT_INSPECTOR_HTTP_SERVER"), address, 1)
+        }
+        return address
+    }
+}
+
+/// Enable WebKit developer extras for an inspected view.
+/// SAFETY: web is a live WebKit view on its owning thread.
+extern c fn DevtoolsApply(web *void) void as fotone_devtools_apply {
+    const settings = devtoolsSettings(web)
+    if !isNull(settings) { devtoolsExtras(settings, 1) }
+}
+
+fn assetFilename(dir *const u8, name *const u8) *u8 {
+    // SAFETY: the vector ends in a null and both strings are terminated.
+    unsafe {
+        var parts = DevtoolsPath { Base = dir Name = name
+            Suffix = null<*const u8>() End = null<*const u8>() }
+        return devtoolsBuildFilename(&parts)
+    }
+}
+
+fn hasFrontend(dir *const u8) bool {
+    // SAFETY: dir is null-terminated and the joined path is owned here.
+    unsafe {
+        const index = assetFilename(dir, cString("devtools_app.html"))
+        const exists = devtoolsExists(index)
+        nativeFree(index)
+        return exists
+    }
+}
+
+fn findFrontend(base *const u8, relative *const u8) *u8 {
+    const dir = assetFilename(base, relative)
+    if hasFrontend(dir) { return dir }
+    nativeFree(dir)
+    // SAFETY: null indicates no frontend was found.
+    unsafe { return null<*u8>() }
+}
+
+fn systemFrontend() *u8 {
+    var dirs = devtoolsSystemData()
+    // SAFETY: GLib supplies a null-terminated vector of stable strings.
+    unsafe {
+        while !isNull((*dirs).Path) {
+            const base = (*dirs).Path
+            const fotone = findFrontend(base, cString("fotone/devtools"))
+            if !isNull(fotone) { return fotone }
+            const other = findFrontend(base,
+                cString("singularity-browser/devtools"))
+            if !isNull(other) { return other }
+            dirs += 1
+        }
+    }
+    // SAFETY: null indicates no frontend was found.
+    unsafe { return null<*u8>() }
+}
+
+/// Find the installed frontend; a configured override takes precedence.
+/// SAFETY: the result is null or a GLib-owned string the caller frees.
+extern c fn DevtoolsFrontend() *u8 as fotone_devtools_frontend {
+    // SAFETY: GLib provides the environment and user data directory strings.
+    unsafe {
+        const configured = devtoolsEnvironment(
+            cString("FOTONE_DEVTOOLS_FRONTEND"))
+        if !isNull(configured) {
+            if hasFrontend(configured) { return devtoolsCopy(configured) }
+            return null<*u8>()
+        }
+        const user = findFrontend(nativeUserData(),
+            cString("fotone/devtools"))
+        if !isNull(user) { return user }
+        return systemFrontend()
+    }
+}
+
+fn validAssetPath(path *const u8, size usize) bool {
+    if size == 0 { return false }
+    // SAFETY: the needle is static and findBytes respects size.
+    unsafe { return findBytes(path, size, 0, cString(".."), 2) == size }
+}
+
+fn sendAsset(request *void, file *void, path *const u8, size usize) void {
+    // SAFETY: GIO writes the error pointer and owns inputs until completion.
+    unsafe {
+        var errorValue = DevtoolsError { Error = null<*void>() }
+        const stream = devtoolsOpenFile(file, null<*void>(), &errorValue)
+        if isNull(stream) {
+            devtoolsAssetError(request, errorValue.Error)
+            devtoolsFreeError(errorValue.Error)
+            return
+        }
+        devtoolsFinishAsset(request, stream, devtoolsFileSize(file),
+            DevtoolsMime(path, size))
+        nativeUnref(stream)
+    }
+}
+
+/// Serve one inspector frontend asset from the selected directory.
+/// SAFETY: request is live on the owning WebKit thread.
+extern c fn DevtoolsServe(request *void, data *void) void
+    as fotone_devtools_serve {
+    const path = devtoolsAssetPath(request)
+    const size = devtoolsLength(path)
+    const root = DevtoolsFrontend()
+    if isNull(root) || !validAssetPath(path, size) {
+        nativeFree(root)
+        devtoolsNotFound(request)
+        return
+    }
+    const filename = assetFilename(root, path)
+    nativeFree(root)
+    const file = devtoolsFile(filename)
+    nativeFree(filename)
+    sendAsset(request, file, path, size)
+    nativeUnref(file)
+}

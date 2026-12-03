@@ -1,0 +1,181 @@
+package fotone.bump
+
+import std.format as format
+
+/// Borrowed native bytes with a known length.
+struct Span {
+    /// Start of the live byte range.
+    Data *const u8
+    /// Number of readable bytes.
+    Size usize
+}
+
+/// Numeric components of a WPE WebKit release.
+struct Version {
+    /// Major component.
+    Major u32
+    /// Minor component.
+    Minor u32
+    /// Micro component.
+    Micro u32
+}
+
+extern c fn equalBytes(a *const void, b *const void, size usize)
+i32 as memcmp
+
+fn tail(value Span, start usize, stop usize) Span {
+    // SAFETY: the two offsets are bounded by the original range.
+    unsafe { return Span { Data = value.Data + start Size = stop - start } }
+}
+
+fn find(value Span, at usize, token Span) usize {
+    if token.Size > value.Size return value.Size
+    const end = value.Size - token.Size
+    var i = at
+    // SAFETY: every comparison stays inside value and token.
+    unsafe {
+        while i <= end {
+            if equalBytes(value.Data + i, token.Data, token.Size) == 0 return i
+            i += 1
+        }
+    }
+    value.Size
+}
+
+fn nextLine(value Span, start usize) usize {
+    // SAFETY: the newline is one static byte.
+    unsafe { return find(value, start, Span { Data = cString("\n") Size = 1 }) }
+}
+
+fn component(value Span) Option<u32> {
+    if value.Size == 0 return .None
+    // SAFETY: the first byte and each accumulated digit are in range.
+    unsafe {
+        const first = *value.Data
+        const signed = first == 43 || first == 45
+        var i usize = if signed { 1 } else { 0 }
+        if i >= value.Size || *(value.Data + i) == 95 ||
+            *(value.Data + value.Size - 1) == 95 { return .None }
+        var result u64 = 0
+        while i < value.Size {
+            const digit = *(value.Data + i)
+            i += 1
+            if digit == 95 continue
+            if digit < 48 || digit > 57 return .None
+            result = 10 * result + u64.From(digit - 48)
+            if result > 4294967295 return .None
+        }
+        if first == 45 && result != 0 return .None
+        const number = u32.From(result) else { return .None }
+        return .Some(number)
+    }
+}
+
+fn version(value Span) Option<Version> {
+    // SAFETY: the separator is one static byte.
+    unsafe {
+        const dot = Span { Data = cString(".") Size = 1 }
+        const first = find(value, 0, dot)
+        if first == value.Size return .None
+        const second = find(value, first + 1, dot)
+        if second == value.Size return .None
+        const a = component(tail(value, 0, first))
+        const b = component(tail(value, first + 1, second))
+        const c = component(tail(value, second + 1, value.Size))
+        return match a {
+            None: .None
+            Some(major): match b {
+                None: .None
+                Some(minor): match c {
+                    None: .None
+                    Some(micro): .Some(Version {
+                        Major = major Minor = minor Micro = micro })
+                }
+            }
+        }
+    }
+}
+
+fn newer(value Version, old Version) bool {
+    if value.Major != old.Major return value.Major > old.Major
+    if value.Minor != old.Minor return value.Minor > old.Minor
+    value.Micro > old.Micro
+}
+
+fn latest(index Span) Option<Version> {
+    var best Option<Version> = .None
+    var at usize = 0
+    // SAFETY: these are static tarball-name fragments.
+    unsafe {
+        const prefix = Span { Data = cString("wpewebkit-") Size = 10 }
+        const suffix = Span { Data = cString(".tar.xz") Size = 7 }
+        while at < index.Size {
+            const tag = find(index, at, prefix)
+            if tag == index.Size break
+            at = tag + prefix.Size
+            const stop = find(index, at, suffix)
+            if stop == index.Size break
+            const found = version(tail(index, at, stop))
+            match found {
+                None: {}
+                Some(choice): {
+                    if choice.Minor % 2 == 0 {
+                        const upgrade = match best {
+                            None: true
+                            Some(previous): newer(choice, previous)
+                        }
+                        if upgrade { best = .Some(choice) }
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn pinned(pin Span) Option<Version> {
+    var at usize = 0
+    // SAFETY: the version key is a terminated static string.
+    unsafe {
+        const key = cString("version ")
+        while at < pin.Size {
+            const end = nextLine(pin, at)
+            if end - at >= 8 && equalBytes(pin.Data + at, key, 8) == 0 {
+                return version(tail(pin, at + 8, end))
+            }
+            if end == pin.Size break
+            at = end + 1
+        }
+    }
+    .None
+}
+
+fn hexDigit(byte u8) bool {
+    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 70) ||
+        (byte >= 97 && byte <= 102)
+}
+
+fn checksum(value Span) Option<Span> {
+    // SAFETY: the marker is static and the scan never goes beyond value.
+    unsafe {
+        const marker = Span { Data = cString("sha256sum:") Size = 10 }
+        const matchAt = find(value, 0, marker)
+        if matchAt == value.Size return .None
+        var at = matchAt + marker.Size
+        while at < value.Size &&
+            (*(value.Data + at) == 32 || *(value.Data + at) == 9) { at += 1 }
+        if value.Size - at < 64 return .None
+        var i usize = 0
+        while i < 64 {
+            if !hexDigit(*(value.Data + at + i)) return .None
+            i += 1
+        }
+        return .Some(tail(value, at, at + 64))
+    }
+}
+
+fn versionText(value Version) String {
+    format.U64(u64.From(value.Major)) + "." +
+        format.U64(u64.From(value.Minor)) + "." +
+        format.U64(u64.From(value.Micro))
+}

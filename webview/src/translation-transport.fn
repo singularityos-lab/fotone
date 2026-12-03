@@ -1,0 +1,218 @@
+package fotone.webview
+
+import std.text as text
+
+/// Page and service references held until translation finishes.
+struct TranslationJob {
+    /// Retained WebKit view.
+    Web *void
+    /// Retained session bus.
+    Bus *void
+    /// Owned capability bus name and object path.
+    Service Provider
+    /// NUL-independent UTF-8 bytes for each text node.
+    Texts *PointerArray
+    /// Batch boundaries of the current D-Bus request.
+    State Translation
+}
+
+fn translationAvailable() bool {
+    // SAFETY: the interface is a terminated native literal.
+    unsafe {
+        return serviceAvailable(cString("dev.sinty.TranslateService"))
+    }
+}
+
+fn addText(job *TranslationJob, value String) void {
+    // SAFETY: the array takes ownership of the copied text bytes.
+    unsafe {
+        const buffer = copyNativeBuffer(value)
+        if isNull(buffer) return
+        const item = extensionTakeBytes(pointerCast<*void>(buffer),
+            usize.From(text.ByteLen(value)))
+        ptrArrayAdd((*job).Texts, item)
+    }
+}
+
+fn textCount(job *TranslationJob) u64 {
+    // SAFETY: the job retains the pointer array.
+    unsafe { return u64.From(ptrArrayLength((*job).Texts)) }
+}
+
+fn sourceText(job *TranslationJob, index u64) String {
+    // SAFETY: the sequence checks the index and the array retains the GBytes.
+    unsafe {
+        var length usize = 0
+        const item = ptrArrayAt((*job).Texts, usize.From(index))
+        const data = devtoolsBytes(item, &length)
+        return copyNativeText(data, length)
+    }
+}
+
+fn dropTranslation(job *TranslationJob) void {
+    // SAFETY: the job owns both native references and the array.
+    unsafe {
+        if !isNull((*job).Web) { nativeUnref((*job).Web) }
+        if !isNull((*job).Bus) { nativeUnref((*job).Bus) }
+        nativeFree(pointerCast<*void>((*job).Service.Bus))
+        nativeFree(pointerCast<*void>((*job).Service.Path))
+        ruleArrayFree((*job).Texts)
+        nativeFree(pointerCast<*void>(job))
+    }
+}
+
+fn translationScript() *void {
+    // SAFETY: GLib copies each literal into the owned script.
+    unsafe {
+        const script = devtoolsString(cString("(() => {"))
+        ruleRaw(script, cString("const skip = /^(SCRIPT|STYLE|NOSCRIPT|"))
+        ruleRaw(script, cString("TEXTAREA|CODE|PRE|SVG|MATH)$/;\n"))
+        ruleRaw(script, cString("const walker = document.createTreeWalker("))
+        ruleRaw(script, cString("document.body, NodeFilter.SHOW_TEXT, { "))
+        ruleRaw(script, cString("acceptNode(n) {\n"))
+        ruleRaw(script, cString("  const p = n.parentElement;\n"))
+        ruleRaw(script, cString("  if (!p || skip.test(p.tagName.toUpperCase"))
+        ruleRaw(script, cString("()) || p.isContentEditable || "))
+        ruleRaw(script, cString("p.closest('[translate=\"no\"], "))
+        ruleRaw(script, cString(".notranslate'))"))
+        ruleRaw(script, cString(" return NodeFilter.FILTER_REJECT;\n"))
+        ruleRaw(script, cString("  return /\\p{L}/u.test(n.nodeValue) ?"))
+        ruleRaw(script, cString(" NodeFilter.FILTER_ACCEPT : "))
+        ruleRaw(script, cString("NodeFilter.FILTER_REJECT;\n"))
+        ruleRaw(script, cString("} });\nconst nodes = [];\n"))
+        ruleRaw(script, cString("for (let n = walker.nextNode(); n && "))
+        ruleRaw(script, cString("nodes.length < 4000; n = walker.nextNode())"))
+        ruleRaw(script, cString(" nodes.push(n);\n"))
+        ruleRaw(script, cString("const text = n => "))
+        ruleRaw(script, cString("n.nodeValue.replace(/\\s+/g, ' ').trim();"))
+        return script
+    }
+}
+
+fn applyText(job *TranslationJob, value String) void {
+    // SAFETY: WebKit copies the script before the GString is released.
+    unsafe {
+        const script = translationScript()
+        ruleRaw(script, cString("for (const [i, from, to] of "))
+        const encoded = copyNativeBuffer(value)
+        if !isNull(encoded) {
+            discard devtoolsAppendBytes(script, encoded, -1)
+            nativeFree(pointerCast<*void>(encoded))
+            ruleRaw(script, cString(") if (nodes[i] && "))
+            ruleRaw(script, cString("text(nodes[i]) === from) "))
+            ruleRaw(script, cString("nodes[i].nodeValue = to; })()"))
+            const buffer = pointerCast<*RuleBuffer>(script)
+            const size = isize.From((*buffer).Length) else {
+                ReleaseRuleBuffer(script)
+                return
+            }
+            const none = null<*void>()
+            contextEvaluate((*job).Web, (*buffer).Data, size,
+                cString("fotone-translate"), null<*const u8>(), none,
+                null<extern c fn(*void, *void, *void) void>(), none)
+        }
+        ReleaseRuleBuffer(script)
+    }
+}
+
+/// Finish a pending translation D-Bus call.
+/// SAFETY: the pending call owns a valid job in data.
+extern c fn TranslationReady(bus *void, result *void, data *void)
+void as fotone_translation_ready {
+    // SAFETY: the outstanding D-Bus request retains the job until completion.
+    unsafe {
+        const job = pointerCast<*TranslationJob>(data)
+        var error = DevtoolsError { Error = null<*void>() }
+        const reply = finishServiceCall(bus, result, &error)
+        const ok = !isNull(reply)
+        var value = ""
+        if ok {
+            const first = accentChild(reply, 0)
+            const raw = contextStringValue(first, null<*void>())
+            value = copyNativeText(raw, nativeStringLength(raw))
+            accentVariantUnref(first)
+            accentVariantUnref(reply)
+        }
+        if !isNull(error.Error) {
+            serviceWarning(cString("warning: fotone translate: "),
+                error.Error, cString(""))
+        }
+        var state = (*job).State
+        translated(job, &state, value, ok)
+    }
+}
+
+fn requestText(job *TranslationJob, &state Translation, value String) void {
+    // SAFETY: the bus consumes its floating parameters and holds the callback.
+    unsafe {
+        const request = copyNativeBuffer(value)
+        if isNull(request) {
+            dropTranslation(job)
+            return
+        }
+        const kind = contextVariantType(cString("(sss)"))
+        const args = portalBuilder(kind)
+        portalAdd(args, contextVariantString(request))
+        nativeFree(pointerCast<*void>(request))
+        portalAdd(args, contextVariantString(cString("")))
+        portalAdd(args, contextVariantString(cString("")))
+        const parameters = portalBuild(args)
+        portalFreeBuilder(args)
+        (*job).State = Translation {
+            Next = state.Next End = state.End SingleUntil = state.SingleUntil
+        }
+        portalCall((*job).Bus, (*job).Service.Bus, (*job).Service.Path,
+            cString("dev.sinty.TranslateService"), cString("Translate"),
+            parameters, kind, 0, 30000, null<*void>(),
+            TranslationReady, pointerCast<*void>(job))
+    }
+}
+
+/// Read the text collected by the page script and start translation.
+/// SAFETY: web and result are valid for the duration of the callback.
+extern c fn TranslationCollected(web *void, result *void, data *void)
+void as fotone_translation_collected {
+    // SAFETY: WebKit passes the live view and its completed evaluation.
+    unsafe {
+        const none = null<*void>()
+        const value = contextEvaluateFinish(web, result, none)
+        if isNull(value) return
+        const raw = devtoolsJSCText(value)
+        nativeUnref(value)
+        if isNull(raw) return
+        const source = copyNativeText(raw, nativeStringLength(raw))
+        nativeFree(pointerCast<*void>(raw))
+        const job = pointerCast<*TranslationJob>(
+            nativeAllocate(sizeOf<TranslationJob>()))
+        (*job).Texts = ruleArray(devtoolsUnrefBytes)
+        var provider = Provider { Bus = null<*u8>() Path = null<*u8>() }
+        if !loadTranslation(job, source) ||
+            !FindProvider(cString("dev.sinty.TranslateService"), &provider) {
+            dropTranslation(job)
+            return
+        }
+        (*job).Service = provider
+        const bus = accentBus(2, none, none)
+        (*job).Bus = bus
+        if isNull(bus) {
+            dropTranslation(job)
+            return
+        }
+        (*job).Web = nativeRef(web)
+        var state = (*job).State
+        translateNext(job, &state)
+    }
+}
+
+fn translatePage(web *void) void {
+    // SAFETY: WebKit copies the script and supplies the source in the callback.
+    unsafe {
+        const script = translationScript()
+        ruleRaw(script, cString("return JSON.stringify(nodes.map(text)); })()"))
+        const none = null<*void>()
+        const data = (*pointerCast<*RuleBuffer>(script)).Data
+        contextEvaluate(web, data, -1, cString("fotone-translate"),
+            null<*const u8>(), none, TranslationCollected, none)
+        ReleaseRuleBuffer(script)
+    }
+}

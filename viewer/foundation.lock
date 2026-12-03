@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.viewer 0.1.0
+target linux
+native c fotone_viewer - sha256:cbfe14a12e1d21b2e31af519484187ee2d524a90661f14c41fd2a1fa98b1c013

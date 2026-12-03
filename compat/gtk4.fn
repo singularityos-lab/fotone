@@ -1,0 +1,33 @@
+package fotone.compat
+
+extern c fn initializeGTK() void as gtk_init
+extern c fn createWindow() *void as gtk_window_new
+extern c fn setChild(window *void, child *void) void as gtk_window_set_child
+extern c fn present(window *void) void as gtk_window_present
+extern c fn destroy(window *void) void as gtk_window_destroy
+
+fn gtkStart() void {
+    initializeGTK()
+}
+
+fn gtkCreate() *void {
+    // SAFETY: GTK was initialized on the calling thread.
+    unsafe { return createWindow() }
+}
+
+fn gtkAttach(window *void, page *void) void {
+    // SAFETY: both objects belong to GTK on this thread.
+    unsafe {
+        setChild(window, page)
+        present(window)
+    }
+}
+
+fn gtkClose(window *void) void {
+    // SAFETY: the window is still owned by GTK.
+    unsafe { destroy(window) }
+}
+
+fn tryScreenshot(state *RunPage) bool {
+    false
+}

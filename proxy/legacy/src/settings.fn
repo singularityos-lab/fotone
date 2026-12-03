@@ -1,0 +1,113 @@
+package fotone.proxy.legacy
+
+extern c fn legacyNativeGetITP(connection *void) i32
+    as webkit_network_session_get_itp_enabled
+extern c fn legacyNativeSetITP(connection *void, enabled i32) void
+    as webkit_network_session_set_itp_enabled
+extern c fn legacyNativeGetCredentialStorage(connection *void) i32
+    as webkit_network_session_get_persistent_credential_storage_enabled
+extern c fn legacyNativeSetCredentialStorage(connection *void, enabled i32) void
+    as webkit_network_session_set_persistent_credential_storage_enabled
+extern c fn legacyNativeGetTLSPolicy(connection *void) u32
+    as webkit_network_session_get_tls_errors_policy
+extern c fn legacyNativeSetTLSPolicy(connection *void, policy u32) void
+    as webkit_network_session_set_tls_errors_policy
+extern c fn legacyNativeSetProxyPolicy(
+    connection *void,
+    mode u32,
+    settings *void
+) void
+    as webkit_network_session_set_proxy_settings
+
+/// Apply the legacy get cookie manager request to its WPE session.
+/// SAFETY: the manager is null or live and native settings stay borrowed.
+extern c fn LegacyGetCookies(manager *void) *void
+    as webkit_website_data_manager_get_cookie_manager {
+    legacySessionCookies(legacyManagerSession(manager))
+}
+
+/// Apply the legacy get itp enabled request to its WPE session.
+/// SAFETY: the manager is null or live and native settings stay borrowed.
+extern c fn LegacyGetITP(manager *void) i32
+    as webkit_website_data_manager_get_itp_enabled {
+    legacyNativeGetITP(legacyManagerSession(manager))
+}
+
+/// Apply the legacy set itp enabled request to its WPE session.
+/// SAFETY: the manager is null or live and native settings stay borrowed.
+extern c fn LegacySetITP(manager *void, enabled i32) void
+    as webkit_website_data_manager_set_itp_enabled {
+    legacyNativeSetITP(legacyManagerSession(manager), enabled)
+}
+
+/// Apply the legacy get persistent credential storage enabled request to its
+/// WPE session.
+/// SAFETY: the manager is null or live and native settings stay borrowed.
+extern c fn LegacyGetCredentialStorage(manager *void) i32
+    as webkit_website_data_manager_get_persistent_credential_storage_enabled {
+    legacyNativeGetCredentialStorage(legacyManagerSession(manager))
+}
+
+/// Apply the legacy set persistent credential storage enabled request to its
+/// WPE session.
+/// SAFETY: the manager is null or live and native settings stay borrowed.
+extern c fn LegacySetCredentialStorage(manager *void, enabled i32) void
+    as webkit_website_data_manager_set_persistent_credential_storage_enabled {
+    legacyNativeSetCredentialStorage(legacyManagerSession(manager), enabled)
+}
+
+/// Apply the legacy get tls errors policy request to its WPE session.
+/// SAFETY: the manager is null or live and native settings stay borrowed.
+extern c fn LegacyGetTLSPolicy(manager *void) u32
+    as webkit_website_data_manager_get_tls_errors_policy {
+    legacyNativeGetTLSPolicy(legacyManagerSession(manager))
+}
+
+/// Apply the legacy set tls errors policy request to its WPE session.
+/// SAFETY: the manager is null or live and native settings stay borrowed.
+extern c fn LegacySetTLSPolicy(manager *void, policy u32) void
+    as webkit_website_data_manager_set_tls_errors_policy {
+    legacyNativeSetTLSPolicy(legacyManagerSession(manager), policy)
+}
+
+/// Apply the legacy set network proxy settings request to its WPE session.
+/// SAFETY: the manager is null or live and native settings stay borrowed.
+extern c fn LegacySetProxyPolicy(manager *void, mode u32, settings *void) void
+    as webkit_website_data_manager_set_network_proxy_settings {
+    legacyNativeSetProxyPolicy(legacyManagerSession(manager), mode, settings)
+}
+
+/// Apply the legacy get tls errors policy request to its WPE session.
+/// SAFETY: the context is null or live and native settings stay borrowed.
+extern c fn LegacyContextGetTLSPolicy(context *void) u32
+    as webkit_web_context_get_tls_errors_policy {
+    legacyNativeGetTLSPolicy(legacyContextSession(context))
+}
+
+/// Apply the legacy set tls errors policy request to its WPE session.
+/// SAFETY: the context is null or live and native settings stay borrowed.
+extern c fn LegacyContextSetTLSPolicy(context *void, policy u32) void
+    as webkit_web_context_set_tls_errors_policy {
+    legacyNativeSetTLSPolicy(legacyContextSession(context), policy)
+}
+
+/// Apply the legacy set network proxy settings request to its WPE session.
+/// SAFETY: the context is null or live and native settings stay borrowed.
+extern c fn LegacyContextSetProxyPolicy(
+    context *void,
+    mode u32,
+    settings *void
+) void
+    as webkit_web_context_set_network_proxy_settings {
+    legacyNativeSetProxyPolicy(legacyContextSession(context), mode, settings)
+}
+
+extern c fn legacySetMemoryPressure(settings *void)
+void as webkit_network_session_set_memory_pressure_settings
+
+/// Configure memory pressure limits on the native network sessions.
+/// SAFETY: settings is a live WebKitMemoryPressureSettings object.
+extern c fn LegacyMemoryPressure(settings *void) void
+    as webkit_website_data_manager_set_memory_pressure_settings {
+    legacySetMemoryPressure(settings)
+}

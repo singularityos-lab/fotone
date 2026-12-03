@@ -1,0 +1,106 @@
+package fotone.ocdm
+
+/// Stored key and its current OpenCDM status.
+@layout(c)
+struct OcdmKey {
+    /// Identifier used by the encrypted sample.
+    ID CencBlock
+    /// ClearKey value or zero for a key owned by Widevine.
+    Value CencBlock
+    /// Native OpenCDM key status.
+    Status u32
+}
+
+/// Fixed key storage owned by one open session.
+@layout(c)
+struct OcdmKeys {
+    /// Keys in order of first registration.
+    Slots [64]OcdmKey
+    /// Number of initialized slots.
+    Count usize
+}
+
+extern c fn compareOcdm(left *const void, right *const void, size usize)
+i32 as memcmp
+extern c fn wipeOcdm(value *u8, length usize) void as explicit_bzero
+
+fn keySlots(keys *OcdmKeys) *OcdmKey {
+    // SAFETY: Slots is the first field of the native key table.
+    unsafe { return pointerCast<*OcdmKey>(keys) }
+}
+
+/// Look up a key by its 16-byte identifier.
+/// SAFETY: the session retains the table and the caller serializes access.
+extern c fn FindOcdmKey(keys *OcdmKeys, id *const u8, size usize) *OcdmKey
+    as fotone_ocdm_find_key {
+    // SAFETY: initialized slots are bounded by the table's count.
+    unsafe {
+        if size != 16 || isNull(id) { return null<*OcdmKey>() }
+        const slots = keySlots(keys)
+        const count = (*keys).Count
+        var i usize = 0
+        while i < count {
+            const key = slots + i
+            if compareOcdm(key, id, 16) == 0 { return key }
+            i += 1
+        }
+        return null<*OcdmKey>()
+    }
+}
+
+fn reserveKey(keys *OcdmKeys, id *const u8) *OcdmKey {
+    // SAFETY: the caller holds exclusive access and id has 16 bytes.
+    unsafe {
+        const existing = FindOcdmKey(keys, id, 16)
+        if !isNull(existing) { return existing }
+        const count = (*keys).Count
+        if count == 64 { return null<*OcdmKey>() }
+        const fresh = keySlots(keys) + count
+        *fresh = OcdmKey { ID = readBlock(id, 16) Value = emptyBlock()
+            Status = 6 }
+        (*keys).Count = count + 1
+        return fresh
+    }
+}
+
+/// Update a key without replacing an earlier value when value is null.
+/// SAFETY: caller serializes access and both non-null inputs have 16 bytes.
+extern c fn StoreOcdmKey(
+    keys *OcdmKeys,
+    id *const u8,
+    value *const u8,
+    status u32
+) bool as fotone_ocdm_store_key {
+    // SAFETY: a reserved slot remains valid for the duration of the write.
+    unsafe {
+        const key = reserveKey(keys, id)
+        if isNull(key) { return false }
+        if !isNull(value) { (*key).Value = readBlock(value, 16) }
+        (*key).Status = status
+        return true
+    }
+}
+
+/// Mark each existing slot as released.
+/// SAFETY: caller holds exclusive access to the key table.
+extern c fn ReleaseOcdmKeys(keys *OcdmKeys) void as fotone_ocdm_release_keys {
+    // SAFETY: the key table contains Count initialized slots.
+    unsafe {
+        const slots = keySlots(keys)
+        const count = (*keys).Count
+        var i usize = 0
+        while i < count {
+            const key = slots + i
+            // SAFETY: this is an initialized slot in the owned table.
+            unsafe { (*key).Status = 2 }
+            i += 1
+        }
+    }
+}
+
+/// Clear the storage before destruction.
+/// SAFETY: no callers retain the key table after this call.
+extern c fn WipeOcdmKeys(keys *OcdmKeys) void as fotone_ocdm_wipe_keys {
+    // SAFETY: the table owns the entire initialized allocation.
+    unsafe { wipeOcdm(pointerCast<*u8>(keys), sizeOf<OcdmKeys>()) }
+}

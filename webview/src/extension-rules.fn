@@ -1,0 +1,187 @@
+package fotone.webview
+
+import std.json as json
+
+extern c fn extensionRuleLog(
+    domain *const u8,
+    level u32,
+    message *const u8,
+    data *void
+) void as g_log_default_handler
+
+fn extensionInvalidRule(id *const u8, name String) void {
+    const line = newRuleBuffer()
+    // SAFETY: all strings are readable for the synchronous log callback.
+    unsafe {
+        ruleRaw(line, cString("fotone extension "))
+        ruleRaw(line, id)
+        ruleRaw(line, cString(": rule set "))
+        ruleAppend(line, name)
+        ruleRaw(line, cString(": InvalidData"))
+        extensionRuleLog(null<*const u8>(), 16, storageData(line),
+            null<*void>())
+    }
+    ReleaseRuleBuffer(line)
+}
+
+/// Observe completion of an extension's optional filter compilation.
+/// SAFETY: the passed error and context are unused.
+extern c fn ExtensionRuleSaved(ok i32, errorValue *const void, data *void)
+void as fotone_extension_rule_saved {
+    discard ok
+    discard errorValue
+    discard data
+}
+
+fn extensionRuleJSON(document *void) *void {
+    // SAFETY: a live GString owns the input bytes through conversion.
+    unsafe {
+        const input = pointerCast<*RuleBuffer>(document)
+        const source = copyNativeText((*input).Data, (*input).Length)
+        return compileRuleSource(source)
+    }
+}
+
+fn saveExtensionRule(
+    list *PointerArray,
+    id *const u8,
+    name String,
+    converted *void
+) void {
+    const label = newRuleBuffer()
+    // SAFETY: SaveRule copies the ID and converted bytes before returning.
+    unsafe {
+        ruleRaw(label, cString("ext-"))
+        ruleRaw(label, id)
+        ruleByte(label, 45)
+        ruleAppend(label, name)
+        const key = devtoolsFreeString(label, 0)
+        ptrArrayAdd(list, key)
+        const buffer = pointerCast<*RuleBuffer>(converted)
+        SaveRule(null<*void>(), pointerCast<*const u8>(key),
+            (*buffer).Data, (*buffer).Length, ExtensionRuleSaved, null<*void>())
+        ReleaseRuleBuffer(converted)
+    }
+}
+
+fn loadExtensionRule(
+    list *PointerArray,
+    root *const u8,
+    id *const u8,
+    path String,
+    name String
+) void {
+    const document = newRuleBuffer()
+    if extensionAppendFile(document, root, path) != 0 {
+        ReleaseRuleBuffer(document)
+        return
+    }
+    const converted = extensionRuleJSON(document)
+    ReleaseRuleBuffer(document)
+    // SAFETY: conversion either returns an owned GString or NULL.
+    unsafe {
+        if isNull(converted) {
+            extensionInvalidRule(id, name)
+        } else { saveExtensionRule(list, id, name, converted) }
+    }
+}
+
+fn extensionRuleEnabled(&resource json.Object) bool {
+    match resource.Take("enabled") {
+        Some(flag): match flag {
+            Bool(false): false
+            _: true
+        }
+        None: true
+    }
+}
+
+fn extensionRuleResource(
+    list *PointerArray,
+    root *const u8,
+    id *const u8,
+    &resource json.Object
+) void {
+    if !extensionRuleEnabled(&resource) return
+    const path = match stringField(&resource, "path") {
+        Some(path): path
+        None: { return }
+    }
+    match stringField(&resource, "id") {
+        Some(name): { loadExtensionRule(list, root, id, path, name) }
+        None: {}
+    }
+}
+
+fn extensionRuleResources(
+    list *PointerArray,
+    root *const u8,
+    id *const u8,
+    &items json.Array
+) void {
+    while items.Len() > 0 {
+        match items.PopFront() {
+            Some(item): match item {
+                Object(values): {
+                    var resource = values
+                    extensionRuleResource(list, root, id, &resource)
+                }
+                _: {}
+            }
+            None: { break }
+        }
+    }
+}
+
+fn extensionLoadRules(
+    list *PointerArray,
+    root *const u8,
+    id *const u8,
+    &fields json.Object
+) void {
+    var dnr = match objectField(&fields, "declarative_net_request") {
+        Some(rules): rules
+        None: { return }
+    }
+    match arrayField(&dnr, "rule_resources") {
+        Some(resources): {
+            var items = resources
+            extensionRuleResources(list, root, id, &items)
+        }
+        None: {}
+    }
+}
+
+/// Remove an installed extension rule when its owning list is released.
+/// SAFETY: id is an owned, NUL-terminated GLib allocation.
+extern c fn ReleaseExtensionRule(id *void) void
+as fotone_release_extension_rule {
+    // SAFETY: RemoveRule copies the ID for any asynchronous work.
+    unsafe {
+        RemoveRule(null<*void>(), pointerCast<*const u8>(id))
+        nativeFree(id)
+    }
+}
+
+/// Load the enabled declarative filter files in manifest order.
+/// SAFETY: root and id borrow C strings; the caller owns the returned list.
+extern c fn LoadExtensionRules(manifest String, root *const u8, id *const u8)
+*PointerArray as fotone_extension_rules_load {
+    const list = ruleArray(ReleaseExtensionRule)
+    const parsed = parseExtensionJSON(manifest) else { return list }
+    match parsed {
+        Object(fields): {
+            var details = fields
+            extensionLoadRules(list, root, id, &details)
+        }
+        _: {}
+    }
+    list
+}
+
+/// Remove the rules installed for this extension.
+/// SAFETY: list is an owned array returned by LoadExtensionRules.
+extern c fn FreeExtensionRules(list *PointerArray) void
+as fotone_extension_rules_free {
+    ruleArrayFree(list)
+}

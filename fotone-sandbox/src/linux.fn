@@ -1,0 +1,99 @@
+package fotone.sandbox
+
+/// Linux sock_fprog points to an array of 64-bit sock_filter records.
+@layout(c)
+struct FilterProgram {
+    /// Number of initialized instructions.
+    Count u16
+    /// Kernel ABI pads this pointer to its natural alignment.
+    Filter *u64
+}
+
+extern c fn platformAuxValue(tag usize) usize as getauxval
+extern c fn comparePlatform(left *const void, right *const void, size usize)
+    i32 as memcmp
+extern c fn execNative(path *const u8, argv **u8) i32 as execv
+extern c fn errnoAddress() *i32 as __errno_location
+
+fn noNewPrivileges() isize {
+    // SAFETY: PR_SET_NO_NEW_PRIVS requires one followed by three zeros.
+    unsafe { return syscall("prctl", 38, 1, 0, 0, 0) }
+}
+
+fn nativeCreateRuleset(attr *const u64, size usize, flags u32) i32 {
+    // SAFETY: flags and size select the initialized prefix of attr.
+    unsafe {
+        const result = syscall("landlock_create_ruleset", attr, size, flags)
+        const status = i32.From(result) else { return -1 }
+        return status
+    }
+}
+
+fn restrictSelf(fd i32) isize {
+    // SAFETY: the live ruleset descriptor is used with reserved flags zero.
+    unsafe { return syscall("landlock_restrict_self", fd, 0) }
+}
+
+fn nativeOpenPath(path *const u8) i32 {
+    // SAFETY: path is terminated and borrowed for openat.
+    unsafe {
+        const flags = 2097152 | 524288 // O_PATH | O_CLOEXEC
+        const result = syscall("openat", -100, path, flags, 0)
+        const status = i32.From(result) else { return -1 }
+        return status
+    }
+}
+
+fn readPathType(fd i32, words *u64) isize {
+    // SAFETY: words is a writable 256-byte statx record.
+    unsafe {
+        return syscall("statx", fd, cString(""), 4096, 1, words)
+    }
+}
+
+fn nativeAddRule(fd i32, attr *const u64) i32 {
+    // SAFETY: the path rule borrows the initialized access and fd fields.
+    unsafe {
+        const result = syscall("landlock_add_rule", fd, 1, attr, 0)
+        const status = i32.From(result) else { return -1 }
+        return status
+    }
+}
+
+fn auditArch() u32 {
+    // SAFETY: AT_PLATFORM points to a kernel-supplied NUL-terminated string.
+    unsafe {
+        const platform = pointerCast<*const u8>(platformAuxValue(15))
+        if isNull(platform) { return 0 }
+        const size = nativeLength(platform)
+        if size == 6 &&
+            comparePlatform(platform, cString("x86_64"), 6) == 0 {
+            // DEVICE-FIX(x86_64): seccomp rejects a mismatched audit arch.
+            return 3221225534
+        }
+        if size == 7 &&
+            comparePlatform(platform, cString("aarch64"), 7) == 0 {
+            // DEVICE-FIX(arm64): seccomp rejects a mismatched audit arch.
+            return 3221225655
+        }
+        return 0
+    }
+}
+
+fn applyFilter(words *u64, count u16) i32 {
+    // SAFETY: seccomp copies the program and instructions before returning.
+    unsafe {
+        var program = FilterProgram { Count = count Filter = words }
+        const result = syscall("seccomp", 1, 0, pointerCast<*void>(&program))
+        const status = i32.From(result) else { return -1 }
+        return status
+    }
+}
+
+fn commandExec(argv **u8) i32 {
+    // SAFETY: argv is null-terminated and argv[0] names the command.
+    unsafe {
+        discard execNative(*argv, argv)
+        return -*errnoAddress()
+    }
+}

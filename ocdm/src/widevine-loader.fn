@@ -1,0 +1,130 @@
+package fotone.ocdm
+
+/// Process CDM state, owned by the worker.
+struct CDMLoader {
+    /// Module instance, if the factory returned one.
+    Instance *void
+    /// The module reported successful initialization.
+    Ready bool
+    /// The load failed and will not be retried.
+    Failed bool
+}
+
+extern c fn cdmOpenLibrary(path *const u8, flags i32) *void as dlopen
+extern c fn cdmSymbol(handle *void, name *const u8) *void as dlsym
+
+fn processLoader() *CDMLoader {
+    // SAFETY: the process-owned GVfs instance retains the winning loader.
+    unsafe {
+        const owner = registryOwner()
+        const key = cString("fotone-ocdm-cdm")
+        const existing = registryData(owner, key)
+        if !isNull(existing) { return pointerCast<*CDMLoader>(existing) }
+        const fresh = zeroOcdm(sizeOf<CDMLoader>())
+        if isNull(fresh) { return null<*CDMLoader>() }
+        const none = null<*void>()
+        if publishRegistry(owner, key, none, fresh, none, none) != 0 {
+            return pointerCast<*CDMLoader>(fresh)
+        }
+        ocdmFree(fresh)
+        return pointerCast<*CDMLoader>(registryData(owner, key))
+    }
+}
+
+/// Check whether a module file is available at the configured path.
+extern c fn WidevineAvailable() bool as fotone_ocdm_widevine_probe {
+    // SAFETY: the path buffer is owned by this call.
+    unsafe {
+        const path = pointerCast<*u8>(allocateOcdm(4096))
+        if isNull(path) { return false }
+        const available = WidevineLibraryPath(path, 4096) >= 0 &&
+            WidevineLibraryExists(path)
+        ocdmFree(path)
+        return available
+    }
+}
+
+fn openCDM(getHost extern c fn(i32, *void) *void) *void {
+    // SAFETY: the two versioned symbols have the module ABI signatures below.
+    unsafe {
+        const path = pointerCast<*u8>(allocateOcdm(4096))
+        if isNull(path) { return null<*void>() }
+        const library = if WidevineLibraryPath(path, 4096) < 0 {
+            null<*void>()
+        } else {
+            cdmOpenLibrary(path, 2)
+        }
+        ocdmFree(path)
+        if isNull(library) { return null<*void>() }
+        const init = cdmSymbol(library, cString("InitializeCdmModule_4"))
+        const create = cdmSymbol(library, cString("CreateCdmInstance"))
+        if isNull(init) || isNull(create) { return null<*void>() }
+        const initialize = pointerCast<extern c fn() void>(init)
+        const createInstance = pointerCast<extern c fn(
+            i32, *const u8, u32, extern c fn(i32, *void) *void, *void
+        ) *void>(create)
+        initialize()
+        return createInstance(10, cString("com.widevine.alpha"), 18,
+            getHost, null<*void>())
+    }
+}
+
+/// Load and initialize the process CDM on its worker.
+/// SAFETY: getHost uses native CDM interface 10.
+extern c fn WidevineEnsure(getHost extern c fn(i32, *void) *void) bool
+    as fotone_ocdm_widevine_ensure {
+    // SAFETY: the worker serializes all access to this loader and its CDM.
+    unsafe {
+        const state = processLoader()
+        if isNull(state) { return false }
+        if !isNull((*state).Instance) { return (*state).Ready }
+        if (*state).Failed { return false }
+        (*state).Failed = true
+        const cdm = openCDM(getHost)
+        if isNull(cdm) { return false }
+        (*state).Instance = cdm
+        const method = cdmMethod(cdm, 0)
+        const init = pointerCast<extern c fn(*void, bool, bool, bool) void>(
+            method
+        )
+        (*state).Failed = false
+        init(cdm, false, true, false)
+        return (*state).Ready
+    }
+}
+
+/// Record the module's initialization callback on the CDM worker.
+extern c fn WidevineInitialized(ok bool) void
+    as fotone_ocdm_widevine_initialized {
+    // SAFETY: the callback updates the process loader on the CDM worker.
+    unsafe {
+        const state = processLoader()
+        if isNull(state) { return }
+        *state = CDMLoader {
+            Instance = (*state).Instance Ready = ok Failed = !ok
+        }
+    }
+}
+
+/// Borrow the current instance on the CDM worker.
+/// SAFETY: dereference the instance only on its worker.
+extern c fn WidevineInstance() *void as fotone_ocdm_widevine_instance {
+    // SAFETY: only the CDM worker reads or updates the instance.
+    unsafe {
+        const state = processLoader()
+        if isNull(state) { return null<*void>() }
+        return (*state).Instance
+    }
+}
+
+/// Deliver a timer to the loaded instance on the CDM worker.
+fn widevineFireTimer(context *void) void {
+    // SAFETY: slot eight is TimerExpired in CDM interface 10.
+    unsafe {
+        const cdm = WidevineInstance()
+        if isNull(cdm) { return }
+        const method = cdmMethod(cdm, 8)
+        const expired = pointerCast<extern c fn(*void, *void) void>(method)
+        expired(cdm, context)
+    }
+}

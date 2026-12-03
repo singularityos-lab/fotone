@@ -1,0 +1,50 @@
+package fotone.webapp
+
+extern c fn webviewDisplay() *void as sit_web_view_get_display
+extern c fn wrapView(web *void) *void as sit_web_view_new_with_web_view
+extern c fn createView(display *void, session *void) *void
+as fotone_webapp_create_view
+extern c fn copyViewID(id *const u8) *u8 as g_strdup
+extern c fn setViewData(
+    web *void,
+    key *const u8,
+    value *u8,
+    release extern c fn(*u8) void
+) void as g_object_set_data_full
+extern c fn viewUri(web *void) *const u8 as webkit_web_view_get_uri
+extern c fn unref(object *void) void as g_object_unref
+
+/// Create a WebView with an app-local network session.
+/// SAFETY: id is a readable, NUL-terminated application ID.
+extern c fn OpenAppView(id *const u8) *void as fotone_webapp_open {
+    // SAFETY: the constructed view retains the session; wrapping retains web.
+    unsafe {
+        const session = Session(id)
+        const web = createView(webviewDisplay(), session)
+        setViewData(web, cString("fotone-app-id"), copyViewID(id), free)
+        const widget = wrapView(web)
+        unref(web)
+        if !isNull(session) { unref(session) }
+        return widget
+    }
+}
+
+/// Install the current page as a desktop app.
+/// SAFETY: web is null or live, name is terminated, and error is null or a
+/// pointer to a null-initialized GError pointer.
+extern c fn InstallAppView(web *void, name *const u8, error *void)
+*u8 as fotone_webapp_install_view {
+    // SAFETY: the view owns URI and PageIcon returns an owned reference.
+    unsafe {
+        if isNull(web) return null<*u8>()
+        const uri = viewUri(web)
+        if isNull(uri) return null<*u8>()
+        const id = AppId(uri)
+        if isNull(id) return null<*u8>()
+        const icon = PageIcon(web)
+        const file = Install(id, name, uri, icon, error)
+        if !isNull(icon) { unref(icon) }
+        free(id)
+        return file
+    }
+}

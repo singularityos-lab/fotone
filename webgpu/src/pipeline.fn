@@ -1,0 +1,475 @@
+package fotone.webgpu
+
+extern c fn pipelineArena(free extern c fn(*void) void) *void
+    as g_ptr_array_new_with_free_func
+extern c fn pipelineArenaKeep(arena *void, allocation *void) void
+    as g_ptr_array_add
+extern c fn pipelineArenaRelease(arena *void) void as g_ptr_array_unref
+
+extern c fn computeNativeAsync(
+    proc *void,
+    device *void,
+    desc *void,
+    request *void
+) void as fotone_webgpu_compute_native_async
+extern c fn renderNativeAsync(
+    proc *void,
+    device *void,
+    desc *void,
+    request *void
+) void as fotone_webgpu_render_native_async
+
+fn arenaEntries(arena *void, count usize, width usize) *void {
+    const storage = allocateBindingEntries(count, width)
+    if !isNull(storage) { pipelineArenaKeep(arena, storage) }
+    storage
+}
+
+fn nativeConstants(arena *void, input *const void, count usize) *void {
+    // SAFETY: native constants borrow the descriptor strings for one call.
+    unsafe {
+        const length = bindingCount(input, count)
+        const storage = arenaEntries(arena, length, sizeOf<DawnConstantEntry>())
+        if isNull(storage) { return storage }
+        const src = pointerCast<*const WebKitConstantEntry>(input)
+        const dst = pointerCast<*DawnConstantEntry>(storage)
+        var index usize = 0
+        while index < length {
+            const item = *(src + index)
+            *(dst + index) = DawnConstantEntry {
+                NextInChain = null<*void>() Key = dawnText(item.Key)
+                Value = item.Value
+            }
+            index += 1
+        }
+        return storage
+    }
+}
+
+fn computeDescriptor(arena *void, value WebKitComputePipelineDescriptor)
+    DawnComputePipelineDescriptor {
+    // SAFETY: Dawn borrows descriptor strings, constants and retained handles.
+    unsafe {
+        const item = value.Compute
+        return DawnComputePipelineDescriptor {
+            NextInChain = null<*void>() Label = dawnText(value.Label)
+            Layout = value.Layout
+            Compute = DawnComputeState {
+                NextInChain = null<*void>() Module = NativeShader(item.Module)
+                EntryPoint = dawnText(item.EntryPoint)
+                ConstantCount = item.ConstantCount
+
+                Constants = nativeConstants(
+                    arena, item.Constants, item.ConstantCount
+                )
+            }
+        }
+    }
+}
+
+fn nativeVertexAttributes(arena *void, input *const void, count usize) *void {
+    // SAFETY: the source descriptor owns enough records for the supplied count.
+    unsafe {
+        const storage = arenaEntries(
+            arena, count, sizeOf<DawnVertexAttribute>()
+        )
+        if isNull(storage) { return storage }
+        const src = pointerCast<*const WebKitVertexAttribute>(input)
+        const dst = pointerCast<*DawnVertexAttribute>(storage)
+        var index usize = 0
+        while index < count {
+            const item = *(src + index)
+            *(dst + index) = DawnVertexAttribute {
+                NextInChain = null<*void>()
+                Format = convertVertexFormat(item.Format)
+                Offset = item.Offset ShaderLocation = item.ShaderLocation
+            }
+            index += 1
+        }
+        return storage
+    }
+}
+
+fn nativeVertexBuffers(arena *void, input *const void, count usize) *void {
+    // SAFETY: the source descriptor owns enough records for the supplied count.
+    unsafe {
+        const storage = arenaEntries(
+            arena, count, sizeOf<DawnVertexBufferLayout>()
+        )
+        if isNull(storage) { return storage }
+        const src = pointerCast<*const WebKitVertexBufferLayout>(input)
+        const dst = pointerCast<*DawnVertexBufferLayout>(storage)
+        var index usize = 0
+        while index < count {
+            const item = *(src + index)
+            const length = bindingCount(item.Attributes, item.AttributeCount)
+            const attributes = nativeVertexAttributes(
+                arena, item.Attributes, length
+            )
+            const actual usize = if isNull(attributes) { 0 } else { length }
+            *(dst + index) = DawnVertexBufferLayout {
+                NextInChain = null<*void>()
+                StepMode = convertVertexStepMode(item.StepMode)
+                ArrayStride = item.ArrayStride
+                AttributeCount = actual Attributes = attributes
+            }
+            index += 1
+        }
+        return storage
+    }
+}
+
+fn nativeVertexState(arena *void, value WebKitVertexState) DawnVertexState {
+    // SAFETY: the arena owns native descriptor vectors through creation.
+    unsafe {
+        const count = bindingCount(value.Buffers, value.BufferCount)
+        const buffers = nativeVertexBuffers(arena, value.Buffers, count)
+        const actual usize = if isNull(buffers) { 0 } else { count }
+        return DawnVertexState {
+            NextInChain = null<*void>() Module = NativeShader(value.Module)
+            EntryPoint = dawnText(value.EntryPoint)
+            ConstantCount = value.ConstantCount
+
+            Constants = nativeConstants(
+                arena, value.Constants, value.ConstantCount
+            )
+            BufferCount = actual Buffers = buffers
+        }
+    }
+}
+
+fn nativeStencil(value WebKitStencilFaceState) DawnStencilFaceState {
+    DawnStencilFaceState {
+        Compare = convertCompareFunction(value.Compare)
+        FailOp = convertStencilOperation(value.FailOp)
+        DepthFailOp = convertStencilOperation(value.DepthFailOp)
+        PassOp = convertStencilOperation(value.PassOp)
+    }
+}
+
+fn nativeOptionalBool(value OptionalU32) u32 {
+    if !value.Engaged { return 2 }
+    if value.Value != 0 { 1 } else { 0 }
+}
+
+fn nativeDepthStencil(arena *void, input *const void) *void {
+    // SAFETY: a present descriptor and its pointed record are live.
+    unsafe {
+        if isNull(input) { return null<*void>() }
+        const storage = arenaEntries(arena, 1, sizeOf<DawnDepthStencilState>())
+        if isNull(storage) { return storage }
+        const value = *pointerCast<*const WebKitDepthStencilState>(input)
+        *pointerCast<*DawnDepthStencilState>(storage) = DawnDepthStencilState {
+            NextInChain = null<*void>() Format = dawnTextureFormat(value.Format)
+            DepthWriteEnabled = nativeOptionalBool(value.DepthWriteEnabled)
+            DepthCompare = convertCompareFunction(value.DepthCompare)
+            StencilFront = nativeStencil(value.StencilFront)
+            StencilBack = nativeStencil(value.StencilBack)
+            StencilReadMask = value.StencilReadMask
+            StencilWriteMask = value.StencilWriteMask
+            DepthBias = value.DepthBias
+            DepthBiasSlopeScale = value.DepthBiasSlopeScale
+            DepthBiasClamp = value.DepthBiasClamp
+        }
+        return storage
+    }
+}
+
+fn nativeBlendComponent(value WebKitBlendComponent) DawnBlendComponent {
+    DawnBlendComponent {
+        Operation = convertBlendOperation(value.Operation)
+        SrcFactor = convertBlendFactor(value.SrcFactor)
+        DstFactor = convertBlendFactor(value.DstFactor)
+    }
+}
+
+fn nativeBlend(arena *void, input *const void) *void {
+    // SAFETY: a present descriptor and its pointed record are live.
+    unsafe {
+        if isNull(input) { return null<*void>() }
+        const storage = arenaEntries(arena, 1, sizeOf<DawnBlendState>())
+        if isNull(storage) { return storage }
+        const value = *pointerCast<*const WebKitBlendState>(input)
+        *pointerCast<*DawnBlendState>(storage) = DawnBlendState {
+            Color = nativeBlendComponent(value.Color)
+            Alpha = nativeBlendComponent(value.Alpha)
+        }
+        return storage
+    }
+}
+
+fn nativeColorTargets(arena *void, input *const void, count usize) *void {
+    // SAFETY: the source descriptor owns enough records for the supplied count.
+    unsafe {
+        const storage = arenaEntries(
+            arena, count, sizeOf<DawnColorTargetState>()
+        )
+        if isNull(storage) { return storage }
+        const src = pointerCast<*const WebKitColorTargetState>(input)
+        const dst = pointerCast<*DawnColorTargetState>(storage)
+        var index usize = 0
+        while index < count {
+            const value = *(src + index)
+            *(dst + index) = DawnColorTargetState {
+                NextInChain = null<*void>()
+                Format = dawnTextureFormat(value.Format)
+                Blend = nativeBlend(arena, value.Blend)
+                WriteMask = u64.From(value.WriteMask)
+            }
+            index += 1
+        }
+        return storage
+    }
+}
+
+fn nativeFragment(arena *void, input *const void) *void {
+    // SAFETY: Dawn borrows arrays and shader through pipeline creation.
+    unsafe {
+        if isNull(input) { return null<*void>() }
+        const storage = arenaEntries(arena, 1, sizeOf<DawnFragmentState>())
+        if isNull(storage) { return storage }
+        const value = *pointerCast<*const WebKitFragmentState>(input)
+        const count = bindingCount(value.Targets, value.TargetCount)
+        const targets = nativeColorTargets(arena, value.Targets, count)
+        const actual usize = if isNull(targets) { 0 } else { count }
+        *pointerCast<*DawnFragmentState>(storage) = DawnFragmentState {
+            NextInChain = null<*void>() Module = NativeShader(value.Module)
+            EntryPoint = dawnText(value.EntryPoint)
+            ConstantCount = value.ConstantCount
+
+            Constants = nativeConstants(
+                arena, value.Constants, value.ConstantCount
+            )
+            TargetCount = actual Targets = targets
+        }
+        return storage
+    }
+}
+
+fn renderDescriptor(arena *void, value WebKitRenderPipelineDescriptor)
+    DawnRenderPipelineDescriptor {
+    // SAFETY: the arena owns native descriptor vectors through creation.
+    unsafe {
+        const primitive = value.Primitive
+        const samples = value.Multisample
+        return DawnRenderPipelineDescriptor {
+            NextInChain = null<*void>() Label = dawnText(value.Label)
+            Layout = value.Layout
+            Vertex = nativeVertexState(arena, value.Vertex)
+            Primitive = DawnPrimitiveState {
+                NextInChain = null<*void>()
+                Topology = convertPrimitiveTopology(primitive.Topology)
+
+                StripIndexFormat = convertIndexFormat(
+                    primitive.StripIndexFormat
+                )
+                FrontFace = convertFrontFace(primitive.FrontFace)
+                CullMode = convertCullMode(primitive.CullMode)
+                UnclippedDepth = primitive.UnclippedDepth
+            }
+            DepthStencil = nativeDepthStencil(arena, value.DepthStencil)
+            Multisample = DawnMultisampleState {
+                NextInChain = null<*void>()
+                Count = samples.Count Mask = samples.Mask
+                AlphaToCoverageEnabled = samples.AlphaToCoverageEnabled
+            }
+            Fragment = nativeFragment(arena, value.Fragment)
+        }
+    }
+}
+
+/// Create a Dawn compute pipeline using a WebKit descriptor.
+/// SAFETY: the device, shader, and descriptor remain live through creation.
+extern c fn DeviceCreateComputePipeline(
+    device *void,
+    desc *WebKitComputePipelineDescriptor
+) *void as wgpuDeviceCreateComputePipeline {
+    // SAFETY: Dawn borrows descriptor records only during the call.
+    unsafe {
+        const arena = pipelineArena(releaseBlock)
+        var native = computeDescriptor(arena, *desc)
+        const name = cString("wgpuDeviceCreateComputePipeline")
+        const create = pointerCast<extern c fn(
+            *void, &DawnComputePipelineDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        const result = create(bufferNativeDevice(device), &native)
+        pipelineArenaRelease(arena)
+        return result
+    }
+}
+
+/// Create a Dawn render pipeline using a WebKit descriptor.
+/// SAFETY: the device, shaders, and descriptor remain live through creation.
+extern c fn DeviceCreateRenderPipeline(
+    device *void,
+    desc *WebKitRenderPipelineDescriptor
+) *void as wgpuDeviceCreateRenderPipeline {
+    // SAFETY: Dawn borrows descriptor records only during the call.
+    unsafe {
+        const arena = pipelineArena(releaseBlock)
+        var native = renderDescriptor(arena, *desc)
+        const name = cString("wgpuDeviceCreateRenderPipeline")
+        const create = pointerCast<extern c fn(
+            *void, &DawnRenderPipelineDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        const result = create(bufferNativeDevice(device), &native)
+        pipelineArenaRelease(arena)
+        return result
+    }
+}
+
+/// Pending Dawn pipeline request and WebKit completion state.
+@layout(c)
+struct PipelineRequest {
+    /// Event instance kept alive while Dawn handles the request.
+    Instance *void
+    /// WebKit completion function.
+    Callback *void
+    /// WebKit callback context.
+    Data *void
+    /// Matching Dawn release procedure name.
+    ReleaseName *const u8
+    /// Ownership of the native handle before delivery.
+    Native *void
+    /// Mapped WebKit completion status.
+    Status u32
+    /// Owned WebKit diagnostic string.
+    Message WTString
+}
+
+extern c fn pipelineDeliver(raw *void) void as fotone_webgpu_pipeline_deliver {
+    // SAFETY: the live completion owns the handle and diagnostic string.
+    unsafe {
+        const request = pointerCast<*PipelineRequest>(raw)
+        const value = *request
+        if isNull(value.Callback) { return }
+        const callback = pointerCast<extern c fn(
+            u32, *void, &WTString, *void
+        ) void>(value.Callback)
+        (*request).Native = null<*void>()
+        var message = value.Message
+        callback(value.Status, value.Native, &message, value.Data)
+    }
+}
+
+extern c fn pipelineDispose(raw *void) void as fotone_webgpu_pipeline_dispose {
+    // SAFETY: disposal owns all payload storage and an undelivered handle.
+    unsafe {
+        const value = *pointerCast<*PipelineRequest>(raw)
+        if !isNull(value.Native) {
+            callDawnObject(value.Native, value.ReleaseName)
+        }
+        var message = value.Message
+        WTFDrop(&message)
+        releaseBlock(raw)
+    }
+}
+
+fn updatePipelineRequest(
+    &request PipelineRequest,
+    status u32,
+    result *void,
+    data *const u8,
+    length usize
+) void {
+    // SAFETY: the UTF-8 data is only borrowed for the synchronous copy.
+    unsafe {
+        var resultStatus u32 = 5
+        if status == 1 { resultStatus = 0 }
+        if status == 3 { resultStatus = 1 }
+        if status == 4 { resultStatus = 2 }
+        request.Status = resultStatus
+        request.Native = result
+        const size = nativeMessageLength(data, length)
+        WTFFromUTF8(&request.Message, data, size)
+    }
+}
+
+/// Deliver the single native pipeline response to the WebKit scheduler.
+/// SAFETY: raw is the retained request passed when registering with Dawn.
+extern c fn PipelineReady(
+    status u32,
+    result *void,
+    data *const u8,
+    length usize,
+    raw *void
+) void as fotone_webgpu_pipeline_ready {
+    // SAFETY: end processing before giving up the request's instance reference.
+    unsafe {
+        const request = pointerCast<*PipelineRequest>(raw)
+        const instance = pointerCast<*GPUInstance>((*request).Instance)
+        updatePipelineRequest(&(*request), status, result, data, length)
+        deliverGPU(InstanceSchedule(instance), raw,
+            pipelineDeliver, pipelineDispose)
+        InstanceEnd(instance)
+        InstanceRelease(instance)
+    }
+}
+
+fn pipelineRequest(
+    device *void,
+    callback *void,
+    data *void,
+    releaseName *const u8
+) *void {
+    // SAFETY: keep the instance alive until the single Dawn completion.
+    unsafe {
+        const raw = allocateBlock(sizeOf<PipelineRequest>())
+        if isNull(raw) { return raw }
+        const instance = bufferInstance(device)
+        *pointerCast<*PipelineRequest>(raw) = PipelineRequest {
+            Instance = instance Callback = callback Data = data
+            ReleaseName = releaseName Native = null<*void>() Status = 5
+            Message = WTString { Impl = null<*void>() }
+        }
+        InstanceRef(instance)
+        InstanceBegin(instance)
+        return raw
+    }
+}
+
+/// Request asynchronous compute pipeline creation.
+/// SAFETY: device, descriptor, and shader stay live through registration.
+extern c fn DeviceCreateComputePipelineAsync(
+    device *void,
+    desc *WebKitComputePipelineDescriptor,
+    callback *void,
+    data *void
+) void as wgpuDeviceCreateComputePipelineAsync {
+    // SAFETY: Dawn copies descriptors when registering the native request.
+    unsafe {
+        const request = pipelineRequest(device, callback, data,
+            cString("wgpuComputePipelineRelease"))
+        if isNull(request) { return }
+        const arena = pipelineArena(releaseBlock)
+        var native = computeDescriptor(arena, *desc)
+        const name = cString("wgpuDeviceCreateComputePipelineAsync")
+        computeNativeAsync(
+            requiredBufferSymbol(name), bufferNativeDevice(device),
+            pointerCast<*void>(&native), request)
+        pipelineArenaRelease(arena)
+    }
+}
+
+/// Request asynchronous render pipeline creation.
+/// SAFETY: device, descriptor, and shaders stay live through registration.
+extern c fn DeviceCreateRenderPipelineAsync(
+    device *void,
+    desc *WebKitRenderPipelineDescriptor,
+    callback *void,
+    data *void
+) void as wgpuDeviceCreateRenderPipelineAsync {
+    // SAFETY: Dawn copies descriptors when registering the native request.
+    unsafe {
+        const request = pipelineRequest(device, callback, data,
+            cString("wgpuRenderPipelineRelease"))
+        if isNull(request) { return }
+        const arena = pipelineArena(releaseBlock)
+        var native = renderDescriptor(arena, *desc)
+        const name = cString("wgpuDeviceCreateRenderPipelineAsync")
+        renderNativeAsync(
+            requiredBufferSymbol(name), bufferNativeDevice(device),
+            pointerCast<*void>(&native), request)
+        pipelineArenaRelease(arena)
+    }
+}

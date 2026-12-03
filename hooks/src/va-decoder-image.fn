@@ -1,0 +1,107 @@
+package fotone.hooks
+
+/// Writable I420 planes selected by the caller.
+struct VaDecodedPlanes {
+    /// Luma output.
+    Y *u8
+    /// Chroma U output.
+    U *u8
+    /// Chroma V output.
+    V *u8
+    /// Luma row stride.
+    StrideY usize
+    /// U row stride.
+    StrideU usize
+    /// V row stride.
+    StrideV usize
+}
+
+fn mapDecodedVaImage(&d VaDecoder, buffer u32, &data VaMapping) bool {
+    // SAFETY: data borrows one writable pointer slot.
+    unsafe {
+        const map = pointerCast<extern c fn(*void, u32, &VaMapping) i32>(
+            vaEntry(d.Loader, 14))
+        return map(d.Display, buffer, &data) == 0
+    }
+}
+
+fn copyDecodedVaImage(
+    &d VaDecoder,
+    image *const u8,
+    data *void,
+    planes VaDecodedPlanes
+) bool {
+    if isNull(data) return false
+    const luma = usize.From(readVaWord(image, 80))
+    const chroma = usize.From(readVaWord(image, 84))
+    if chroma < luma return false
+    var layout = VaPixels { Chroma = chroma - luma
+        PitchY = usize.From(readVaWord(image, 68))
+        PitchUv = usize.From(readVaWord(image, 72))
+        Width = usize.From(d.Width) Height = usize.From(d.Height)
+        Left = usize.From(d.Left) Top = usize.From(d.Top)
+        StrideY = planes.StrideY StrideU = planes.StrideU
+        StrideV = planes.StrideV }
+    // SAFETY: the mapped source and caller's output planes are disjoint.
+    unsafe {
+        const source = pointerCast<*const u8>(data) + luma
+        DownloadVaPixels(source, planes.Y, planes.U, planes.V, &layout)
+        return true
+    }
+}
+
+fn readDecodedVaImage(
+    &d VaDecoder,
+    image *const u8,
+    planes VaDecodedPlanes
+) bool {
+    if readVaWord(image, 4) != 842094158 return false
+    const buffer = readVaWord(image, 52)
+    // SAFETY: the driver owns the image through map and unmap.
+    unsafe {
+        var data = VaMapping { Value = null<*void>() }
+        if !mapDecodedVaImage(&d, buffer, &data) return false
+        const copied = copyDecodedVaImage(&d, image, data.Value, planes)
+        destroyVaId(d.Loader, d.Display, buffer, 15)
+        return copied
+    }
+}
+
+fn deriveDecodedVaImage(&d VaDecoder, image *u8, planes VaDecodedPlanes) bool {
+    if d.Output == 4294967295 return false
+    // SAFETY: the work record contains room for the VAImage result.
+    unsafe {
+        const derive = pointerCast<extern c fn(*void, u32, *u8) i32>(
+            vaEntry(d.Loader, 20))
+        if derive(d.Display, d.Output, image) != 0 return false
+        const copied = readDecodedVaImage(&d, image, planes)
+        destroyVaId(d.Loader, d.Display, readVaWord(image, 0), 21)
+        return copied
+    }
+}
+
+/// Copy the last decoded VA image to the caller's I420 planes.
+/// SAFETY: the caller holds the decoder and all writable planes for the call.
+extern c fn DownloadVaFrame(
+    handle *void,
+    y *u8,
+    strideY i32,
+    u *u8,
+    strideU i32,
+    v *u8,
+    strideV i32
+) i32 as fotone_vadec_frame {
+    const pitchY = usize.From(strideY) else { return -1 }
+    const pitchU = usize.From(strideU) else { return -1 }
+    const pitchV = usize.From(strideV) else { return -1 }
+    const planes = VaDecodedPlanes { Y = y U = u V = v StrideY = pitchY
+        StrideU = pitchU StrideV = pitchV }
+    // SAFETY: the slice scratch record is idle during frame readback.
+    unsafe {
+        const d = pointerCast<*VaDecoder>(handle)
+        const storage = vaDecodeWorkBytes(decoderWork(d))
+        const image = storage + offsetOf<VaDecodeWork>("Slice")
+        if deriveDecodedVaImage(&(*d), image, planes) return 0
+        return -1
+    }
+}

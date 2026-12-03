@@ -10,16 +10,6 @@ struct PortalEntry {
     ID *const u8
 }
 
-extern c fn portalLookup(table *const u8, id *const u8, app *const u8) i32
-as fotone_portal_permission_lookup
-extern c fn portalStore(
-    table *const u8,
-    id *const u8,
-    app *const u8,
-    value *const u8,
-    timestamp bool
-) void as fotone_portal_permission_store
-
 fn permissionEntry(kind u8) PortalEntry {
     // SAFETY: all table and ID names are terminated string literals.
     unsafe {
@@ -54,9 +44,7 @@ extern c fn PermissionValue(first String) i32
 
 fn permissionLookup(app *const u8, kind u8) i32 {
     if kind < 1 || kind > 4 return -1
-    const entry = permissionEntry(kind)
-    // SAFETY: the synchronous portal lookup borrows the application ID.
-    unsafe { return portalLookup(entry.Table, entry.ID, app) }
+    portalLookup(permissionEntry(kind), app)
 }
 
 /// Combine portal decisions for the requested permissions.
@@ -87,6 +75,6 @@ as fotone_webview_store_permission {
             value = cString("NONE")
             if allow { value = cString("EXACT") }
         }
-        portalStore(entry.Table, entry.ID, app, value, location)
+        portalStore(entry, app, value, location)
     }
 }

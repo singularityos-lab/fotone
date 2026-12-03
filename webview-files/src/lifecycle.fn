@@ -1,0 +1,201 @@
+package fotone.files
+
+/// Flags supplied by the selected GTK dialog.
+struct PickerOptions {
+    /// Whether the open dialog accepts multiple files.
+    Multiple bool
+    /// Whether the reply uses a list of handles.
+    Wrap bool
+    /// Whether selected handles can write.
+    Write bool
+}
+
+/// State owned by one asynchronous Files request.
+struct Call {
+    /// Retained WebKit view.
+    Web *void
+    /// Retained script message reply.
+    Reply *void
+    /// Retained JavaScript context.
+    Context *void
+    /// JSON text owned by the call.
+    RequestText *u8
+    /// Grant owner for the lifetime of the retained view.
+    Owner usize
+    /// Selection options for an active picker.
+    Picker PickerOptions
+    /// Grant to update if the user approves the permission prompt.
+    ID usize
+}
+
+extern c fn retainObject(object *void) *void as g_object_ref
+extern c fn retainReply(reply *void) *void as webkit_script_message_reply_ref
+extern c fn releaseReply(reply *void) void as webkit_script_message_reply_unref
+extern c fn contextOf(value *void) *void as jsc_value_get_context
+extern c fn requestText(value *void) *u8 as jsc_value_to_string
+extern c fn jscString(context *void, text *const u8)
+    *void as jsc_value_new_string
+extern c fn returnReply(reply *void, value *void)
+    void as webkit_script_message_reply_return_value
+extern c fn newTask(
+    source *void,
+    cancellable *void,
+    callback extern c fn(*void, *void, *Call) void,
+    call *Call
+) *void as g_task_new
+extern c fn setTaskData(
+    pending *void,
+    call *Call,
+    destroy extern c fn(*u8) void
+) void as g_task_set_task_data
+extern c fn runTask(
+    pending *void,
+    worker extern c fn(*void, *void, *Call, *void) void
+) void as g_task_run_in_thread
+extern c fn taskReturn(
+    pending *void,
+    result *u8,
+    destroy extern c fn(*u8) void
+) void as g_task_return_pointer
+extern c fn taskResult(pending *void, errorOut *void)
+    *u8 as g_task_propagate_pointer
+
+/// Retain the objects and materialize the text for the asynchronous request.
+/// SAFETY: web, reply and value are live objects on their owning thread.
+extern c fn BeginCall(web *void, reply *void, value *void, owner usize)
+    *Call as fotone_files_begin_call {
+    // SAFETY: the allocator returns aligned storage for Call.
+    unsafe {
+        const call = pointerCast<*Call>(allocate(sizeOf<Call>()))
+        *call = Call {
+            Web = retainObject(web)
+            Reply = retainReply(reply)
+            Context = retainObject(contextOf(value))
+            RequestText = requestText(value)
+            Owner = owner
+            Picker = PickerOptions {
+                Multiple = false Wrap = false Write = false
+            }
+            ID = 0
+        }
+        return call
+    }
+}
+
+/// Borrow the JSON request while the native parser inspects it.
+/// SAFETY: call is live; the returned string cannot outlive it.
+extern c fn CallText(call *Call) *const u8 as fotone_files_call_text {
+    // SAFETY: the call owns the text until it answers.
+    unsafe { return (*call).RequestText }
+}
+
+/// Set picker flags before starting a dialog.
+/// SAFETY: call is live and no worker or dialog has been scheduled.
+extern c fn ConfigurePicker(call *Call, multiple bool, wrapped bool, write bool)
+    void as fotone_files_configure_picker {
+    // SAFETY: the caller holds exclusive access on the UI thread.
+    unsafe {
+        (*call).Picker = PickerOptions {
+            Multiple = multiple Wrap = wrapped Write = write
+        }
+    }
+}
+
+/// Read the open dialog's selection mode.
+/// SAFETY: call is live and the flags have been initialized.
+extern c fn Multiple(call *Call) bool as fotone_files_multiple {
+    // SAFETY: the picker callback holds the live call.
+    unsafe { return (*call).Picker.Multiple }
+}
+
+fn answer(call *Call, json *u8) void {
+    // SAFETY: this terminal path consumes both the call and JSON reply.
+    unsafe {
+        const value = jscString((*call).Context, json)
+        returnReply((*call).Reply, value)
+        releaseReply((*call).Reply)
+        releaseObject((*call).Context)
+        releaseObject((*call).Web)
+        freePath((*call).RequestText)
+        freePath(pointerCast<*u8>(call))
+        releaseObject(value)
+        freePath(json)
+    }
+}
+
+/// Respond once with a parse failure and release the request.
+/// SAFETY: call is live and no worker or dialog owns it.
+extern c fn BadRequest(call *Call) void as fotone_files_bad_request {
+    answer(call, invalidRequest())
+}
+
+/// Consume a picker selection and finish its script reply.
+/// SAFETY: call is live; model is null or an owned list of GFiles.
+extern c fn CompletePicker(call *Call, model *void, directory bool)
+    void as fotone_files_complete_picker {
+    // SAFETY: the call supplies its stored flags and owner on the UI thread.
+    unsafe {
+        const json = Picked((*call).Owner, model, directory,
+            (*call).Picker.Write, (*call).Picker.Wrap)
+        answer(call, json)
+    }
+}
+
+/// Remember the grant associated with a pending write prompt.
+/// SAFETY: call is live and the alert dialog has yet to start.
+extern c fn ConfigurePermission(call *Call, id usize)
+    void as fotone_files_configure_permission {
+    // SAFETY: the call is exclusively held by the receiver.
+    unsafe { (*call).ID = id }
+}
+
+/// Update the approved grant and run the original operation.
+/// SAFETY: call is live and this is the terminal callback of its dialog.
+extern c fn PermitReply(call *Call, accepted bool)
+    void as fotone_files_permit_reply {
+    // SAFETY: the alert callback owns the call until the pending takes it.
+    unsafe {
+        if accepted { AllowWrite((*call).Owner, (*call).ID) }
+        StartTask(call)
+    }
+}
+
+/// Run the file request in the GTask worker and return its owned JSON.
+/// SAFETY: pending and call are live for the duration of the worker.
+extern c fn Work(
+    pending *void,
+    source *void,
+    call *Call,
+    cancellable *void
+) void as fotone_files_work {
+    discard source
+    discard cancellable
+    // SAFETY: pending completion consumes the result after this worker returns.
+    unsafe {
+        const result = HandleRequest((*call).Owner, (*call).RequestText)
+        taskReturn(pending, result, freePath)
+    }
+}
+
+/// Deliver the worker reply on the main context and release the request.
+/// SAFETY: pending has completed and call is live until this callback.
+extern c fn Worked(source *void, pending *void, call *Call)
+    void as fotone_files_worked {
+    discard source
+    // SAFETY: GTask transfers ownership of its result to this callback.
+    unsafe { answer(call, taskResult(pending, null<*void>())) }
+}
+
+/// Schedule the request on GTask and transfer it to the completion callback.
+/// SAFETY: call is live on the owning thread and has no other pending owner.
+extern c fn StartTask(call *Call) void as fotone_files_start_task {
+    // SAFETY: the completion callback owns call; task data only borrows it.
+    unsafe {
+        const unused = null<*void>()
+        const noDestroy = pointerCast<extern c fn(*u8) void>(unused)
+        const pending = newTask(unused, unused, Worked, call)
+        setTaskData(pending, call, noDestroy)
+        runTask(pending, Work)
+        releaseObject(pending)
+    }
+}

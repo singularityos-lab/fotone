@@ -1,0 +1,289 @@
+package fotone.dns
+
+/// Process-wide resolver state retained by the local GVfs object.
+@layout(c)
+struct DNSState {
+    /// Registered FotoneResolver GType.
+    Type usize
+    /// Once flag for default resolver installation.
+    Installed usize
+    /// Zero-initialized GMutex storage.
+    Mutex usize
+    /// Hash table protected by the mutex.
+    Cache *void
+}
+
+/// DNS cache key owned by the hash table.
+@layout(c)
+struct DNSKey {
+    /// Terminated hostname.
+    Host *const u8
+    /// Requested address family flags.
+    Flags u32
+}
+
+/// Native GList node.
+@layout(c)
+struct DNSNode {
+    /// Borrowed GInetAddress while the list is live.
+    Data *void
+    /// Next node.
+    Next *void
+    /// Previous node.
+    Previous *void
+}
+
+/// Cached reference-counted addresses and monotonic deadline.
+@layout(c)
+struct DNSRecord {
+    /// Owned list of addresses.
+    Addresses *DNSNode
+    /// Expiration in nanoseconds.
+    Expires u64
+}
+
+/// Native Linux timespec used with CLOCK_MONOTONIC.
+@layout(c)
+struct DNSTime {
+    /// Seconds since the monotonic clock origin.
+    Seconds isize
+    /// Remaining nanoseconds.
+    Nanoseconds isize
+}
+
+extern c fn stateOwner() *void as g_vfs_get_local
+extern c fn objectData(owner *void, key *const u8) *void as g_object_get_data
+extern c fn publishState(
+    owner *void,
+    key *const u8,
+    previous *void,
+    value *void,
+    destroy *void,
+    originalDestroy *void
+) i32 as g_object_replace_data
+
+extern c fn allocate(bytes usize) *void as g_malloc
+extern c fn zeroAllocate(bytes usize) *void as g_malloc0
+extern c fn free(value *void) void as g_free
+extern c fn reference(value *void) *void as g_object_ref
+extern c fn release(value *void) void as g_object_unref
+extern c fn duplicate(value *const u8) *u8 as g_strdup
+extern c fn strHash(value *const u8) u32 as g_str_hash
+extern c fn strEqual(left *const u8, right *const u8) i32 as g_str_equal
+extern c fn mutexLock(slot *usize) void as g_mutex_lock
+extern c fn mutexUnlock(slot *usize) void as g_mutex_unlock
+extern c fn removeAll(table *void) void as g_hash_table_remove_all
+extern c fn hashCount(table *void) u32 as g_hash_table_size
+extern c fn findRecord(table *void, &key DNSKey) *const DNSRecord
+    as g_hash_table_lookup
+extern c fn replaceRecord(table *void, key *DNSKey, record *DNSRecord) i32
+    as g_hash_table_replace
+extern c fn newTable(
+    hash extern c fn(*const DNSKey) u32,
+    equal extern c fn(*const DNSKey, *const DNSKey) i32,
+    freeKey extern c fn(*DNSKey) void,
+    freeValue extern c fn(*DNSRecord) void
+) *void as g_hash_table_new_full
+
+extern c fn clockGet(kind i32, &time DNSTime) i32 as clock_gettime
+extern c fn copyList(
+    list *DNSNode,
+    copy extern c fn(*void, *void) *void,
+    data *void
+) *DNSNode as g_list_copy_deep
+extern c fn prepend(list *DNSNode, value *void) *DNSNode as g_list_prepend
+extern c fn reverse(list *DNSNode) *DNSNode as g_list_reverse
+extern c fn freeNodes(list *DNSNode) void as g_list_free
+extern c fn freeAddresses(list *DNSNode) void as g_resolver_free_addresses
+extern c fn socketFamily(address *void) i32 as g_inet_address_get_family
+
+fn dnsState() *DNSState {
+    // SAFETY: the process-owned GVfs object holds the published allocation.
+    unsafe {
+        const owner = stateOwner()
+        const key = cString("fotone-dns-state")
+        const existing = objectData(owner, key)
+        if !isNull(existing) return pointerCast<*DNSState>(existing)
+        const fresh = zeroAllocate(sizeOf<DNSState>())
+        const none = null<*void>()
+        if publishState(owner, key, none, fresh, none, none) != 0 {
+            return pointerCast<*DNSState>(fresh)
+        }
+        free(fresh)
+        return pointerCast<*DNSState>(objectData(owner, key))
+    }
+}
+
+fn dnsStateWord(offset usize) *usize {
+    // SAFETY: the caller selects a word in the aligned process state.
+    unsafe { return pointerCast<*usize>(
+        pointerCast<*u8>(dnsState()) + offset) }
+}
+
+/// Hash the host name and flags under the GLib hash table's lock.
+/// SAFETY: the key is live for the callback.
+extern c fn HashDNSKey(key *const DNSKey) u32 as fotone_dns_hash_key {
+    // SAFETY: the key owns its terminated host string.
+    unsafe { return strHash((*key).Host) ^ (*key).Flags }
+}
+
+/// Compare both parts of the cache key.
+/// SAFETY: the hash table borrows two live keys for the call.
+extern c fn EqualDNSKey(left *const DNSKey, right *const DNSKey) i32
+as fotone_dns_equal_key {
+    // SAFETY: both host strings belong to their keys.
+    unsafe {
+        if (*left).Flags != (*right).Flags { return 0 }
+        return strEqual((*left).Host, (*right).Host)
+    }
+}
+
+/// Release an owned cache key.
+/// SAFETY: ownership of the key and allocated host passes to this callback.
+extern c fn FreeDNSKey(key *DNSKey) void as fotone_dns_free_key {
+    // SAFETY: both pointers come from the GLib allocator.
+    unsafe {
+        free(pointerCast<*void>((*key).Host))
+        free(key)
+    }
+}
+
+/// Free an evicted record and its address references.
+/// SAFETY: ownership of the record and list passes to this callback.
+extern c fn FreeDNSRecord(record *DNSRecord) void as fotone_dns_free_record {
+    // SAFETY: the list contains owned GInetAddress references.
+    unsafe {
+        freeAddresses((*record).Addresses)
+        free(record)
+    }
+}
+
+/// Retain an address when GLib copies a list.
+/// SAFETY: the source list owns a live GInetAddress reference.
+extern c fn CopyDNSAddress(address *void, data *void) *void
+as fotone_dns_ref_address {
+    // SAFETY: the address is live for this callback.
+    unsafe { return reference(address) }
+}
+
+fn copyAddresses(list *DNSNode) *DNSNode {
+    // SAFETY: GLib walks the borrowed list and retains each address.
+    unsafe { return copyList(list, CopyDNSAddress, null<*void>()) }
+}
+
+/// Return an owned copy of the input address list.
+/// SAFETY: list is a live GList address or zero.
+extern c fn CopyDNSAddresses(list *DNSNode) *DNSNode
+as fotone_dns_copy_addresses {
+    copyAddresses(list)
+}
+
+/// Acquire the process DNS cache mutex.
+extern c fn LockDNS() void as fotone_dns_lock {
+    // SAFETY: the process state holds an initially zero GLib mutex.
+    unsafe { mutexLock(dnsStateWord(offsetOf<DNSState>("Mutex"))) }
+}
+
+/// Release the DNS cache mutex held by the caller.
+extern c fn UnlockDNS() void as fotone_dns_unlock {
+    // SAFETY: this thread holds the same process DNS mutex.
+    unsafe { mutexUnlock(dnsStateWord(offsetOf<DNSState>("Mutex"))) }
+}
+
+/// Clear the DNS cache while the caller owns the mutex.
+extern c fn ClearLockedDNS() void as fotone_dns_clear_locked {
+    // SAFETY: the caller holds the cache lock.
+    unsafe {
+        const table = (*dnsState()).Cache
+        if !isNull(table) { removeAll(table) }
+    }
+}
+
+/// Count cached entries while the caller owns the mutex.
+extern c fn CountDNS() usize as fotone_dns_cache_count {
+    // SAFETY: the caller holds the cache lock.
+    unsafe {
+        const table = (*dnsState()).Cache
+        if isNull(table) return 0
+        return usize.From(hashCount(table))
+    }
+}
+
+/// Read the Linux monotonic clock in nanoseconds.
+extern c fn DNSClock() u64 as fotone_dns_clock {
+    var time = DNSTime { Seconds = 0 Nanoseconds = 0 }
+    // SAFETY: Linux writes to the live timespec output.
+    unsafe { discard clockGet(1, &time) }
+    const seconds = u64.From(time.Seconds) else { return 0 }
+    const nanos = u64.From(time.Nanoseconds) else { return 0 }
+    seconds * 1000000000 + nanos
+}
+
+/// Return the borrowed list stored for an exact cache key.
+/// SAFETY: host and expires are live and the cache lock is held.
+extern c fn FindDNS(
+    host *const u8,
+    flags u32,
+    &expires u64
+) *DNSNode as fotone_dns_cache_find {
+    // SAFETY: the temporary key is borrowed only for the lookup.
+    unsafe {
+        const table = (*dnsState()).Cache
+        if isNull(table) return null<*DNSNode>()
+        var key = DNSKey { Host = host Flags = flags }
+        const record = findRecord(table, &key)
+        if isNull(record) return null<*DNSNode>()
+        expires = (*record).Expires
+        return (*record).Addresses
+    }
+}
+
+/// Store a copy of the address list under the host and flags.
+/// SAFETY: host and list are valid and the cache lock is held.
+extern c fn StoreDNS(
+    host *const u8,
+    flags u32,
+    list *DNSNode,
+    expires u64
+) void as fotone_dns_cache_store {
+    // SAFETY: the table takes ownership of the new key and record.
+    unsafe {
+        const state = dnsState()
+        if isNull((*state).Cache) {
+            (*state).Cache = newTable(HashDNSKey, EqualDNSKey, FreeDNSKey,
+                FreeDNSRecord)
+        }
+        const key = pointerCast<*DNSKey>(allocate(sizeOf<DNSKey>()))
+        *key = DNSKey { Host = duplicate(host) Flags = flags }
+        const record = pointerCast<*DNSRecord>(allocate(sizeOf<DNSRecord>()))
+        const addresses = copyAddresses(list)
+        *record = DNSRecord { Addresses = addresses Expires = expires }
+        discard replaceRecord((*state).Cache, key, record)
+    }
+}
+
+/// Return owned list nodes borrowing addresses of the requested family.
+/// SAFETY: the source list is live through the lifetime of the result nodes.
+extern c fn DNSAddressFamily(list *DNSNode, flags u32) *DNSNode
+as fotone_dns_family {
+    const family i32 = if flags == 1 { 2 } else { 10 }
+    // SAFETY: each list node borrows a live GInetAddress.
+    unsafe {
+        var node = list
+        var selected = null<*DNSNode>()
+        while !isNull(node) {
+            if socketFamily((*node).Data) == family {
+                selected = prepend(selected, (*node).Data)
+            }
+            node = pointerCast<*DNSNode>((*node).Next)
+        }
+        return reverse(selected)
+    }
+}
+
+/// Release only the list nodes, leaving the addresses borrowed.
+/// SAFETY: list is zero or an owned list with borrowed GInetAddresses.
+extern c fn ReleaseDNSNodes(list *DNSNode) void as fotone_dns_free_nodes {
+    // SAFETY: the list handle is owned by the caller.
+    unsafe { freeNodes(list) }
+}

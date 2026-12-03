@@ -1,0 +1,135 @@
+package fotone.proxy
+
+/// Layout consumed by GTK3's process-wide view-class metadata.
+@layout(c)
+struct ProxyView3ClassData {
+    /// Public GTK property order.
+    Props [26]PropertyName
+    /// Public signal names, including the proxy-only entries.
+    Names [28]PropertyName
+    /// Engine relay names, with null for proxy-only entries.
+    RelayNames [28]PropertyName
+    /// Native WebKitWebViewClass slot index for each signal.
+    Offsets [28]u32
+    /// Signal IDs for the proxy type.
+    IDs [28]u32
+    /// Signal IDs for the WPE type.
+    EngineIDs [28]u32
+}
+
+fn view3Table() *ProxyView3ClassData {
+    // SAFETY: the installed class owns the data for its lifetime.
+    unsafe {
+        const raw = engineGetData(engineSymbolOwner(),
+            cString("fotone-proxy-gtk3-view-table"))
+        return pointerCast<*ProxyView3ClassData>(raw)
+    }
+}
+
+fn view3Names(table *ProxyView3ClassData, field u32) *PropertyName {
+    // SAFETY: callers select an inline names vector in this metadata.
+    unsafe {
+        const bytes = pointerCast<*u8>(table)
+        if field == 0 {
+            return pointerCast<*PropertyName>(bytes)
+        }
+        if field == 1 {
+            return pointerCast<*PropertyName>(bytes +
+                offsetOf<ProxyView3ClassData>("RelayNames"))
+        }
+        return pointerCast<*PropertyName>(bytes +
+            offsetOf<ProxyView3ClassData>("Names"))
+    }
+}
+
+fn view3SignalIDs(table *ProxyView3ClassData, engine bool) *u32 {
+    // SAFETY: both arrays are inline and aligned in the metadata.
+    unsafe {
+        const bytes = pointerCast<*u8>(table)
+        const offset = if engine { offsetOf<ProxyView3ClassData>("EngineIDs") }
+            else { offsetOf<ProxyView3ClassData>("IDs") }
+        return pointerCast<*u32>(bytes + offset)
+    }
+}
+
+fn fillView3Signal(
+    table *ProxyView3ClassData,
+    index usize,
+    name *const u8,
+    slot u32
+) void {
+    // SAFETY: the class registration supplies a valid signal index.
+    unsafe {
+        const names = view3Names(table, 2)
+        *(names + index) = PropertyName { Value = name }
+        const relay = view3Names(table, 1)
+        if index < 25 {
+            *(relay + index) = PropertyName { Value = name }
+        }
+        const bytes = pointerCast<*u8>(table)
+        const slots = pointerCast<*u32>(bytes +
+            offsetOf<ProxyView3ClassData>("Offsets"))
+        *(slots + index) = slot
+    }
+}
+
+fn initView3Table(table *ProxyView3ClassData) void {
+    // SAFETY: class initialization owns its new metadata allocation.
+    unsafe {
+        const props = view3Names(table, 0)
+        setView4Name(props, 0, cString("web-context"))
+        setView4Name(props, 1, cString("related-view"))
+        setView4Name(props, 2, cString("settings"))
+        setView4Name(props, 3, cString("user-content-manager"))
+        setView4Name(props, 4, cString("title"))
+        setView4Name(props, 5, cString("estimated-load-progress"))
+        setView4Name(props, 6, cString("favicon"))
+        setView4Name(props, 7, cString("uri"))
+        setView4Name(props, 8, cString("zoom-level"))
+        setView4Name(props, 9, cString("is-loading"))
+        setView4Name(props, 10, cString("is-playing-audio"))
+        setView4Name(props, 11, cString("is-ephemeral"))
+        setView4Name(props, 12, cString("is-controlled-by-automation"))
+        setView4Name(props, 13, cString("automation-presentation-type"))
+        setView4Name(props, 14, cString("editable"))
+        setView4Name(props, 15, cString("page-id"))
+        setView4Name(props, 16, cString("is-muted"))
+        setView4Name(props, 17, cString("website-policies"))
+        setView4Name(props, 18, cString("is-web-process-responsive"))
+        setView4Name(props, 19, cString("camera-capture-state"))
+        setView4Name(props, 20, cString("microphone-capture-state"))
+        setView4Name(props, 21, cString("display-capture-state"))
+        setView4Name(props, 22, cString("web-extension-mode"))
+        setView4Name(props, 23, cString("default-content-security-policy"))
+        setView4Name(props, 24, cString("theme-color"))
+        setView4Name(props, 25, cString("is-immersive-mode-enabled"))
+        fillView3Signal(table, 0, cString("load-changed"), 0)
+        fillView3Signal(table, 1, cString("load-failed"), 1)
+        fillView3Signal(table, 2, cString("load-failed-with-tls-errors"), 21)
+        fillView3Signal(table, 3, cString("create"), 2)
+        fillView3Signal(table, 4, cString("ready-to-show"), 3)
+        fillView3Signal(table, 5, cString("run-as-modal"), 4)
+        fillView3Signal(table, 6, cString("close"), 5)
+        fillView3Signal(table, 7, cString("script-dialog"), 6)
+        fillView3Signal(table, 8, cString("decide-policy"), 7)
+        fillView3Signal(table, 9, cString("permission-request"), 8)
+        fillView3Signal(table, 10, cString("mouse-target-changed"), 9)
+        fillView3Signal(table, 11, cString("resource-load-started"), 11)
+        fillView3Signal(table, 12, cString("enter-fullscreen"), 12)
+        fillView3Signal(table, 13, cString("leave-fullscreen"), 13)
+        fillView3Signal(table, 14, cString("run-file-chooser"), 14)
+        fillView3Signal(table, 15, cString("context-menu-dismissed"), 16)
+        fillView3Signal(table, 16, cString("submit-form"), 17)
+        fillView3Signal(table, 17, cString("insecure-content-detected"), 18)
+        fillView3Signal(table, 18, cString("web-process-terminated"), 25)
+        fillView3Signal(table, 19, cString("authenticate"), 20)
+        fillView3Signal(table, 20, cString("show-notification"), 22)
+        fillView3Signal(table, 21, cString("user-message-received"), 26)
+        fillView3Signal(table, 22, cString("query-permission-state"), 27)
+        fillView3Signal(table, 23, cString("context-menu"), 15)
+        fillView3Signal(table, 24, cString("show-option-menu"), 24)
+        fillView3Signal(table, 25, cString("web-process-crashed"), 19)
+        fillView3Signal(table, 26, cString("print"), 10)
+        fillView3Signal(table, 27, cString("run-color-chooser"), 23)
+    }
+}

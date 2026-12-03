@@ -1,0 +1,166 @@
+package fotone.ocdm
+
+/// Update an existing session's key and notify registry waiters.
+/// SAFETY: the session and both non-null 16-byte buffers are live.
+extern c fn SetSessionKey(
+    s *OcdmSession,
+    id *const u8,
+    value *const u8,
+    status u32
+) void as fotone_ocdm_session_set_key {
+    const registry = sessionRegistry(s)
+    lockRegistry(registry)
+    if StoreOcdmKey(sessionKeys(s), id, value, status) {
+        wakeRegistry(registry)
+    }
+    unlockRegistry(registry)
+}
+
+/// Release keys in order and notify the session callbacks.
+/// SAFETY: the host retains the session until the callbacks finish.
+extern c fn ReleaseSessionKeys(s *OcdmSession, wake bool) void
+    as fotone_ocdm_session_release_keys {
+    // SAFETY: key identifiers remain in the initialized slots after unlock.
+    unsafe {
+        const registry = sessionRegistry(s)
+        lockRegistry(registry)
+        const keys = sessionKeys(s)
+        ReleaseOcdmKeys(keys)
+        const count = (*keys).Count
+        if wake { wakeRegistry(registry) }
+        unlockRegistry(registry)
+        const slots = pointerCast<*const u8>(keySlots(keys))
+        var i usize = 0
+        while i < count {
+            SendSessionKey(s, slots + i * sizeOf<OcdmKey>())
+            i += 1
+        }
+        SendSessionUpdated(s)
+    }
+}
+
+/// Deliver a prefixed license challenge.
+/// SAFETY: the session and counted payload outlive the callback.
+extern c fn SendSessionChallenge(
+    s *OcdmSession,
+    kind u8,
+    payload *const u8,
+    size usize
+) void as fotone_ocdm_session_challenge {
+    // SAFETY: the live session owns the callback context.
+    unsafe {
+        OcdmChallenge(sessionCallbacks(s), s, (*s).Context, kind, payload, size)
+    }
+}
+
+/// Deliver the status change of one key.
+/// SAFETY: id is a readable 16-byte identifier and the session is live.
+extern c fn SendSessionKey(s *OcdmSession, id *const u8)
+void as fotone_ocdm_session_key_updated {
+    // SAFETY: the live session owns the callback context.
+    unsafe { OcdmKeyUpdated(sessionCallbacks(s), s, (*s).Context, id) }
+}
+
+/// Deliver the end of a batch of key changes.
+/// SAFETY: the session outlives the callback.
+extern c fn SendSessionUpdated(s *OcdmSession)
+void as fotone_ocdm_session_updated {
+    // SAFETY: the live session owns the callback context.
+    unsafe { OcdmUpdated(sessionCallbacks(s), s, (*s).Context) }
+}
+
+/// Deliver a backend error.
+/// SAFETY: message is a readable NUL-terminated string and the session is live.
+extern c fn SendSessionError(s *OcdmSession, message *const u8)
+void as fotone_ocdm_session_failed {
+    // SAFETY: the live session owns the callback context.
+    unsafe { OcdmFailed(sessionCallbacks(s), s, (*s).Context, message) }
+}
+
+/// Replace the public ID with the backend session name.
+/// SAFETY: the session and counted name remain live through the copy.
+extern c fn SetSessionName(s *OcdmSession, name *const u8, size usize)
+void as fotone_ocdm_session_name {
+    // SAFETY: the name buffer reserves one trailing byte for the terminator.
+    unsafe {
+        const out = sessionName(s)
+        const count usize = if size < 40 { size } else { 40 }
+        if count != 0 { discard copyOcdm(out, name, count) }
+        *(out + count) = 0
+    }
+}
+
+/// Read the license mode selected at construction.
+/// SAFETY: s remains live for the read.
+extern c fn SessionPersistent(s *OcdmSession) bool
+    as fotone_ocdm_session_persistent {
+    // SAFETY: the license mode is immutable.
+    unsafe { return (*s).Persistent }
+}
+
+/// Associate the session with a Widevine worker handle.
+/// SAFETY: the caller keeps the session and handle live.
+extern c fn AttachWidevine(s *OcdmSession, handle *void)
+void as fotone_ocdm_session_attach_widevine {
+    // SAFETY: the mutex guards the handle shared with close.
+    unsafe {
+        const registry = sessionRegistry(s)
+        lockRegistry(registry)
+        // SAFETY: the worker publishes its handle to the live session.
+        unsafe { (*s).Widevine = handle }
+        unlockRegistry(registry)
+    }
+}
+
+/// Return the attached handle on the Widevine worker.
+/// SAFETY: s is live; use the handle only on that worker.
+extern c fn SessionWidevine(s *OcdmSession) *void
+    as fotone_ocdm_session_widevine {
+    // SAFETY: close detaches the handle under the same registry mutex.
+    unsafe {
+        const registry = sessionRegistry(s)
+        lockRegistry(registry)
+        const handle = (*s).Widevine
+        unlockRegistry(registry)
+        return handle
+    }
+}
+
+fn snapshotKey(s *OcdmSession, id *const u8, size usize) Option<CencBlock> {
+    // SAFETY: read and copy a usable key under the registry mutex.
+    unsafe {
+        const registry = sessionRegistry(s)
+        lockRegistry(registry)
+        const key = FindOcdmKey(sessionKeys(s), id, size)
+        const value Option<CencBlock> = if !isNull(key) && (*key).Status == 0 {
+            .Some((*key).Value)
+        } else {
+            .None
+        }
+        unlockRegistry(registry)
+        return value
+    }
+}
+
+fn decryptMappedSession(raw *void, &input GstDecryptInput) u32 {
+    // SAFETY: the mapped input and the session outlive decryption.
+    unsafe {
+        const s = pointerCast<*OcdmSession>(raw)
+        const system = sessionSystem(s)
+        if (*system).Kind == 1 { return WidevineDecrypt(&input) }
+        const key = match snapshotKey(s, input.Kid, input.KidSize) {
+            Some(value): value
+            None: { return 2147483649 }
+        }
+        const sample = CencSample {
+            Key = null<*const u8>() IV = input.IV IVSize = input.IVSize
+            Data = input.Data Size = input.Size Subs = input.Subs
+            Count = input.Count Crypt = input.Cipher.Crypt
+            Skip = input.Cipher.Skip
+        }
+        if decryptCenc(sample, input.Cipher.Mode, key) != 0 {
+            return 2147483652
+        }
+        return 0
+    }
+}

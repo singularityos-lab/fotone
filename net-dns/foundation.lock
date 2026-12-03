@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.dns 0.1.0
+target linux
+native c fotone_dns - sha256:60198d0bf1aaa481723cf1dee3f196b8fcee5f18cc09a7f40f64a6c6940b8857

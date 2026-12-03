@@ -1,0 +1,179 @@
+package fotone.files
+
+import std.text as text
+
+extern c fn newDialog() *void as gtk_file_dialog_new
+extern c fn setModal(dialog *void, modal i32) void as gtk_file_dialog_set_modal
+extern c fn setFilters(dialog *void, filters *void)
+    void as gtk_file_dialog_set_filters
+extern c fn setInitialName(dialog *void, name *const u8)
+    void as gtk_file_dialog_set_initial_name
+extern c fn widgetData(web *void, key *const u8)
+    *void as g_object_get_data
+extern c fn widgetRoot(widget *void) *void as gtk_widget_get_root
+extern c fn openFile(
+    dialog *void,
+    window *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as gtk_file_dialog_open
+extern c fn openFiles(
+    dialog *void,
+    window *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as gtk_file_dialog_open_multiple
+extern c fn saveDialog(
+    dialog *void,
+    window *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *Call) void,
+    call *Call
+) void as gtk_file_dialog_save
+extern c fn chooseFolder(
+    dialog *void,
+    window *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *Call) void,
+    call *Call
+) void as gtk_file_dialog_select_folder
+extern c fn finishOpen(dialog *void, result *void, errorOut *void)
+    *void as gtk_file_dialog_open_finish
+extern c fn finishMultiple(dialog *void, result *void, errorOut *void)
+    *void as gtk_file_dialog_open_multiple_finish
+extern c fn finishSave(dialog *void, result *void, errorOut *void)
+    *void as gtk_file_dialog_save_finish
+extern c fn finishFolder(dialog *void, result *void, errorOut *void)
+    *void as gtk_file_dialog_select_folder_finish
+
+/// Borrow the root widget used as the GTK dialog parent.
+/// SAFETY: web is a live view owned by the UI thread.
+extern c fn WindowOf(web *void) *void as fotone_files_window_of {
+    // SAFETY: the installed data points to a widget owned by the view.
+    unsafe {
+        const widget = widgetData(web, cString("fotone-widget"))
+        if isNull(widget) return null<*void>()
+        return widgetRoot(widget)
+    }
+}
+
+/// Consume the selection from the open dialog.
+/// SAFETY: GTK supplies a live dialog, result, and pending call.
+extern c fn Opened(dialog *void, result *void, data *void)
+    void as fotone_files_opened {
+    // SAFETY: the stored flag identifies which GTK operation finished.
+    unsafe {
+        const call = pointerCast<*Call>(data)
+        const errorOut = null<*void>()
+        const model = if Multiple(call) {
+            finishMultiple(dialog, result, errorOut)
+        } else {
+            Single(finishOpen(dialog, result, errorOut))
+        }
+        CompletePicker(call, model, false)
+    }
+}
+
+/// Create the selected save file if needed, then consume the selection.
+/// SAFETY: GTK supplies a live dialog, result, and pending call.
+extern c fn Saved(dialog *void, result *void, call *Call)
+    void as fotone_files_saved {
+    // SAFETY: the chosen file is owned and Single consumes it.
+    unsafe {
+        const file = finishSave(dialog, result, null<*void>())
+        CreateSelected(file)
+        CompletePicker(call, Single(file), false)
+    }
+}
+
+/// Consume the directory selected by the picker.
+/// SAFETY: GTK supplies a live dialog, result, and pending call.
+extern c fn FolderSelected(dialog *void, result *void, call *Call)
+    void as fotone_files_folder_selected {
+    // SAFETY: Single consumes the owned directory returned by GTK.
+    unsafe {
+        const folder = finishFolder(dialog, result, null<*void>())
+        CompletePicker(call, Single(folder), true)
+    }
+}
+
+/// Return the picker action for a decoded operation, or zero.
+extern c fn PickerMode(op String) u8 as fotone_files_picker_mode {
+    if text.Equal(op, "open") return 1
+    if text.Equal(op, "save") return 2
+    if text.Equal(op, "dir") return 3
+    0
+}
+
+fn prepareDialog(filters *void) *void {
+    // SAFETY: the dialog retains its own reference to the supplied model.
+    unsafe {
+        const dialog = newDialog()
+        setModal(dialog, 1)
+        if !isNull(filters) {
+            setFilters(dialog, filters)
+            releaseObject(filters)
+        }
+        return dialog
+    }
+}
+
+fn selectNamedFile(
+    dialog *void,
+    window *void,
+    call *Call,
+    name *const u8,
+    size usize
+) void {
+    // SAFETY: GTK copies the validated local filename.
+    unsafe {
+        if ValidName(name, size) {
+            const initial = duplicateBytes(name, size)
+            setInitialName(dialog, initial)
+            freePath(initial)
+        }
+    }
+    // SAFETY: completion owns the call and GTK retains the dialog as needed.
+    unsafe {
+        ConfigurePicker(call, false, false, true)
+        saveDialog(dialog, window, null<*void>(), Saved, call)
+    }
+}
+
+/// Start the requested GTK dialog and transfer ownership of the call.
+/// SAFETY: mode comes from PickerMode and is nonzero. Call is live on the
+/// GTK thread. Window is null or borrowed; filters is null or owned.
+/// Name is readable for size bytes during this call.
+extern c fn StartPicker(
+    call *Call,
+    window *void,
+    filters *void,
+    mode u8,
+    multiple bool,
+    write bool,
+    name *const u8,
+    size usize
+) void as fotone_files_start_picker {
+    const dialog = prepareDialog(filters)
+    // SAFETY: GTK invokes the matching callback on the owning thread.
+    unsafe {
+        if mode == 1 {
+            ConfigurePicker(call, multiple, true, false)
+            const cancel = null<*void>()
+            const data = pointerCast<*void>(call)
+            if multiple { openFiles(dialog, window, cancel, Opened, data) }
+            else { openFile(dialog, window, cancel, Opened, data) }
+        } else {
+            if mode == 2 {
+                selectNamedFile(dialog, window, call, name, size)
+            } else {
+                ConfigurePicker(call, false, false, write)
+                chooseFolder(dialog, window, null<*void>(),
+                    FolderSelected, call)
+            }
+        }
+        releaseObject(dialog)
+    }
+}

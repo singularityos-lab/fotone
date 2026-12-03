@@ -1,0 +1,94 @@
+package fotone.webgpu
+
+/// WebKit ABI record for ShaderModuleDescriptor.
+@layout(c)
+struct WebKitShaderModuleDescriptor {
+    /// Wgsl descriptor.
+    WgslDescriptor WTString
+    /// Label.
+    Label *const u8
+    /// Hint count.
+    HintCount usize
+    /// Hints.
+    Hints *const void
+}
+
+/// WebKit ABI record for CompilationMessage.
+@layout(c)
+struct WebKitCompilationMessage {
+    /// Message.
+    Message WTString
+    /// Type.
+    Type u32
+    /// Line num.
+    LineNum u64
+    /// Line pos.
+    LinePos u64
+    /// Offset.
+    Offset u64
+    /// Length.
+    Length u64
+    /// Utf16 line pos.
+    Utf16LinePos u64
+    /// Utf16 offset.
+    Utf16Offset u64
+    /// Utf16 length.
+    Utf16Length u64
+}
+
+/// WebKit ABI record for CompilationInfo.
+@layout(c)
+struct WebKitCompilationInfo {
+    /// Message count.
+    MessageCount usize
+    /// Messages.
+    Messages *const void
+}
+
+/// Dawn ABI record for ShaderModuleDescriptor.
+@layout(c)
+struct DawnShaderModuleDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+}
+
+/// Dawn ABI record for CompilationMessage.
+@layout(c)
+struct DawnCompilationMessage {
+    /// Next in chain.
+    NextInChain *void
+    /// Message.
+    Message DawnText
+    /// Type.
+    Type u32
+    /// Line num.
+    LineNum u64
+    /// Line pos.
+    LinePos u64
+    /// Offset.
+    Offset u64
+    /// Length.
+    Length u64
+}
+
+/// Dawn ABI record for CompilationInfo.
+@layout(c)
+struct DawnCompilationInfo {
+    /// Next in chain.
+    NextInChain *void
+    /// Message count.
+    MessageCount usize
+    /// Messages.
+    Messages *const void
+}
+
+/// Dawn ABI record for ShaderSourceWGSL.
+@layout(c)
+struct DawnShaderSourceWGSL {
+    /// Chain.
+    Chain DawnChainedStruct
+    /// Code.
+    Code DawnText
+}

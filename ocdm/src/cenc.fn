@@ -1,0 +1,289 @@
+package fotone.ocdm
+
+/// Clear and protected byte counts from one CENC subsample.
+@layout(c)
+struct CencSubsample {
+    /// Clear prefix.
+    Clear u32
+    /// Protected suffix.
+    Encrypted u32
+}
+
+/// Storage borrowed for one in-place media decryption.
+@layout(c)
+struct CencSample {
+    /// AES-128 key.
+    Key *const u8
+    /// Eight- or sixteen-byte initialization vector.
+    IV *const u8
+    /// Number of bytes in the initialization vector.
+    IVSize usize
+    /// Writable media bytes.
+    Data *u8
+    /// Complete sample size.
+    Size usize
+    /// Decoded subsample table, absent when Count is zero.
+    Subs *const CencSubsample
+    /// Number of subsamples.
+    Count usize
+    /// Encrypted blocks in a CBCS cycle.
+    Crypt u32
+    /// Clear blocks in a CBCS cycle.
+    Skip u32
+}
+
+/// Nettle AES-128 key schedule.
+@layout(c)
+struct CencSchedule {
+    /// Eleven round keys, each four native words.
+    Words [44]u32
+}
+
+/// One AES block.
+@layout(c)
+struct CencBlock {
+    /// Block bytes in stream order.
+    Bytes [16]u8
+}
+
+/// Counter and partially used keystream for one sample.
+struct CencCtr {
+    /// Next counter block to encrypt.
+    Counter CencBlock
+    /// Current keystream block.
+    Stream CencBlock
+    /// Bytes already consumed from the keystream.
+    Used usize
+}
+
+extern c fn setupEncrypt(&state CencSchedule, &key CencBlock)
+void as nettle_aes128_set_encrypt_key
+extern c fn setupDecrypt(&state CencSchedule, &key CencBlock)
+void as nettle_aes128_set_decrypt_key
+extern c fn encryptBlock(
+    &state CencSchedule,
+    size usize,
+    &output CencBlock,
+    &input CencBlock
+) void as nettle_aes128_encrypt
+extern c fn decryptBlock(
+    &state CencSchedule,
+    size usize,
+    &output CencBlock,
+    &input CencBlock
+) void as nettle_aes128_decrypt
+
+fn emptyBlock() CencBlock {
+    CencBlock { Bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+fn readBlock(input *const u8, size usize) CencBlock {
+    // SAFETY: size is at most 16 and the input range is readable.
+    unsafe {
+        var block = emptyBlock()
+        var i usize = 0
+        while i < size {
+            block.Bytes[i] = *(input + i)
+            i += 1
+        }
+        return block
+    }
+}
+
+fn emptySchedule() CencSchedule {
+    CencSchedule { Words = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ] }
+}
+
+fn nextCounter(&counter CencBlock) void {
+    var i usize = 16
+    while i != 0 {
+        i -= 1
+        const current = counter.Bytes[i]
+        if current != 255 {
+            counter.Bytes[i] = current + 1
+            return
+        }
+        counter.Bytes[i] = 0
+    }
+}
+
+fn applyCtr(&key CencSchedule, &ctr CencCtr, data *u8, length usize) void {
+    // SAFETY: the validated encrypted range remains writable throughout.
+    unsafe {
+        var i usize = 0
+        while i < length {
+            if ctr.Used == 16 {
+                var counter = ctr.Counter
+                encryptBlock(&key, 16, &ctr.Stream, &counter)
+                nextCounter(&ctr.Counter)
+                ctr.Used = 0
+            }
+            const byte = *(data + i)
+            *(data + i) = byte ^ ctr.Stream.Bytes[ctr.Used]
+            ctr.Used += 1
+            i += 1
+        }
+    }
+}
+
+fn decryptCbcBlock(&key CencSchedule, &chain CencBlock, at *u8) void {
+    // SAFETY: the caller proved a complete writable block at this offset.
+    unsafe {
+        var input = readBlock(at, 16)
+        var plain = emptyBlock()
+        decryptBlock(&key, 16, &plain, &input)
+        var i usize = 0
+        while i < 16 {
+            *(at + i) = plain.Bytes[i] ^ chain.Bytes[i]
+            i += 1
+        }
+        chain = input
+    }
+}
+
+fn applyCbc(
+    &key CencSchedule,
+    iv CencBlock,
+    data *u8,
+    length usize,
+    crypt usize,
+    cycle usize
+) void {
+    // SAFETY: only complete blocks within the protected range are read.
+    unsafe {
+        var chain = iv
+        var block usize = 0
+        while block < length / 16 {
+            if cycle == 0 || crypt == 0 || block % cycle < crypt {
+                decryptCbcBlock(&key, &chain, data + block * 16)
+            }
+            block += 1
+        }
+    }
+}
+
+fn subsamplesFit(sample CencSample) bool {
+    // SAFETY: Count describes the readable entries of Subs.
+    unsafe {
+        var size = sample.Size
+        var index usize = 0
+        while index < sample.Count {
+            const span = *(sample.Subs + index)
+            const clear = usize.From(span.Clear)
+            const encrypted = usize.From(span.Encrypted)
+            if clear > size || encrypted > size - clear { return false }
+            size -= clear + encrypted
+            index += 1
+        }
+        return true
+    }
+}
+
+fn decryptCtr(sample CencSample, iv CencBlock, &key CencSchedule) void {
+    var ctr = CencCtr { Counter = iv Stream = emptyBlock() Used = 16 }
+    if sample.Count == 0 {
+        applyCtr(&key, &ctr, sample.Data, sample.Size)
+        return
+    }
+    // SAFETY: the complete subsample table has passed bounds checking.
+    unsafe {
+        var offset usize = 0
+        var index usize = 0
+        while index < sample.Count {
+            const span = *(sample.Subs + index)
+            offset += usize.From(span.Clear)
+            const encrypted = usize.From(span.Encrypted)
+            applyCtr(&key, &ctr, sample.Data + offset, encrypted)
+            offset += encrypted
+            index += 1
+        }
+    }
+}
+
+fn decryptCbc(sample CencSample, iv CencBlock, &key CencSchedule) void {
+    const crypt = usize.From(sample.Crypt)
+    const cycle = crypt + usize.From(sample.Skip)
+    if sample.Count == 0 {
+        applyCbc(&key, iv, sample.Data, sample.Size, crypt, cycle)
+        return
+    }
+    // SAFETY: the complete subsample table has passed bounds checking.
+    unsafe {
+        var offset usize = 0
+        var index usize = 0
+        while index < sample.Count {
+            const span = *(sample.Subs + index)
+            offset += usize.From(span.Clear)
+            const encrypted = usize.From(span.Encrypted)
+            applyCbc(&key, iv, sample.Data + offset, encrypted, crypt, cycle)
+            offset += encrypted
+            index += 1
+        }
+    }
+}
+
+fn decryptCenc(sample CencSample, mode i32, material CencBlock) i32 {
+    if sample.IVSize != 8 && sample.IVSize != 16 { return 1 }
+    if !subsamplesFit(sample) { return 2 }
+    const iv = readBlock(sample.IV, sample.IVSize)
+    var secret = material
+    var key = emptySchedule()
+    if mode == 0 {
+        setupEncrypt(&key, &secret)
+        decryptCtr(sample, iv, &key)
+    } else {
+        setupDecrypt(&key, &secret)
+        decryptCbc(sample, iv, &key)
+    }
+    0
+}
+
+/// Decrypt a CENC sample in place using CTR or CBCS.
+/// SAFETY: the caller keeps the descriptor and all its buffers live.
+extern c fn DecryptSample(input *const CencSample, mode i32)
+i32 as fotone_ocdm_decrypt_sample {
+    // SAFETY: the descriptor includes a readable 16-byte key.
+    unsafe {
+        const sample = *input
+        return decryptCenc(sample, mode, readBlock(sample.Key, 16))
+    }
+}
+
+fn readPair(raw *const u8) u32 {
+    // SAFETY: the caller supplies at least two readable bytes.
+    unsafe { return (u32.From(*raw) << 8) | u32.From(*(raw + 1)) }
+}
+
+fn readBig32(raw *const u8) u32 {
+    // SAFETY: the caller supplies four readable bytes.
+    unsafe { return (readPair(raw) << 16) | readPair(raw + 2) }
+}
+
+/// Decode the native big-endian subsample table.
+/// SAFETY: raw and output each hold the stated number of bytes or entries.
+extern c fn ParseCencSubsamples(
+    raw *const u8,
+    length usize,
+    count usize,
+    output *CencSubsample,
+    capacity usize
+) i32 as fotone_ocdm_parse_subsamples {
+    if count > capacity || count > length / 6 { return 2 }
+    // SAFETY: the validated count fits both the six-byte records and output.
+    unsafe {
+        var index usize = 0
+        while index < count {
+            const entry = raw + index * 6
+            *(output + index) = CencSubsample {
+                Clear = readPair(entry)
+                Encrypted = readBig32(entry + 2)
+            }
+            index += 1
+        }
+        return 0
+    }
+}

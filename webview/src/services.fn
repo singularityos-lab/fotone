@@ -1,7 +1,5 @@
 package fotone.webview
 
-import std.text as text
-
 /// D-Bus name and path of a matching capability provider.
 struct Provider {
     /// Owned GLib string holding the bus name.
@@ -10,31 +8,85 @@ struct Provider {
     Path *u8
 }
 
-extern c fn userData() *const u8 as fotone_services_user_data
-extern c fn systemData(index usize) *const u8 as fotone_services_system_data
-extern c fn openDirectory(base *const u8, app *const u8, group *const u8) usize
-as fotone_services_open_directory
-extern c fn closeDirectory(directory usize) void
-    as fotone_services_close_directory
-extern c fn nextEntry(directory usize, &name String) bool
-    as fotone_services_next_entry
-extern c fn readProvider(
-    directory usize,
-    name String,
-    interfaceName String,
-    &out Provider
-) bool as fotone_services_read_provider
+extern c fn newCapabilityFile() *void as g_key_file_new
+extern c fn freeCapabilityFile(file *void) void as g_key_file_unref
+extern c fn loadCapabilityFile(
+    file *void,
+    path *const u8,
+    flags u32,
+    errorOut *void
+) i32 as g_key_file_load_from_file
+extern c fn capabilityValue(
+    file *void,
+    group *const u8,
+    field *const u8,
+    errorOut *void
+) *u8 as g_key_file_get_string
+extern c fn validServiceBus(name *const u8) i32 as g_dbus_is_name
+extern c fn validServicePath(path *const u8) i32 as g_variant_is_object_path
+extern c fn sinkServiceVariant(value *void) *void as g_variant_ref_sink
 
-fn capabilityFile(name String) bool {
-    text.EndsWith(name, ".ini")
+fn capabilityFile(name *const u8) bool {
+    // SAFETY: name is a borrowed, terminated GLib directory entry.
+    unsafe { return nativeEndsWith(name, cString(".ini")) != 0 }
 }
 
-fn scanProviders(directory usize, interfaceName String, &out Provider) bool {
-    var name = ""
-    while nextEntry(directory, &name) {
-        if capabilityFile(name) &&
-            readProvider(directory, name, interfaceName, &out) {
+fn readCapability(
+    file *void,
+    interfaceName *const u8,
+    &out Provider
+) bool {
+    // SAFETY: each non-null value returned by the key file is owned.
+    unsafe {
+        const none = null<*void>()
+        const group = cString("Capability")
+        const declared = capabilityValue(file, group, cString("Interface"),
+            none)
+        const matches = !isNull(declared) &&
+            devtoolsCompare(declared, interfaceName) == 0
+        nativeFree(declared)
+        if !matches return false
+        const bus = capabilityValue(file, group, cString("BusName"), none)
+        const path = capabilityValue(file, group, cString("ObjectPath"),
+            none)
+        if !isNull(bus) && !isNull(path) &&
+            validServiceBus(bus) != 0 && validServicePath(path) != 0 {
+            out = Provider { Bus = bus Path = path }
             return true
+        }
+        nativeFree(bus)
+        nativeFree(path)
+        return false
+    }
+}
+
+fn readProvider(path *const u8, interfaceName *const u8, &out Provider) bool {
+    // SAFETY: the live key file owns its parse state and path is terminated.
+    unsafe {
+        const file = newCapabilityFile()
+        const loaded = loadCapabilityFile(file, path, 0, null<*void>()) != 0
+        const found = loaded && readCapability(file, interfaceName, &out)
+        freeCapabilityFile(file)
+        return found
+    }
+}
+
+fn scanProviders(
+    root *const u8,
+    directory *void,
+    interfaceName *const u8,
+    &out Provider
+) bool {
+    // SAFETY: a directory's entry lives until the next iteration.
+    unsafe {
+        while true {
+            const name = nativeNextEntry(directory)
+            if isNull(name) break
+            if !capabilityFile(name) continue
+            const path = nativePath(root, name, null<*const u8>())
+            const found = readProvider(path, interfaceName, &out)
+            nativeFree(path)
+            if found return true
         }
     }
     false
@@ -42,76 +94,110 @@ fn scanProviders(directory usize, interfaceName String, &out Provider) bool {
 
 fn findInDataDirectory(
     base *const u8,
-    interfaceName String,
+    interfaceName *const u8,
     &out Provider
 ) bool {
-    // SAFETY: base and the two literal components are terminated native paths.
+    // SAFETY: the owned root path remains live as its directory is scanned.
     unsafe {
-        const directory = openDirectory(
-            base, cString("singularity"), cString("capabilities"))
-        if directory == 0 return false
-        const found = scanProviders(directory, interfaceName, &out)
-        closeDirectory(directory)
+        const root = nativePath(base, cString("singularity"),
+            cString("capabilities"))
+        const directory = nativeOpenDirectory(root, 0, null<*void>())
+        var found = false
+        if !isNull(directory) {
+            found = scanProviders(root, directory, interfaceName, &out)
+            nativeCloseDirectory(directory)
+        }
+        nativeFree(root)
         return found
     }
 }
 
 /// Look up a capability in the user and system data directories.
-extern c fn FindProvider(interfaceName String, &out Provider) bool
+/// SAFETY: interfaceName is a terminated native D-Bus interface name.
+extern c fn FindProvider(interfaceName *const u8, &out Provider) bool
 as fotone_webview_find_provider {
-    if findInDataDirectory(userData(), interfaceName, &out) return true
-    var index usize = 0
-    // SAFETY: the native adapter indexes a terminated system directory array.
+    if findInDataDirectory(nativeUserData(), interfaceName, &out) return true
+    // SAFETY: GLib returns a borrowed, null-terminated vector of paths.
     unsafe {
-        var base = systemData(index)
-        while !isNull(base) {
-            if findInDataDirectory(base, interfaceName, &out) return true
-            index += 1
-            base = systemData(index)
+        var path = devtoolsSystemData()
+        while !isNull((*path).Path) {
+            if findInDataDirectory((*path).Path, interfaceName, &out) {
+                return true
+            }
+            path += 1
         }
     }
     false
 }
 
-/// Compare the declared capability interface with the request.
-extern c fn MatchProvider(actual String, expected String) bool
-    as fotone_webview_match_provider {
-    text.Equal(actual, expected)
+fn freeProvider(&provider Provider) void {
+    nativeFree(provider.Bus)
+    nativeFree(provider.Path)
 }
 
-extern c fn addDevice(list usize, index usize, out usize, slot usize) bool
-as fotone_services_add_device
-
-/// Collect shareable devices up to the caller's output capacity.
-extern c fn SelectNearby(
-    list usize,
-    count usize,
-    out usize,
-    capacity usize
-) usize as fotone_webview_select_nearby {
-    var slot usize = 0
-    var index usize = 0
-    while index < count && slot < capacity {
-        if addDevice(list, index, out, slot) { slot += 1 }
-        index += 1
-    }
-    slot
-}
-
-/// Check whether a device is paired and reachable.
-extern c fn CanShareNearby(paired bool, reachable bool) bool
-    as fotone_webview_can_share_nearby {
-    paired && reachable
-}
-
-/// Use the advertised device name when present.
-/// SAFETY: id and a nonnull name are borrowed NUL-terminated strings.
-/// The returned pointer has the lifetime of the selected input.
-extern c fn NearbyName(id *const u8, name *const u8) *const u8
-    as fotone_webview_nearby_name {
-    // SAFETY: the input names are borrowed from the native device description.
+fn serviceAvailable(interfaceName *const u8) bool {
+    // SAFETY: the lookup either fills both strings or leaves them null.
     unsafe {
-        if isNull(name) return id
-        return name
+        var provider = Provider { Bus = null<*u8>() Path = null<*u8>() }
+        if !FindProvider(interfaceName, &provider) return false
+        freeProvider(&provider)
+        return true
+    }
+}
+
+/// Dispose of a capability invocation's reply.
+/// SAFETY: GIO supplies a live connection and completed result.
+extern c fn ServiceCalled(bus *void, result *void, data *void)
+void as fotone_service_called {
+    // SAFETY: the result contains at most one owned reply or error.
+    unsafe {
+        var error = DevtoolsError { Error = null<*void>() }
+        const reply = finishServiceCall(bus, result, &error)
+        if !isNull(reply) { accentVariantUnref(reply) }
+        if !isNull(error.Error) { devtoolsFreeError(error.Error) }
+    }
+}
+
+fn sendService(
+    interfaceName *const u8,
+    method *const u8,
+    args *void,
+    &provider Provider
+) bool {
+    // SAFETY: GIO takes floating parameters and retains the connection.
+    unsafe {
+        const none = null<*void>()
+        const bus = accentBus(2, none, none)
+        if isNull(bus) return false
+        portalCall(bus, provider.Bus, provider.Path, interfaceName, method,
+            args, none, 0, 30000, none, ServiceCalled, none)
+        nativeUnref(bus)
+        return true
+    }
+}
+
+fn callService(interfaceName *const u8, method *const u8, args *void) void {
+    // SAFETY: an unused floating argument is consumed here instead of GIO.
+    unsafe {
+        var provider = Provider { Bus = null<*u8>() Path = null<*u8>() }
+        if FindProvider(interfaceName, &provider) {
+            const sent = sendService(interfaceName, method, args, &provider)
+            freeProvider(&provider)
+            if sent return
+        }
+        if !isNull(args) { accentVariantUnref(sinkServiceVariant(args)) }
+    }
+}
+
+fn serviceWarning(prefix *const u8, errorValue *void, fallback *const u8) void {
+    // SAFETY: the error keeps its message live; this call consumes the error.
+    unsafe {
+        const line = devtoolsString(prefix)
+        ruleRaw(line, nativeErrorText(errorValue, fallback))
+        ruleByte(line, 10)
+        const buffer = pointerCast<*RuleBuffer>(line)
+        discard nativeWrite(2, (*buffer).Data, (*buffer).Length)
+        ReleaseRuleBuffer(line)
+        if !isNull(errorValue) { devtoolsFreeError(errorValue) }
     }
 }

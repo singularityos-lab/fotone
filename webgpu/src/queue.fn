@@ -1,0 +1,161 @@
+package fotone.webgpu
+
+/// WebKit queue facade retaining the parent device.
+@layout(c)
+struct GPUQueue {
+    /// Atomic facade references.
+    Refs i32
+    /// Retained native Dawn queue.
+    Native *void
+    /// Retained WebKit device.
+    Device *void
+}
+
+/// Native completion callback and its scheduler owner.
+@layout(c)
+struct QueueWork {
+    /// Retained instance while Dawn owns this request.
+    Instance *void
+    /// Optional WebKit callback.
+    Callback *void
+    /// Borrowed WebKit context.
+    Data *void
+    /// Mapped WebKit completion status.
+    Status u32
+}
+
+extern c fn nativeQueueWork(proc *void, queue *void, request *void)
+    void as fotone_webgpu_queue_native_work
+
+/// Borrow the Dawn handle associated with a live queue.
+/// SAFETY: queue stays retained throughout use of the borrowed handle.
+extern c fn NativeQueue(queue *void) *void as fotone_webgpu_native_queue {
+    // SAFETY: the live queue is backed by the stable native facade.
+    unsafe { return (*pointerCast<*GPUQueue>(queue)).Native }
+}
+
+/// Get a new retained queue facade for the device.
+/// SAFETY: device is a live facade reference.
+extern c fn DeviceQueue(device *void) *GPUQueue as wgpuDeviceGetQueue {
+    // SAFETY: the queue is retained by Dawn until the final facade release.
+    unsafe {
+        const name = cString("wgpuDeviceGetQueue")
+        const get = pointerCast<extern c fn(*void) *void>(
+            requiredBufferSymbol(name)
+        )
+        const queue = get(bufferNativeDevice(device))
+        if isNull(queue) { return null<*GPUQueue>() }
+        const raw = allocateBlock(sizeOf<GPUQueue>())
+        if isNull(raw) {
+            swapReleaseObject(queue, cString("wgpuQueueRelease"))
+            return null<*GPUQueue>()
+        }
+        bufferDeviceRef(device)
+        const facade = pointerCast<*GPUQueue>(raw)
+        *facade = GPUQueue { Refs = 1 Native = queue Device = device }
+        return facade
+    }
+}
+
+/// Retain the queue facade.
+/// SAFETY: queue is a live reference from creation or a previous retain.
+extern c fn QueueRef(queue *GPUQueue) void as wgpuQueueReference {
+    // SAFETY: the facade owns the atomic refcount.
+    unsafe { discard addBufferRef(&(*queue).Refs, 1) }
+}
+
+/// Release the queue facade.
+/// SAFETY: queue is a retained reference owned by the caller.
+extern c fn QueueRelease(queue *GPUQueue) void as wgpuQueueRelease {
+    // SAFETY: only the last owner releases the native handles and memory.
+    unsafe {
+        if addBufferRef(&(*queue).Refs, -1) != 1 { return }
+        swapReleaseObject((*queue).Native, cString("wgpuQueueRelease"))
+        bufferDeviceRelease((*queue).Device)
+        releaseBlock(queue)
+    }
+}
+
+/// Test whether a queue facade exists.
+/// SAFETY: the queue is only compared with null.
+extern c fn QueueValid(queue *GPUQueue) u32 as wgpuQueueIsValid {
+    if isNull(queue) { 0 } else { 1 }
+}
+
+/// Assign a native diagnostic label.
+/// SAFETY: queue is live; label is null or NUL-terminated.
+extern c fn QueueSetLabel(queue *GPUQueue, label *const u8) void
+    as wgpuQueueSetLabel {
+    // SAFETY: the resolved procedure borrows both arguments.
+    unsafe {
+        labelDawnObject((*queue).Native, cString("wgpuQueueSetLabel"), label)
+    }
+}
+
+/// Submit the counted list of command buffers to Dawn.
+/// SAFETY: queue is live and a non-empty list has count readable handles.
+extern c fn QueueSubmit(queue *GPUQueue, count usize, commands *const void)
+    void as wgpuQueueSubmit {
+    // SAFETY: submission borrows the queue and native command array.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuQueueSubmit"))
+        const submit = pointerCast<extern c fn(*void, usize, *const void) void>(
+            symbol
+        )
+        submit((*queue).Native, count, commands)
+    }
+}
+
+extern c fn deliverQueueWork(raw *void) void
+    as fotone_webgpu_deliver_queue_work {
+    // SAFETY: the retained block payload contains the callback and context.
+    unsafe {
+        const request = pointerCast<*QueueWork>(raw)
+        if isNull((*request).Callback) { return }
+        const callback = pointerCast<extern c fn(u32, *void) void>(
+            (*request).Callback
+        )
+        callback((*request).Status, (*request).Data)
+    }
+}
+
+/// Complete the retained request and post it to WebKit's scheduler.
+/// SAFETY: raw is the live request passed to the native Dawn callback.
+extern c fn QueueWorkDone(status u32, raw *void) void
+    as fotone_webgpu_queue_work_done {
+    // SAFETY: Dawn owns the request until this single completion callback.
+    unsafe {
+        const request = pointerCast<*QueueWork>(raw)
+        const instance = pointerCast<*GPUInstance>((*request).Instance)
+        var mapped u32 = 2
+        if status == 1 { mapped = 0 }
+        if status == 3 { mapped = 1 }
+        (*request).Status = mapped
+        deliverGPU(InstanceSchedule(instance), request,
+            deliverQueueWork, disposeBufferMap)
+        InstanceEnd(instance)
+        InstanceRelease(instance)
+    }
+}
+
+/// Register a completion callback for previously submitted work.
+/// SAFETY: queue is live and the optional callback uses WebKit's ABI.
+extern c fn QueueOnSubmittedWorkDone(
+    queue *GPUQueue,
+    callback *void,
+    data *void
+) void as wgpuQueueOnSubmittedWorkDone {
+    // SAFETY: retain the instance before handing the request to Dawn.
+    unsafe {
+        const instance = bufferInstance((*queue).Device)
+        const raw = allocateBlock(sizeOf<QueueWork>())
+        if isNull(raw) { return }
+        *pointerCast<*QueueWork>(raw) = QueueWork {
+            Instance = instance Callback = callback Data = data Status = 0
+        }
+        InstanceRef(instance)
+        InstanceBegin(instance)
+        const name = cString("wgpuQueueOnSubmittedWorkDone")
+        nativeQueueWork(requiredBufferSymbol(name), (*queue).Native, raw)
+    }
+}

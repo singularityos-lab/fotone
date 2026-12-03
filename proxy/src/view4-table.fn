@@ -1,0 +1,139 @@
+package fotone.proxy
+
+/// Layout consumed by GTK4's process-wide view-class metadata.
+@layout(c)
+struct ProxyView4ClassData {
+    /// Public GTK property order.
+    Props [26]PropertyName
+    /// Public signal names, including the proxy-only entries.
+    Names [27]PropertyName
+    /// Engine relay names, with null for proxy-only entries.
+    RelayNames [27]PropertyName
+    /// Native WebKitWebViewClass slot index for each signal.
+    Offsets [27]u32
+    /// Signal IDs for the proxy type.
+    IDs [27]u32
+    /// Signal IDs for the WPE type.
+    EngineIDs [27]u32
+}
+
+fn view4Table() *ProxyView4ClassData {
+    // SAFETY: the installed class owns the data for its lifetime.
+    unsafe {
+        const raw = engineGetData(engineSymbolOwner(),
+            cString("fotone-proxy-gtk4-view-table"))
+        return pointerCast<*ProxyView4ClassData>(raw)
+    }
+}
+
+fn view4Names(table *ProxyView4ClassData, field u32) *PropertyName {
+    // SAFETY: callers select an inline names vector in this metadata.
+    unsafe {
+        const bytes = pointerCast<*u8>(table)
+        if field == 0 {
+            return pointerCast<*PropertyName>(bytes)
+        }
+        if field == 1 {
+            return pointerCast<*PropertyName>(bytes +
+                offsetOf<ProxyView4ClassData>("RelayNames"))
+        }
+        return pointerCast<*PropertyName>(bytes +
+            offsetOf<ProxyView4ClassData>("Names"))
+    }
+}
+
+fn view4SignalIDs(table *ProxyView4ClassData, engine bool) *u32 {
+    // SAFETY: both arrays are inline and aligned in the metadata.
+    unsafe {
+        const bytes = pointerCast<*u8>(table)
+        const offset = if engine { offsetOf<ProxyView4ClassData>("EngineIDs") }
+            else { offsetOf<ProxyView4ClassData>("IDs") }
+        return pointerCast<*u32>(bytes + offset)
+    }
+}
+
+fn fillView4Signal(
+    table *ProxyView4ClassData,
+    index usize,
+    name *const u8,
+    slot u32
+) void {
+    // SAFETY: the class registration supplies a valid signal index.
+    unsafe {
+        const names = view4Names(table, 2)
+        *(names + index) = PropertyName { Value = name }
+        const relay = view4Names(table, 1)
+        if index != 11 && index != 23 {
+            *(relay + index) = PropertyName { Value = name }
+        }
+        const bytes = pointerCast<*u8>(table)
+        const slots = pointerCast<*u32>(bytes +
+            offsetOf<ProxyView4ClassData>("Offsets"))
+        *(slots + index) = slot
+    }
+}
+
+fn setView4Name(names *PropertyName, index usize, name *const u8) void {
+    // SAFETY: initialization owns the named position.
+    unsafe { *(names + index) = PropertyName { Value = name } }
+}
+
+fn initView4Table(table *ProxyView4ClassData) void {
+    // SAFETY: class initialization owns its new metadata allocation.
+    unsafe {
+        const props = view4Names(table, 0)
+        setView4Name(props, 0, cString("web-context"))
+        setView4Name(props, 1, cString("related-view"))
+        setView4Name(props, 2, cString("settings"))
+        setView4Name(props, 3, cString("user-content-manager"))
+        setView4Name(props, 4, cString("network-session"))
+        setView4Name(props, 5, cString("title"))
+        setView4Name(props, 6, cString("estimated-load-progress"))
+        setView4Name(props, 7, cString("favicon"))
+        setView4Name(props, 8, cString("uri"))
+        setView4Name(props, 9, cString("zoom-level"))
+        setView4Name(props, 10, cString("is-loading"))
+        setView4Name(props, 11, cString("is-playing-audio"))
+        setView4Name(props, 12, cString("is-controlled-by-automation"))
+        setView4Name(props, 13, cString("automation-presentation-type"))
+        setView4Name(props, 14, cString("editable"))
+        setView4Name(props, 15, cString("page-id"))
+        setView4Name(props, 16, cString("is-muted"))
+        setView4Name(props, 17, cString("website-policies"))
+        setView4Name(props, 18, cString("is-web-process-responsive"))
+        setView4Name(props, 19, cString("camera-capture-state"))
+        setView4Name(props, 20, cString("microphone-capture-state"))
+        setView4Name(props, 21, cString("display-capture-state"))
+        setView4Name(props, 22, cString("web-extension-mode"))
+        setView4Name(props, 23, cString("default-content-security-policy"))
+        setView4Name(props, 24, cString("theme-color"))
+        setView4Name(props, 25, cString("is-immersive-mode-enabled"))
+        fillView4Signal(table, 0, cString("load-changed"), 0)
+        fillView4Signal(table, 1, cString("load-failed"), 1)
+        fillView4Signal(table, 2, cString("load-failed-with-tls-errors"), 21)
+        fillView4Signal(table, 3, cString("create"), 2)
+        fillView4Signal(table, 4, cString("ready-to-show"), 3)
+        fillView4Signal(table, 5, cString("run-as-modal"), 4)
+        fillView4Signal(table, 6, cString("close"), 5)
+        fillView4Signal(table, 7, cString("script-dialog"), 6)
+        fillView4Signal(table, 8, cString("decide-policy"), 7)
+        fillView4Signal(table, 9, cString("permission-request"), 8)
+        fillView4Signal(table, 10, cString("mouse-target-changed"), 9)
+        fillView4Signal(table, 11, cString("print"), 10)
+        fillView4Signal(table, 12, cString("resource-load-started"), 11)
+        fillView4Signal(table, 13, cString("enter-fullscreen"), 12)
+        fillView4Signal(table, 14, cString("leave-fullscreen"), 13)
+        fillView4Signal(table, 15, cString("run-file-chooser"), 14)
+        fillView4Signal(table, 16, cString("context-menu"), 15)
+        fillView4Signal(table, 17, cString("context-menu-dismissed"), 16)
+        fillView4Signal(table, 18, cString("submit-form"), 17)
+        fillView4Signal(table, 19, cString("insecure-content-detected"), 18)
+        fillView4Signal(table, 20, cString("web-process-terminated"), 25)
+        fillView4Signal(table, 21, cString("authenticate"), 20)
+        fillView4Signal(table, 22, cString("show-notification"), 22)
+        fillView4Signal(table, 23, cString("run-color-chooser"), 23)
+        fillView4Signal(table, 24, cString("show-option-menu"), 24)
+        fillView4Signal(table, 25, cString("user-message-received"), 26)
+        fillView4Signal(table, 26, cString("query-permission-state"), 27)
+    }
+}

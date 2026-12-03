@@ -1,0 +1,113 @@
+package fotone.webview
+
+extern c fn portalChildCount(value *void) usize as g_variant_n_children
+extern c fn portalLookupValue(dict *void, key *const u8, kind *void) *void
+as g_variant_lookup_value
+extern c fn portalVariantBool(value i32) *void as g_variant_new_boolean
+extern c fn portalVariantTime(value i64) *void as g_variant_new_int64
+extern c fn portalPrint(value *void, annotate i32) *u8 as g_variant_print
+extern c fn portalTime() i64 as g_get_real_time
+extern c fn portalBuilder(kind *void) *void as g_variant_builder_new
+extern c fn portalAdd(builder *void, value *void)
+void as g_variant_builder_add_value
+extern c fn portalBuild(builder *void) *void as g_variant_builder_end
+extern c fn portalFreeBuilder(builder *void) void as g_variant_builder_unref
+extern c fn portalCall(
+    bus *void,
+    dest *const u8,
+    path *const u8,
+    iface *const u8,
+    method *const u8,
+    args *void,
+    replyType *void,
+    flags u32,
+    waitMs i32,
+    cancel *void,
+    done extern c fn(*void, *void, *void) void,
+    data *void
+) void as g_dbus_connection_call
+
+fn portalDecision(reply *void, app *const u8) i32 {
+    // SAFETY: reply is a Lookup response and owns its first dictionary.
+    unsafe {
+        const dict = accentChild(reply, 0)
+        const list = portalLookupValue(dict, app,
+            contextVariantType(cString("as")))
+        accentVariantUnref(dict)
+        if isNull(list) return -1
+        var allowed i32 = -1
+        if portalChildCount(list) != 0 {
+            const first = accentChild(list, 0)
+            const raw = contextStringValue(first, null<*void>())
+            allowed = PermissionValue(copyNativeText(raw, devtoolsLength(raw)))
+            accentVariantUnref(first)
+        }
+        accentVariantUnref(list)
+        return allowed
+    }
+}
+
+fn portalLookup(entry PortalEntry, app *const u8) i32 {
+    // SAFETY: the bus consumes the floating tuple and returns an owned reply.
+    unsafe {
+        const none = null<*void>()
+        const bus = accentBus(2, none, none)
+        if isNull(bus) return -1
+        const name = cString("org.freedesktop.impl.portal.PermissionStore")
+        const path = cString("/org/freedesktop/impl/portal/PermissionStore")
+        var args = VariantTuple {
+            First = contextVariantString(entry.Table)
+            Second = contextVariantString(entry.ID)
+        }
+        const expected = contextVariantType(cString("(a{sas}v)"))
+        const reply = accentCall(bus, name, path, name, cString("Lookup"),
+            nativeVariantTuple(&args, 2), expected, 0, 500, none, none)
+        nativeUnref(bus)
+        if isNull(reply) return -1
+        const allowed = portalDecision(reply, app)
+        accentVariantUnref(reply)
+        return allowed
+    }
+}
+
+fn portalValues(value *const u8, timestamp bool) *void {
+    // SAFETY: the builder takes the floating strings; printing owns its text.
+    unsafe {
+        const list = portalBuilder(contextVariantType(cString("as")))
+        portalAdd(list, contextVariantString(value))
+        if timestamp {
+            const seconds = portalVariantTime(portalTime() / 1000000)
+            const stamp = portalPrint(seconds, 0)
+            accentVariantUnref(seconds)
+            portalAdd(list, contextVariantString(stamp))
+            nativeFree(pointerCast<*void>(stamp))
+        }
+        const values = portalBuild(list)
+        portalFreeBuilder(list)
+        return values
+    }
+}
+
+fn portalStore(entry PortalEntry, app *const u8, value *const u8, stamp bool)
+void {
+    // SAFETY: the builder takes each variant; the bus takes the final tuple.
+    unsafe {
+        const none = null<*void>()
+        const bus = accentBus(2, none, none)
+        if isNull(bus) return
+        const name = cString("org.freedesktop.impl.portal.PermissionStore")
+        const path = cString("/org/freedesktop/impl/portal/PermissionStore")
+        const args = portalBuilder(contextVariantType(cString("(sbssas)")))
+        portalAdd(args, contextVariantString(entry.Table))
+        portalAdd(args, portalVariantBool(1))
+        portalAdd(args, contextVariantString(entry.ID))
+        portalAdd(args, contextVariantString(app))
+        portalAdd(args, portalValues(value, stamp))
+        const parameters = portalBuild(args)
+        portalFreeBuilder(args)
+        portalCall(bus, name, path, name, cString("SetPermission"), parameters,
+            none, 0, -1, none,
+            null<extern c fn(*void, *void, *void) void>(), none)
+        nativeUnref(bus)
+    }
+}

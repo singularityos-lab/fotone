@@ -1,0 +1,267 @@
+package fotone.webview
+
+import std.text as text
+
+/// Callback data owned by the extension while the signal is connected.
+struct ExtensionPort {
+    /// Borrowed extension storage.
+    Store *void
+    /// NUL-terminated extension identifier.
+    ID *const u8
+    /// Background WebView for messages originating in a content script.
+    Worker *void
+    /// Whether this handler belongs to the background view.
+    Background bool
+    /// One-shot load signal connection on the background view.
+    LoadHandler usize
+}
+
+/// Objects retained until WebKit resolves a background message.
+struct ExtensionReply {
+    /// Content script's retained reply.
+    Reply *void
+    /// Retained JavaScript context for constructing the response.
+    Context *void
+}
+
+/// Layout of a GLib GError returned by WebKit.
+struct ExtensionError {
+    /// GLib error domain.
+    Domain u32
+    /// Error code.
+    Code i32
+    /// NUL-terminated error details.
+    Message *const u8
+}
+
+extern c fn extensionNewString(context *void, contents *const u8)
+*void as jsc_value_new_string
+extern c fn extensionReturn(reply *void, value *void)
+void as webkit_script_message_reply_return_value
+extern c fn extensionReplyRef(reply *void) *void
+as webkit_script_message_reply_ref
+extern c fn extensionReplyUnref(reply *void) void
+as webkit_script_message_reply_unref
+extern c fn extensionToJSON(value *void, indent u32) *u8 as jsc_value_to_json
+
+extern c fn extensionDict(initial *void) *void as g_variant_dict_new
+extern c fn extensionDictAdd(dict *void, key *const u8, value *void)
+void as g_variant_dict_insert_value
+extern c fn extensionDictEnd(dict *void) *void as g_variant_dict_end
+extern c fn extensionDictUnref(dict *void) void as g_variant_dict_unref
+
+extern c fn extensionDispatch(
+    target *void,
+    script *const u8,
+    length isize,
+    args *void,
+    world *const u8,
+    source *const u8,
+    cancel *void,
+    done extern c fn(*void, *void, *void) void,
+    context *void
+) void as webkit_web_view_call_async_javascript_function
+extern c fn extensionDispatchFinish(
+    target *void,
+    result *void,
+    &errorValue FrameError
+) *void as webkit_web_view_call_async_javascript_function_finish
+
+fn extensionAnswer(reply *void, context *void, contents *const u8) void {
+    const value = extensionNewString(context, contents)
+    extensionReturn(reply, value)
+    nativeUnref(value)
+}
+
+fn extensionFail(reply *void, context *void, message *const u8) void {
+    const out = newRuleBuffer()
+    // SAFETY: the error message is NUL-terminated and lives through copying.
+    unsafe {
+        ruleRaw(out, cString("{\"error\":"))
+        ruleText(out, copyNativeText(message, devtoolsLength(message)))
+        ruleByte(out, 125)
+    }
+    extensionAnswer(reply, context, storageData(out))
+    ReleaseRuleBuffer(out)
+}
+
+fn extensionNoReceiver(reply *void, context *void) void {
+    // SAFETY: the literal is NUL-terminated.
+    unsafe {
+        extensionFail(reply, context, cString(
+            "Could not establish connection. Receiving end does not exist."))
+    }
+}
+
+fn extensionReturnValue(reply *void, context *void, value *void) void {
+    const encoded = extensionToJSON(value, 0)
+    const out = newRuleBuffer()
+    // SAFETY: jsc_value_to_json either returns owned C text or NULL.
+    unsafe {
+        ruleRaw(out, cString("{\"response\":"))
+        if isNull(encoded) { ruleRaw(out, cString("null")) }
+        else { ruleRaw(out, encoded) }
+    }
+    ruleByte(out, 125)
+    extensionAnswer(reply, context, storageData(out))
+    ReleaseRuleBuffer(out)
+    // SAFETY: GLib frees either an owned buffer or NULL.
+    unsafe { nativeFree(pointerCast<*void>(encoded)) }
+}
+
+/// Complete a request when WebKit returns the background script result.
+/// SAFETY: data owns the pending reply and context set by extensionSend.
+extern c fn ExtensionDispatched(target *void, result *void, data *void)
+void as fotone_extension_dispatched {
+    // SAFETY: callback state remains live until this function releases it.
+    unsafe {
+        const pending = pointerCast<*ExtensionReply>(data)
+        const reply = (*pending).Reply
+        const context = (*pending).Context
+        var failure = FrameError { Value = null<*void>() }
+        const value = extensionDispatchFinish(target, result, &failure)
+        if isNull(value) {
+            var message = cString(
+                "The message port closed before a response was received.")
+            if !isNull(failure.Value) {
+                message = (*pointerCast<*ExtensionError>(failure.Value)).Message
+            }
+            extensionFail(reply, context, message)
+        } else {
+            extensionReturnValue(reply, context, value)
+            nativeUnref(value)
+        }
+        if !isNull(failure.Value) { devtoolsFreeError(failure.Value) }
+        extensionReplyUnref(reply)
+        nativeUnref(context)
+        nativeFree(data)
+    }
+}
+
+fn extensionSender(id *const u8, source String) *void {
+    const sender = newRuleBuffer()
+    // SAFETY: id and the static JSON prefix are readable C strings.
+    unsafe {
+        ruleRaw(sender, cString("{\"id\":"))
+        ruleText(sender, copyNativeText(id, devtoolsLength(id)))
+    }
+    const url = extensionMember(source, "url")
+    if text.StartsWith(url, "\"") && !text.Equal(url, "\"\"") {
+        // SAFETY: the member name is a NUL-terminated literal.
+        unsafe { ruleRaw(sender, cString(",\"url\":")) }
+        ruleAppend(sender, url)
+    }
+    ruleByte(sender, 125)
+    sender
+}
+
+fn extensionMessage(source String) *void {
+    const out = newRuleBuffer()
+    const message = extensionMember(source, "message")
+    if text.IsEmpty(message) {
+        // SAFETY: the literal is NUL-terminated.
+        unsafe { ruleRaw(out, cString("null")) }
+    } else { ruleAppend(out, message) }
+    out
+}
+
+fn extensionSend(
+    port *ExtensionPort,
+    source String,
+    reply *void,
+    context *void
+) void {
+    // SAFETY: the port and its borrowed background view are live.
+    unsafe {
+        const worker = (*port).Worker
+        if (*port).Background || isNull(worker) {
+            extensionNoReceiver(reply, context)
+            return
+        }
+        const message = extensionMessage(source)
+        const sender = extensionSender((*port).ID, source)
+        const dict = extensionDict(null<*void>())
+        extensionDictAdd(dict, cString("m"),
+            contextVariantString(storageData(message)))
+        extensionDictAdd(dict, cString("s"),
+            contextVariantString(storageData(sender)))
+        ReleaseRuleBuffer(message)
+        ReleaseRuleBuffer(sender)
+        const state = nativeAllocate(sizeOf<ExtensionReply>())
+        *pointerCast<*ExtensionReply>(state) = ExtensionReply {
+            Reply = extensionReplyRef(reply)
+            Context = nativeRef(context)
+        }
+        const body = cString(
+            "return await __fotoneDispatch(JSON.parse(m), JSON.parse(s));")
+        extensionDispatch(worker, body, -1, extensionDictEnd(dict),
+            null<*const u8>(), null<*const u8>(), null<*void>(),
+            ExtensionDispatched, state)
+        extensionDictUnref(dict)
+    }
+}
+
+/// Receive a script message and return or dispatch its reply.
+/// SAFETY: data borrows a live ExtensionPort for this signal registration.
+extern c fn ReceiveExtensionMessage(
+    manager *void,
+    value *void,
+    reply *void,
+    data *void
+) i32 as fotone_extension_received {
+    discard manager
+    // SAFETY: WebKit supplies borrowed JavaScript values for this callback.
+    unsafe {
+        if isNull(value) || isNull(reply) return 0
+        const context = devtoolsJSCContext(value)
+        if isNull(context) return 0
+        const port = pointerCast<*ExtensionPort>(data)
+        const raw = devtoolsJSCText(value)
+        if isNull(raw) return 0
+        const source = copyNativeText(raw, devtoolsLength(raw))
+        const storage = pointerCast<*ExtensionStorage>((*port).Store)
+        var messaging i32 = 0
+        const response = ExtensionRequest(storage, source, &messaging)
+        if !isNull(response) {
+            extensionAnswer(reply, context, storageData(response))
+            ReleaseRuleBuffer(response)
+        } else {
+            if messaging != 0 { extensionSend(port, source, reply, context) }
+            else { extensionFail(reply, context, cString("Bad request.")) }
+        }
+        nativeFree(pointerCast<*void>(raw))
+        return 1
+    }
+}
+
+/// Release the result of dispatching the extension's startup event.
+/// SAFETY: data is unused; target and result are borrowed from WebKit.
+extern c fn ExtensionStarted(target *void, result *void, data *void)
+void as fotone_extension_started {
+    discard data
+    // SAFETY: a failed evaluation returns NULL instead of a JSC value.
+    unsafe {
+        const value = contextEvaluateFinish(target, result, null<*void>())
+        if !isNull(value) { nativeUnref(value) }
+    }
+}
+
+/// Run the install or startup hook after the background view finishes loading.
+/// SAFETY: data borrows the live background ExtensionPort.
+extern c fn ExtensionBackgroundLoaded(target *void, event i32, data *void)
+void as fotone_extension_background_loaded {
+    if event != 3 return
+    // SAFETY: the handler belongs to this view and is disconnected once.
+    unsafe {
+        const port = pointerCast<*ExtensionPort>(data)
+        windowDisconnect(target, (*port).LoadHandler)
+        (*port).LoadHandler = 0
+        const storage = pointerCast<*ExtensionStorage>((*port).Store)
+        const first = StartExtensionStorage(storage)
+        var script = cString("__fotoneStarted(false)")
+        if first { script = cString("__fotoneStarted(true)") }
+        contextEvaluate(target, script, -1, null<*const u8>(),
+            null<*const u8>(),
+            null<*void>(), ExtensionStarted, null<*void>())
+    }
+}

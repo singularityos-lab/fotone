@@ -1,0 +1,225 @@
+package fotone.webgpu
+
+/// A native WebKit optional 32-bit value.
+@layout(c)
+struct OptionalU32 {
+    /// Raw value, meaningful when engaged.
+    Value u32
+    /// True when a value is present.
+    Engaged bool
+}
+
+/// Native color shared by both GPU APIs.
+@layout(c)
+struct PassColor {
+    /// Red component.
+    Red f64
+    /// Green component.
+    Green f64
+    /// Blue component.
+    Blue f64
+    /// Alpha component.
+    Alpha f64
+}
+
+/// WebKit ABI record for ComputePassDescriptor.
+@layout(c)
+struct WebKitComputePassDescriptor {
+    /// Label.
+    Label WTString
+    /// Timestamp writes.
+    TimestampWrites *const void
+}
+
+/// WebKit ABI record for RenderPassDescriptor.
+@layout(c)
+struct WebKitRenderPassDescriptor {
+    /// Max draw count.
+    MaxDrawCount u64
+    /// Label.
+    Label *const u8
+    /// Color attachment count.
+    ColorAttachmentCount usize
+    /// Color attachments.
+    ColorAttachments *const void
+    /// Depth stencil attachment.
+    DepthStencilAttachment *const void
+    /// Occlusion query set.
+    OcclusionQuerySet *void
+    /// Timestamp writes.
+    TimestampWrites *const void
+}
+
+/// WebKit ABI record for RenderPassDepthStencilAttachment.
+@layout(c)
+struct WebKitRenderPassDepthStencilAttachment {
+    /// Texture.
+    Texture *void
+    /// View.
+    View *void
+    /// Depth load op.
+    DepthLoadOp u32
+    /// Depth store op.
+    DepthStoreOp u32
+    /// Depth clear value.
+    DepthClearValue f32
+    /// Depth read only.
+    DepthReadOnly u32
+    /// Stencil load op.
+    StencilLoadOp u32
+    /// Stencil store op.
+    StencilStoreOp u32
+    /// Stencil clear value.
+    StencilClearValue u32
+    /// Stencil read only.
+    StencilReadOnly u32
+}
+
+/// WebKit ABI record for RenderPassColorAttachment.
+@layout(c)
+struct WebKitRenderPassColorAttachment {
+    /// Texture.
+    Texture *void
+    /// View.
+    View *void
+    /// Depth slice.
+    DepthSlice OptionalU32
+    /// Resolve texture.
+    ResolveTexture *void
+    /// Resolve target.
+    ResolveTarget *void
+    /// Load op.
+    LoadOp u32
+    /// Store op.
+    StoreOp u32
+    /// Clear value.
+    ClearValue PassColor
+}
+
+/// WebKit ABI record for PassTimestampWrites.
+@layout(c)
+struct WebKitPassTimestampWrites {
+    /// Query set.
+    QuerySet *void
+    /// Beginning of pass write index.
+    BeginningOfPassWriteIndex u32
+    /// End of pass write index.
+    EndOfPassWriteIndex u32
+}
+
+/// Dawn ABI record for ComputePassDescriptor.
+@layout(c)
+struct DawnComputePassDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Timestamp writes.
+    TimestampWrites *const void
+}
+
+/// Dawn ABI record for RenderPassDescriptor.
+@layout(c)
+struct DawnRenderPassDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Color attachment count.
+    ColorAttachmentCount usize
+    /// Color attachments.
+    ColorAttachments *const void
+    /// Depth stencil attachment.
+    DepthStencilAttachment *const void
+    /// Occlusion query set.
+    OcclusionQuerySet *void
+    /// Timestamp writes.
+    TimestampWrites *const void
+}
+
+/// Dawn ABI record for RenderPassDepthStencilAttachment.
+@layout(c)
+struct DawnRenderPassDepthStencilAttachment {
+    /// Next in chain.
+    NextInChain *void
+    /// View.
+    View *void
+    /// Depth load op.
+    DepthLoadOp u32
+    /// Depth store op.
+    DepthStoreOp u32
+    /// Depth clear value.
+    DepthClearValue f32
+    /// Depth read only.
+    DepthReadOnly u32
+    /// Stencil load op.
+    StencilLoadOp u32
+    /// Stencil store op.
+    StencilStoreOp u32
+    /// Stencil clear value.
+    StencilClearValue u32
+    /// Stencil read only.
+    StencilReadOnly u32
+}
+
+/// Dawn ABI record for RenderPassColorAttachment.
+@layout(c)
+struct DawnRenderPassColorAttachment {
+    /// Next in chain.
+    NextInChain *void
+    /// View.
+    View *void
+    /// Depth slice.
+    DepthSlice u32
+    /// Resolve target.
+    ResolveTarget *void
+    /// Load op.
+    LoadOp u32
+    /// Store op.
+    StoreOp u32
+    /// Clear value.
+    ClearValue PassColor
+}
+
+/// Dawn ABI record for PassTimestampWrites.
+@layout(c)
+struct DawnPassTimestampWrites {
+    /// Next in chain.
+    NextInChain *void
+    /// Query set.
+    QuerySet *void
+    /// Beginning of pass write index.
+    BeginningOfPassWriteIndex u32
+    /// End of pass write index.
+    EndOfPassWriteIndex u32
+}
+
+/// Dawn ABI record for ChainedStruct.
+@layout(c)
+struct DawnChainedStruct {
+    /// Next.
+    Next *void
+    /// S type.
+    SType u32
+}
+
+/// Dawn ABI record for RenderPassMaxDrawCount.
+@layout(c)
+struct DawnRenderPassMaxDrawCount {
+    /// Chain.
+    Chain DawnChainedStruct
+    /// Max draw count.
+    MaxDrawCount u64
+}
+
+fn convertLoadOp(value u32) u32 {
+    if value > 2 { return 0 }
+    const native [3]u32 = [0, 2, 1]
+    native[usize.From(value)]
+}
+
+fn convertStoreOp(value u32) u32 {
+    if value > 2 { return 0 }
+    const native [3]u32 = [0, 1, 2]
+    native[usize.From(value)]
+}

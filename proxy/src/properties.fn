@@ -1,0 +1,200 @@
+package fotone.proxy
+
+/// Layout of GLib's GParamSpec instance.
+struct ParamSpec {
+    /// GTypeInstance class pointer.
+    Class *void
+    /// Interned property name.
+    Name *const u8
+    /// GParamFlags bits.
+    Flags u32
+    /// GType of the property's GValue.
+    ValueType usize
+    /// GType of the class or interface that owns the property.
+    OwnerType usize
+    /// Optional nick used by GObject.
+    Nick *void
+    /// Optional blurb used by GObject.
+    Blurb *void
+    /// Optional qdata owned by GObject.
+    Data *void
+    /// Reference count.
+    Refs u32
+    /// Property index.
+    ID u32
+}
+
+/// Double property descriptor with its numeric bounds.
+struct ParamDouble {
+    /// Base GParamSpec layout.
+    Parent ParamSpec
+    /// Inclusive minimum.
+    Min f64
+    /// Inclusive maximum.
+    Max f64
+    /// Class default.
+    Default f64
+}
+
+/// Unsigned 32-bit property descriptor with its numeric bounds.
+struct ParamUInt {
+    /// Base GParamSpec layout.
+    Parent ParamSpec
+    /// Inclusive minimum.
+    Min u32
+    /// Inclusive maximum.
+    Max u32
+    /// Class default.
+    Default u32
+}
+
+/// Unsigned 64-bit property descriptor with its numeric bounds.
+struct ParamUInt64 {
+    /// Base GParamSpec layout.
+    Parent ParamSpec
+    /// Inclusive minimum.
+    Min u64
+    /// Inclusive maximum.
+    Max u64
+    /// Class default.
+    Default u64
+}
+
+extern c fn typeName(instance *void) *const u8 as g_type_name_from_instance
+extern c fn nameCompare(a *const u8, b *const u8) i32 as g_strcmp0
+extern c fn defaultValue(spec *void) *const void
+as g_param_spec_get_default_value
+extern c fn valueString(value *const void) *const u8 as g_value_get_string
+extern c fn valueBool(value *const void) i32 as g_value_get_boolean
+extern c fn valueEnum(value *const void) i32 as g_value_get_enum
+extern c fn objectSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    kind usize,
+    flags u32
+) *void as g_param_spec_object
+extern c fn boxedSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    kind usize,
+    flags u32
+) *void as g_param_spec_boxed
+extern c fn strSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    value *const u8,
+    flags u32
+) *void as g_param_spec_string
+extern c fn boolSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    value i32,
+    flags u32
+) *void as g_param_spec_boolean
+extern c fn enumSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    kind usize,
+    value i32,
+    flags u32
+) *void as g_param_spec_enum
+extern c fn doubleSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    min f64,
+    max f64,
+    value f64,
+    flags u32
+) *void as g_param_spec_double
+extern c fn uintSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    min u32,
+    max u32,
+    value u32,
+    flags u32
+) *void as g_param_spec_uint
+extern c fn uint64Spec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    min u64,
+    max u64,
+    value u64,
+    flags u32
+) *void as g_param_spec_uint64
+
+fn numericSpec(
+    name *const u8,
+    raw *void,
+    kind *const u8,
+    flags u32,
+    allowUInt bool
+) *void {
+    // SAFETY: each subtype name selects that GLib native struct layout.
+    unsafe {
+        const none = null<*const u8>()
+        if nameCompare(kind, cString("GParamDouble")) == 0 {
+            const spec = *pointerCast<*ParamDouble>(raw)
+            return doubleSpec(name, none, none, spec.Min, spec.Max,
+                spec.Default, flags)
+        }
+        if nameCompare(kind, cString("GParamUInt64")) == 0 {
+            const spec = *pointerCast<*ParamUInt64>(raw)
+            return uint64Spec(name, none, none, spec.Min, spec.Max,
+                spec.Default, flags)
+        }
+        if allowUInt && nameCompare(kind, cString("GParamUInt")) == 0 {
+            const spec = *pointerCast<*ParamUInt>(raw)
+            return uintSpec(name, none, none, spec.Min, spec.Max,
+                spec.Default, flags)
+        }
+        return null<*void>()
+    }
+}
+
+/// Mirror an engine property into the corresponding GTK proxy class.
+/// SAFETY: raw is a live GParamSpec and the name remains interned as needed.
+extern c fn CopyProperty(
+    name *const u8,
+    raw *void,
+    engineType usize,
+    proxyType usize,
+    allowUInt bool
+) *void as fotone_proxy_copy_property {
+    // SAFETY: GLib owns the input spec and its default value for this call.
+    unsafe {
+        const spec = *pointerCast<*ParamSpec>(raw)
+        const kind = typeName(raw)
+        const valueType = if spec.ValueType == engineType {
+            proxyType
+        } else { spec.ValueType }
+        const flags = spec.Flags
+        const none = null<*const u8>()
+        if nameCompare(kind, cString("GParamObject")) == 0 {
+            return objectSpec(name, none, none, valueType, flags)
+        }
+        if nameCompare(kind, cString("GParamBoxed")) == 0 {
+            return boxedSpec(name, none, none, valueType, flags)
+        }
+        const value = defaultValue(raw)
+        if nameCompare(kind, cString("GParamString")) == 0 {
+            return strSpec(name, none, none, valueString(value), flags)
+        }
+        if nameCompare(kind, cString("GParamBoolean")) == 0 {
+            return boolSpec(name, none, none, valueBool(value), flags)
+        }
+        if nameCompare(kind, cString("GParamEnum")) == 0 {
+            return enumSpec(name, none, none, valueType, valueEnum(value),
+                flags)
+        }
+        return numericSpec(name, raw, kind, flags, allowUInt)
+    }
+}

@@ -1,0 +1,85 @@
+package fotone.webview
+
+/// Graphene point or size stored as two floats.
+struct WidgetPoint {
+    /// Horizontal coordinate or width.
+    X f32
+    /// Vertical coordinate or height.
+    Y f32
+}
+
+/// Graphene rectangle passed to GTK snapshot APIs.
+struct WidgetBounds {
+    /// Top-left position of the rectangle.
+    Origin WidgetPoint
+    /// Width and height of the rectangle.
+    Size WidgetPoint
+}
+
+/// NUL-terminated property names for a GLib constructor.
+struct WidgetPropertyNames {
+    /// First property name, or null for a propertyless constructor.
+    First *const u8
+    /// Optional second property name.
+    Second *const u8
+    /// Optional third property name.
+    Third *const u8
+}
+
+/// GValue slots with the same order as the construction names.
+struct WidgetPropertyValues {
+    /// Value of the first named property.
+    First SignalValue
+    /// Value of the second named property.
+    Second SignalValue
+    /// Value of the third named property.
+    Third SignalValue
+}
+
+fn emptyWidgetValues() WidgetPropertyValues {
+    const empty = SignalValue { TypeID = 0 First = 0 Second = 0 }
+    WidgetPropertyValues { First = empty Second = empty Third = empty }
+}
+
+extern c fn widgetNewObject(
+    kind usize,
+    count u32,
+    &names WidgetPropertyNames,
+    &values WidgetPropertyValues
+) *void as g_object_new_with_properties
+
+fn scriptObject(kind usize) *void {
+    // SAFETY: with zero properties GLib reads neither placeholder.
+    unsafe {
+        const none = null<*const u8>()
+        var names = WidgetPropertyNames {
+            First = none Second = none Third = none
+        }
+        var values = emptyWidgetValues()
+        return widgetNewObject(kind, 0, &names, &values)
+    }
+}
+extern c fn widgetValueDouble(&value SignalValue, scalar f64)
+void as g_value_set_double
+extern c fn widgetValueFloat(&value SignalValue) f32 as g_value_get_float
+extern c fn widgetTransformValue(&source SignalValue, &result SignalValue)
+i32 as g_value_transform
+
+fn widgetFloat(value f64) f32 {
+    const exact = f32.From(value) else {
+        // SAFETY: GLib can transform an initialized double GValue to float.
+        unsafe {
+            var source = SignalValue { TypeID = 0 First = 0 Second = 0 }
+            var result = SignalValue { TypeID = 0 First = 0 Second = 0 }
+            discard eventValue(&source, 60)
+            discard eventValue(&result, 56)
+            widgetValueDouble(&source, value)
+            discard widgetTransformValue(&source, &result)
+            const rounded = widgetValueFloat(&result)
+            eventUnset(&result)
+            eventUnset(&source)
+            return rounded
+        }
+    }
+    exact
+}

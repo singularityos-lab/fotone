@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.ocdm 0.1.0
+target linux
+native c fotone_ocdm - sha256:4b8a31593a9cd7932aafdaeadfe0474d123fd99955dbeeb7a447f561f3017523

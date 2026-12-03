@@ -1,0 +1,36 @@
+package fotone.proxy
+
+/// Private state shared by GTK3 view callbacks.
+@layout(c)
+struct ProxyView3Data {
+    /// Retained engine WebKitWebView.
+    Web *void
+    /// WPE view borrowed through Web.
+    View *void
+    /// Retained WPE toplevel owned by the proxy.
+    Top *void
+    /// Cairo surface with the latest frame.
+    Surface *void
+    /// Cached Cairo favicon surface.
+    Icon *void
+    /// Frame clock borrowed while mapped.
+    Clock *void
+    /// Signal ID for the clock's after-paint handler.
+    Paint usize
+    /// Whether a new frame needs presentation acknowledgement.
+    Fresh i32
+    /// Number of construction properties queued for WPE.
+    Count u32
+    /// Native property names including the display slot.
+    Names [17]PropertyName
+    /// Owned native construction values.
+    Values [17]PropertyValue
+}
+
+fn view3Data(object *void) *ProxyView3Data {
+    // SAFETY: the GTK3 layout probe verifies the private pointer at byte 48.
+    unsafe {
+        const bytes = pointerCast<*u8>(object)
+        return pointerCast<*ProxyView3Data>(*pointerCast<**void>(bytes + 48))
+    }
+}

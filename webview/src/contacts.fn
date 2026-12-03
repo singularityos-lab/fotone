@@ -1,5 +1,6 @@
 package fotone.webview
 
+import std.json as json
 import std.text as text
 
 /// Location of one value in the decoded contact buffer.
@@ -231,4 +232,78 @@ extern c fn ParseVCard(
     contactProperty(&card, VCardSpan { Bytes = scratch Count = written })
     contactFullName(&card, scratch)
     card.Used
+}
+
+fn foldContactByte(byte u64) u64 {
+    if byte >= 65 && byte <= 90 { return byte + 32 }
+    byte
+}
+
+fn contactText(&item json.Object) Option<String> {
+    match item.Take("state") {
+        Some(state): match state {
+            Text(value): {
+                if text.Equal(value, "deleted") { return .None }
+            }
+            _: {}
+        }
+        None: {}
+    }
+    match item.Take("data") {
+        Some(data): match data {
+            Text(value): .Some(value)
+            _: .None
+        }
+        None: .None
+    }
+}
+
+fn appendContact(cards *PointerArray, $value json.Value) void {
+    match value {
+        Object(fields): {
+            var item = fields
+            match contactText(&item) {
+                Some(raw): { addContact(cards, raw) }
+                None: {}
+            }
+        }
+        _: {}
+    }
+}
+
+fn appendContacts(cards *PointerArray, &items json.Array) void {
+    while ptrArrayLength(cards) < 24 {
+        match items.PopFront() {
+            Some(value): { appendContact(cards, $value) }
+            None: { return }
+        }
+    }
+}
+
+fn loadContactMirror(cards *PointerArray, raw String) void {
+    const options = json.ParseOptions { MaxDepth = text.ByteLen(raw) }
+    const value = json.ParseWithOptions(raw, options)
+        else { return }
+    match value {
+        Object(fields): {
+            var root = fields
+            match root.Take("items") {
+                Some(items): match items {
+                    Array(values): {
+                        var list = values
+                        appendContacts(cards, &list)
+                    }
+                    _: {}
+                }
+                None: {}
+            }
+        }
+        _: {}
+    }
+}
+
+/// Recognize a contact mirror file by its name.
+extern c fn ContactMirrorName(name String) bool
+    as fotone_webview_contact_mirror_name {
+    !text.Equal(name, "collections.json") && text.EndsWith(name, ".json")
 }

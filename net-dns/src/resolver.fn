@@ -1,0 +1,342 @@
+package fotone.dns
+
+/// Public GType size query.
+@layout(c)
+struct DNSKind {
+    /// Queried GType.
+    Type usize
+    /// Registered type name.
+    Name *const u8
+    /// Size of the native class.
+    ClassBytes u32
+    /// Size of the native instance.
+    InstanceBytes u32
+}
+
+/// GResolver instance storage appended to the native parent.
+@layout(c)
+struct DNSInner {
+    /// Owned delegate.
+    Resolver *void
+}
+
+/// Outstanding name lookup and its request reference.
+@layout(c)
+struct DNSPending {
+    /// Task reference held until the callback.
+    Task *void
+    /// Owned lookup name.
+    Host *u8
+    /// GResolver address family flags.
+    Flags u32
+}
+
+/// Native GError output slot.
+@layout(c)
+struct DNSFailure {
+    /// Error returned by the delegate, or null.
+    Value *void
+}
+
+/// GTypeInstance class pointer.
+@layout(c)
+struct DNSInstance {
+    /// Live GTypeClass pointer.
+    Class *void
+}
+
+/// Public GObjectClass prefix through finalize.
+@layout(c)
+struct DNSObjectHooks {
+    /// Native GTypeClass base.
+    Kind usize
+    /// Construction properties.
+    ConstructProperties *void
+    /// Constructor.
+    Constructor *void
+    /// Property setter.
+    SetProperty *void
+    /// Property getter.
+    GetProperty *void
+    /// Dispose callback.
+    Dispose *void
+    /// Finalize callback.
+    Finalize extern c fn(*void) void
+}
+
+/// Public GResolverClass virtuals following GObjectClass.
+@layout(c)
+struct DNSVirtuals {
+    /// Class reload signal.
+    Reload extern c fn(*void) void
+    /// Synchronous address list lookup.
+    Name extern c fn(*void, *const u8, *void, **void) *DNSNode
+    /// Asynchronous address list lookup.
+    NameAsync extern c fn(*void, *const u8, *void,
+        extern c fn(*void, *void, *void) void, *void) void
+    /// Complete an asynchronous address list lookup.
+    NameFinish extern c fn(*void, *void, **void) *DNSNode
+    /// Synchronous reverse lookup.
+    Address extern c fn(*void, *void, *void, **void) *u8
+    /// Asynchronous reverse lookup.
+    AddressAsync extern c fn(*void, *void, *void,
+        extern c fn(*void, *void, *void) void, *void) void
+    /// Complete an asynchronous reverse lookup.
+    AddressFinish extern c fn(*void, *void, **void) *u8
+    /// Synchronous service lookup.
+    Service extern c fn(*void, *const u8, *void, **void) *void
+    /// Asynchronous service lookup.
+    ServiceAsync extern c fn(*void, *const u8, *void,
+        extern c fn(*void, *void, *void) void, *void) void
+    /// Complete an asynchronous service lookup.
+    ServiceFinish extern c fn(*void, *void, **void) *void
+    /// Synchronous record lookup.
+    Records extern c fn(*void, *const u8, u32, *void, **void) *void
+    /// Asynchronous record lookup.
+    RecordsAsync extern c fn(*void, *const u8, u32, *void,
+        extern c fn(*void, *void, *void) void, *void) void
+    /// Complete an asynchronous record lookup.
+    RecordsFinish extern c fn(*void, *void, **void) *void
+    /// Asynchronous address list lookup by family.
+    NameFlagsAsync extern c fn(*void, *const u8, u32, *void,
+        extern c fn(*void, *void, *void) void, *void) void
+    /// Complete an asynchronous lookup by family.
+    NameFlagsFinish extern c fn(*void, *void, **void) *DNSNode
+    /// Synchronous address list lookup by family.
+    NameFlags extern c fn(*void, *const u8, u32, *void, **void) *DNSNode
+}
+
+extern c fn onceEnter(slot *usize) i32 as g_once_init_enter
+extern c fn onceLeave(slot *usize, value usize) void as g_once_init_leave
+extern c fn objectKind() usize as g_object_get_type
+extern c fn resolverKind() usize as g_resolver_get_type
+extern c fn typeQuery(kind usize, &value DNSKind) void as g_type_query
+extern c fn typeName(name *const u8) *const u8 as g_intern_static_string
+extern c fn peekClass(kind usize) *void as g_type_class_peek
+extern c fn registerResolver(
+    parent usize,
+    name *const u8,
+    classBytes u32,
+    classInit extern c fn(*void, *void) void,
+    instanceBytes u32,
+    instanceInit *void,
+    flags u32
+) usize as g_type_register_static_simple
+extern c fn newResolver(kind usize, count u32, names *void, values *void)
+*void as g_object_new_with_properties
+
+extern c fn lookup(host *const u8, flags u32) *DNSNode
+    as fotone_foundation_dns_lookup
+extern c fn remember(host *const u8, flags u32, list *DNSNode) void
+    as fotone_foundation_dns_remember
+extern c fn clearCache() void as fotone_foundation_dns_clear
+extern c fn tryAllocate(bytes usize) *void as g_try_malloc
+extern c fn resolverDefault() *void as g_resolver_get_default
+extern c fn setResolverDefault(resolver *void) void as g_resolver_set_default
+extern c fn env(name *const u8) *const u8 as g_getenv
+extern c fn compare(left *const u8, right *const u8) i32 as g_strcmp0
+extern c fn networkMonitor() *void as g_network_monitor_get_default
+extern c fn connectNetwork(
+    monitor *void,
+    signal *const u8,
+    callback extern c fn(*void, i32, *void) void,
+    data *void,
+    destroy *void,
+    flags u32
+) usize as g_signal_connect_data
+extern c fn ioErrorDomain() u32 as g_io_error_quark
+extern c fn newError(domain u32, code i32, message *const u8) *void
+as g_error_new_literal
+extern c fn taskError(request *void, failure *void) void as g_task_return_error
+extern c fn taskFinish(request *void, failure **void) *DNSNode
+as g_task_propagate_pointer
+extern c fn taskAddresses(
+    request *void,
+    list *DNSNode,
+    destroy extern c fn(*DNSNode) void
+) void as g_task_return_pointer
+extern c fn newTask(
+    source *void,
+    cancellable *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) *void as g_task_new
+extern c fn nativeName(
+    resolver *void,
+    host *const u8,
+    flags u32,
+    cancellable *void,
+    failure **void
+) *DNSNode as g_resolver_lookup_by_name_with_flags
+extern c fn nativeNameAsync(
+    resolver *void,
+    host *const u8,
+    flags u32,
+    cancellable *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as g_resolver_lookup_by_name_with_flags_async
+extern c fn nativeNameFinish(resolver *void, result *void, &failure DNSFailure)
+*DNSNode as g_resolver_lookup_by_name_with_flags_finish
+
+fn dnsTypeInfo(kind usize) DNSKind {
+    // SAFETY: name is initially absent and GLib writes an exclusive result.
+    unsafe {
+        var info = DNSKind { Type = 0 Name = null<*const u8>()
+            ClassBytes = 0 InstanceBytes = 0 }
+        typeQuery(kind, &info)
+        return info
+    }
+}
+
+fn dnsInnerSlot(resolver *void) *DNSInner {
+    // SAFETY: registration appends a slot after the native GResolver.
+    unsafe {
+        const offset = usize.From(dnsTypeInfo(resolverKind()).InstanceBytes)
+        return pointerCast<*DNSInner>(pointerCast<*u8>(resolver) + offset)
+    }
+}
+
+fn dnsInner(resolver *void) *void {
+    // SAFETY: every live FotoneResolver retains a delegate.
+    unsafe { return (*dnsInnerSlot(resolver)).Resolver }
+}
+
+fn dnsVirtuals(klass *void) *DNSVirtuals {
+    // SAFETY: GResolverClass appends its virtuals after GObjectClass.
+    unsafe {
+        const offset = usize.From(dnsTypeInfo(objectKind()).ClassBytes)
+        return pointerCast<*DNSVirtuals>(pointerCast<*u8>(klass) + offset)
+    }
+}
+
+/// Return owned addresses from the cache or the native resolver.
+/// SAFETY: the live resolver, hostname and output are borrowed.
+extern c fn DNSNameFlags(
+    resolver *void,
+    host *const u8,
+    flags u32,
+    cancellable *void,
+    failure **void
+) *DNSNode as fotone_dns_name_flags {
+    // SAFETY: the synchronous GIO call borrows its arguments.
+    unsafe {
+        const hit = lookup(host, flags)
+        if !isNull(hit) return hit
+        const list = nativeName(dnsInner(resolver), host, flags, cancellable,
+            failure)
+        remember(host, flags, list)
+        return list
+    }
+}
+
+/// Look up the default address families.
+/// SAFETY: arguments follow the GResolverClass name lookup ABI.
+extern c fn DNSName(
+    resolver *void,
+    host *const u8,
+    cancellable *void,
+    failure **void
+) *DNSNode as fotone_dns_name {
+    // SAFETY: the callback borrows the live GIO arguments.
+    unsafe { return DNSNameFlags(resolver, host, 0, cancellable, failure) }
+}
+
+/// Destroy a GTask result containing owned addresses.
+/// SAFETY: GLib passes ownership of the list and references.
+extern c fn FreeDNSTaskAddresses(list *DNSNode) void
+as fotone_dns_task_free_addresses {
+    // SAFETY: the request owns the list and its address references.
+    unsafe { freeAddresses(list) }
+}
+
+/// Complete the delegate's asynchronous name lookup.
+/// SAFETY: data owns the pending lookup until this callback returns.
+extern c fn DNSResolved(source *void, result *void, data *void)
+void as fotone_dns_resolved {
+    // SAFETY: GIO returns either an owned failure or a list of addresses.
+    unsafe {
+        const pending = pointerCast<*DNSPending>(data)
+        var failure = DNSFailure { Value = null<*void>() }
+        const list = nativeNameFinish(source, result, &failure)
+        const request = (*pending).Task
+        if !isNull(failure.Value) {
+            taskError(request, failure.Value)
+        } else {
+            remember((*pending).Host, (*pending).Flags, list)
+            taskAddresses(request, list, FreeDNSTaskAddresses)
+        }
+        release(request)
+        free((*pending).Host)
+        free(pending)
+    }
+}
+
+fn pendingDNS(
+    request *void,
+    host *const u8,
+    flags u32
+) *DNSPending {
+    // SAFETY: the allocation owns the host through the asynchronous lookup.
+    unsafe {
+        const pending = pointerCast<*DNSPending>(
+            tryAllocate(sizeOf<DNSPending>()))
+        if isNull(pending) {
+            taskError(request, newError(ioErrorDomain(), 0,
+                cString("out of memory")))
+            release(request)
+            return pending
+        }
+        *pending = DNSPending { Task = request Host = duplicate(host)
+            Flags = flags }
+        return pending
+    }
+}
+
+/// Resolve a name asynchronously, serving an immediate cache hit via GTask.
+/// SAFETY: arguments follow the GResolverClass async name lookup ABI.
+extern c fn DNSNameFlagsAsync(
+    resolver *void,
+    host *const u8,
+    flags u32,
+    cancellable *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as fotone_dns_name_flags_async {
+    // SAFETY: GTask retains the callback arguments until completion.
+    unsafe {
+        const request = newTask(resolver, cancellable, callback, data)
+        const hit = lookup(host, flags)
+        if !isNull(hit) {
+            taskAddresses(request, hit, FreeDNSTaskAddresses)
+            release(request)
+            return
+        }
+        const pending = pendingDNS(request, host, flags)
+        if !isNull(pending) {
+            nativeNameAsync(dnsInner(resolver), host, flags, cancellable,
+                DNSResolved, pending)
+        }
+    }
+}
+
+/// Look up the default address families asynchronously.
+/// SAFETY: arguments follow the GResolverClass async name lookup ABI.
+extern c fn DNSNameAsync(
+    resolver *void,
+    host *const u8,
+    cancellable *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as fotone_dns_name_async {
+    // SAFETY: the callback passes the original borrowed GIO arguments.
+    unsafe { DNSNameFlagsAsync(resolver, host, 0, cancellable, callback, data) }
+}
+
+/// Complete a cached or delegated name lookup.
+/// SAFETY: result is a request produced by this resolver.
+extern c fn DNSNameFinish(resolver *void, result *void, failure **void)
+*DNSNode as fotone_dns_name_finish {
+    // SAFETY: the request transfers its result or the failure to the caller.
+    unsafe { return taskFinish(result, failure) }
+}

@@ -1,0 +1,86 @@
+package fotone.files
+
+extern c fn filterType() usize as gtk_file_filter_get_type
+extern c fn makeFilter() *void as gtk_file_filter_new
+extern c fn setFilterName(filter *void, name *const u8)
+    void as gtk_file_filter_set_name
+extern c fn addMimeType(filter *void, mime *const u8)
+    void as gtk_file_filter_add_mime_type
+extern c fn addFilterSuffix(filter *void, suffix *const u8)
+    void as gtk_file_filter_add_suffix
+extern c fn addPattern(filter *void, pattern *const u8)
+    void as gtk_file_filter_add_pattern
+extern c fn translate(domain *const u8, message *const u8)
+    *const u8 as g_dgettext
+
+/// Create the owned GTK store for a nonempty list of filter descriptions.
+/// SAFETY: the caller holds the GTK thread and owns the returned store.
+extern c fn NewFilters(count usize) *void as fotone_files_new_filters {
+    // SAFETY: GTK returns a newly owned store, or no store for zero types.
+    unsafe {
+        if count == 0 return null<*void>()
+        return listStore(filterType())
+    }
+}
+
+/// Append a filter with an optional display name and return it borrowed.
+/// SAFETY: store is live and name is readable for size bytes.
+extern c fn AppendFilter(store *void, name *const u8, size usize)
+    *void as fotone_files_append_filter {
+    // SAFETY: GTK copies the name and the store retains the filter.
+    unsafe {
+        const filter = makeFilter()
+        if size > 0 {
+            const label = duplicateBytes(name, size)
+            setFilterName(filter, label)
+            freePath(label)
+        }
+        addItem(store, filter)
+        releaseObject(filter)
+        return filter
+    }
+}
+
+/// Add a nonempty MIME type to the filter.
+/// SAFETY: filter is live and mime is readable for size bytes.
+extern c fn AddMime(filter *void, mime *const u8, size usize)
+    void as fotone_files_add_mime {
+    if size == 0 return
+    // SAFETY: GTK copies the temporary terminated MIME type.
+    unsafe {
+        const name = duplicateBytes(mime, size)
+        addMimeType(filter, name)
+        freePath(name)
+    }
+}
+
+/// Add a suffix after stripping the leading dot characters.
+/// SAFETY: filter is live and suffix is readable for size bytes.
+extern c fn AddSuffix(filter *void, suffix *const u8, size usize)
+    void as fotone_files_add_suffix {
+    // SAFETY: the scan is bounded by size and GTK copies the suffix.
+    unsafe {
+        var offset usize = 0
+        while offset < size && *(suffix + offset) == 46 { offset += 1 }
+        if offset == size return
+        const name = duplicateBytes(suffix + offset, size - offset)
+        addFilterSuffix(filter, name)
+        freePath(name)
+    }
+}
+
+/// Append the localized catch-all filter when requested.
+/// SAFETY: store is live on the GTK thread.
+extern c fn FinishFilters(store *void, all bool) void
+    as fotone_files_finish_filters {
+    if !all return
+    // SAFETY: GTK copies the static pattern and the translated name.
+    unsafe {
+        const filter = makeFilter()
+        const label = translate(cString("fotone"), cString("All Files"))
+        setFilterName(filter, label)
+        addPattern(filter, cString("*"))
+        addItem(store, filter)
+        releaseObject(filter)
+    }
+}

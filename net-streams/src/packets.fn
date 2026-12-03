@@ -89,9 +89,6 @@ extern c fn sendPacket(fd i32, data *const u8, size usize, flags i32) isize
     as send
 extern c fn receivePacket(fd i32, data *u8, size usize, flags i32) isize
     as recv
-extern c fn flushConnection(conn usize) u32 as fotone_packet_flush_connection
-extern c fn receiveConnection(conn usize) u32
-    as fotone_packet_receive_connection
 extern c fn connectionExpiry(quic *void) u64 as ngtcp2_conn_get_expiry
 extern c fn handleExpiry(quic *void, timestamp u64) i32
     as ngtcp2_conn_handle_expiry

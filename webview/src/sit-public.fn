@@ -1,0 +1,211 @@
+package fotone.webview
+
+extern c fn sitOpenWebApp(id *const u8) *void as fotone_webapp_open
+extern c fn sitInstallWebApp(web *void, name *const u8, errorOut *void)
+*u8 as fotone_webapp_install_view
+
+/// Create a new view with the shared WPE display.
+/// SAFETY: the caller uses the GTK thread and owns the returned widget.
+extern c fn SitNew() *void as sit_web_view_new {
+    scriptObject(SitType())
+}
+
+/// Wrap an existing page in a new GTK view.
+/// SAFETY: web is null or a live WebKit page on the GTK thread.
+extern c fn SitNewWithPage(web *void) *void as sit_web_view_new_with_web_view {
+    // SAFETY: the initialized value retains the page during construction.
+    unsafe {
+        var names = WidgetPropertyNames { First = cString("web-view")
+            Second = null<*const u8>() Third = null<*const u8>() }
+        var values = emptyWidgetValues()
+        widgetObjectValue(&values.First, permissionViewType(), web)
+        const widget = widgetNewObject(SitType(), 1, &names, &values)
+        eventUnset(&values.First)
+        return widget
+    }
+}
+
+/// Return the shared WPE display on the GTK thread.
+/// SAFETY: the process owns the returned display.
+extern c fn SitDisplay() *void as sit_web_view_get_display {
+    WidgetDisplay(sitDisplayState())
+}
+
+/// Borrow the WebKit page while the widget remains live.
+/// SAFETY: widget is a live SitWebView.
+extern c fn SitPage(widget *void) *void as sit_web_view_get_web_view {
+    // SAFETY: the page slot belongs to the live widget.
+    unsafe { return (*sitParts(widget).Web).Value }
+}
+
+/// Change the transparent property and emit its notification.
+/// SAFETY: widget is a live SitWebView.
+extern c fn SitSetTransparent(widget *void, enabled i32)
+void as sit_web_view_set_transparent {
+    SetWidgetTransparent(widget, SitPage(widget),
+        sitParts(widget).Transparent, enabled)
+}
+
+/// Read the transparent property.
+/// SAFETY: widget is a live SitWebView.
+extern c fn SitTransparent(widget *void) i32 as sit_web_view_get_transparent {
+    // SAFETY: the boolean slot belongs to the live widget.
+    unsafe { return *sitParts(widget).Transparent }
+}
+
+/// Borrow the current GTK frame texture.
+/// SAFETY: widget is a live SitWebView.
+extern c fn SitFrame(widget *void) *void as sit_web_view_get_frame {
+    // SAFETY: the frame slot belongs to the live widget.
+    unsafe { return (*sitParts(widget).Frames).Texture }
+}
+
+/// Change the password preference and emit its notification.
+/// SAFETY: widget is a live SitWebView.
+extern c fn SitSetPasswords(widget *void, enabled i32)
+void as sit_web_view_set_passwords {
+    SetWidgetPasswords(widget, sitParts(widget).Passwords, enabled)
+}
+
+/// Read the password preference.
+/// SAFETY: widget is a live SitWebView.
+extern c fn SitPasswords(widget *void) i32 as sit_web_view_get_passwords {
+    // SAFETY: the boolean slot belongs to the live widget.
+    unsafe { return *sitParts(widget).Passwords }
+}
+
+/// Open an installed web application.
+/// SAFETY: id is a terminated application identifier.
+extern c fn SitOpenApp(id *const u8) *void as sit_web_view_new_for_web_app {
+    // SAFETY: the installer reads the identifier during the call.
+    unsafe { return sitOpenWebApp(id) }
+}
+
+/// Install an application from the current page.
+/// SAFETY: widget and name are live, and errorOut is null or a GError slot.
+extern c fn SitInstallApp(widget *void, name *const u8, errorOut *void)
+*u8 as sit_web_view_install_web_app {
+    // SAFETY: the page is borrowed from the live widget.
+    unsafe { return sitInstallWebApp(SitPage(widget), name, errorOut) }
+}
+
+/// Print the current page and report completion to the caller.
+/// SAFETY: native arguments obey the public SitWebView print contract.
+extern c fn SitPrint(
+    widget *void,
+    parent *void,
+    settings *void,
+    setup *void,
+    dialog i32,
+    done extern c fn(*void, i32) void,
+    data *void
+) void as sit_web_view_print {
+    WidgetPrint(widget, SitPage(widget), parent, settings, setup, dialog,
+        done, data)
+}
+
+/// Open an inspector for the current page when available.
+/// SAFETY: widget is a live SitWebView on the GTK thread.
+extern c fn SitShowDevtools(widget *void) i32 as sit_web_view_show_devtools {
+    WidgetDevtools(widget, SitPage(widget), sitDisplayState(), SitNewWithPage)
+}
+
+/// Install an extension for the shared WPE display.
+/// SAFETY: path is terminated and errorOut is null or a GError slot.
+extern c fn SitInstallExtension(path *const u8, errorOut *void)
+*u8 as sit_web_view_install_extension {
+    // SAFETY: the bootstrap script is a terminated process-owned literal.
+    unsafe {
+        return WidgetInstallExtension(path, SitDisplay(), sitExtension(),
+            errorOut)
+    }
+}
+
+/// Remove an installed extension.
+/// SAFETY: id is a terminated extension identifier.
+extern c fn SitRemoveExtension(id *const u8)
+void as sit_web_view_remove_extension {
+    RemoveInstalledExtension(id)
+}
+
+/// Validate and install a declarative rule set.
+/// SAFETY: arguments obey the public SitWebView rule installation contract.
+extern c fn SitInstallRules(
+    id *const u8,
+    rules *const u8,
+    done extern c fn(i32, *const void, *void) void,
+    data *void,
+    errorOut *void
+) i32 as sit_web_view_install_rule_set {
+    WidgetInstallRules(id, rules, done, data, errorOut)
+}
+
+/// Remove a declarative rule set by identifier.
+/// SAFETY: id is a terminated string.
+extern c fn SitRemoveRules(id *const u8) void as sit_web_view_remove_rule_set {
+    WidgetRemoveRules(id)
+}
+
+/// Request translation for the current page.
+/// SAFETY: widget is a live SitWebView.
+extern c fn SitTranslate(widget *void) void as sit_web_view_translate {
+    WidgetTranslate(SitPage(widget))
+}
+
+/// Navigate the current page to the supplied URI.
+/// SAFETY: widget is live and uri is terminated.
+extern c fn SitLoadURI(widget *void, uri *const u8)
+void as sit_web_view_load_uri {
+    WidgetLoadURI(SitPage(widget), uri)
+}
+
+/// Open the security key presence prompt.
+/// SAFETY: native arguments obey the public authenticator contract.
+extern c fn SitAuthBegin(
+    web *void,
+    rp *const u8,
+    registration i32,
+    cancel extern c fn(*void) void,
+    data *void
+) void as fotone_authenticator_begin {
+    AuthnBegin(web, rp, registration, cancel, data)
+}
+
+/// Update the active security key prompt.
+/// SAFETY: web is null or live on the GTK thread.
+extern c fn SitAuthUpdate(web *void, status i32)
+void as fotone_authenticator_update {
+    AuthnUpdate(web, status)
+}
+
+/// End the active security key prompt.
+/// SAFETY: web is null or live on the GTK thread.
+extern c fn SitAuthEnd(web *void, status i32)
+void as fotone_authenticator_end {
+    AuthnEnd(web)
+}
+
+/// Request the security key PIN.
+/// SAFETY: native arguments obey the public authenticator contract.
+extern c fn SitAuthPin(
+    web *void,
+    retries u64,
+    fresh i32,
+    minimum u64,
+    done extern c fn(*void, *const u8) void,
+    data *void
+) void as fotone_authenticator_pin {
+    AuthnPinPrompt(web, retries, fresh, minimum, done, data)
+}
+
+/// Request a security key account selection.
+/// SAFETY: names has count borrowed terminated strings valid for this call.
+extern c fn SitAuthSelect(
+    web *void,
+    names **u8,
+    count usize,
+    done extern c fn(*void, i32) void,
+    data *void
+) void as fotone_authenticator_select {
+    AuthnSelect(web, names, count, done, data)
+}

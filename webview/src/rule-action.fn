@@ -1,0 +1,288 @@
+package fotone.webview
+
+import std.format as format
+import std.json as json
+import std.text as text
+
+enum ruleKind {
+    Headers
+    Redirect
+    Upgrade
+    Block
+    AllowAll
+    Allow
+}
+
+fn parseRuleKind(name String) Option<ruleKind> {
+    if text.Equal(name, "block") return .Some(.Block)
+    if text.Equal(name, "allow") return .Some(.Allow)
+    if text.Equal(name, "allowAllRequests") return .Some(.AllowAll)
+    if text.Equal(name, "upgradeScheme") return .Some(.Upgrade)
+    if text.Equal(name, "redirect") return .Some(.Redirect)
+    if text.Equal(name, "modifyHeaders") return .Some(.Headers)
+    .None
+}
+
+fn ruleWriteHeader(out *void, $entry json.Value) bool {
+    var details = match entry {
+        Object(fields): fields
+        _: { return false }
+    }
+    const operation = match stringField(&details, "operation") {
+        Some(value): value
+        None: { return false }
+    }
+    const name = match stringField(&details, "header") {
+        Some(value): value
+        None: { return false }
+    }
+    ruleByte(out, 123)
+    ruleField(out, "operation")
+    ruleText(out, operation)
+    ruleByte(out, 44)
+    ruleField(out, "header")
+    ruleText(out, name)
+    match stringField(&details, "value") {
+        Some(value): {
+            ruleByte(out, 44)
+            ruleField(out, "value")
+            ruleText(out, value)
+        }
+        None: {}
+    }
+    ruleByte(out, 125)
+    true
+}
+
+fn ruleWriteHeaders(out *void, name String, $entries own json.Array) bool {
+    ruleByte(out, 44)
+    ruleField(out, name)
+    ruleByte(out, 91)
+    var remaining = $entries
+    var first = true
+    while remaining.Len() > 0 {
+        const entry = match remaining.PopFront() {
+            Some(value): $value
+            None: { break }
+        }
+        if !first { ruleByte(out, 44) }
+        if !ruleWriteHeader(out, $entry) return false
+        first = false
+    }
+    ruleByte(out, 93)
+    true
+}
+
+fn ruleHeaderAction(out *void, &details json.Object, priority i64) bool {
+    ruleText(out, "modify-headers")
+    ruleByte(out, 44)
+    ruleField(out, "priority")
+    const number = format.I64(0 if priority < 0 else priority)
+    ruleAppend(out, number)
+    match arrayField(&details, "requestHeaders") {
+        Some(entries): {
+            if !ruleWriteHeaders(out, "request-headers", $entries) return false
+        }
+        None: {}
+    }
+    match arrayField(&details, "responseHeaders") {
+        Some(entries): ruleWriteHeaders(out, "response-headers", $entries)
+        None: true
+    }
+}
+
+fn ruleParameter(out *void, $entry json.Value, first bool) bool {
+    var parameter = match entry {
+        Object(fields): fields
+        _: { return false }
+    }
+    const name = match stringField(&parameter, "key") {
+        Some(value): value
+        None: { return false }
+    }
+    const value = match stringField(&parameter, "value") {
+        Some(value): value
+        None: { return false }
+    }
+    if !first { ruleByte(out, 44) }
+    ruleByte(out, 123)
+    ruleField(out, "key")
+    ruleText(out, name)
+    ruleByte(out, 44)
+    ruleField(out, "value")
+    ruleText(out, value)
+    match parameter.Take("replaceOnly") {
+        Some(flag): match flag {
+            Bool(true): {
+                ruleByte(out, 44)
+                ruleField(out, "replace-only")
+                // SAFETY: the string literal is NUL-terminated.
+                unsafe { ruleRaw(out, cString("true")) }
+            }
+            _: {}
+        }
+        None: {}
+    }
+    ruleByte(out, 125)
+    true
+}
+
+fn ruleParameters(out *void, $entries own json.Array) void {
+    ruleField(out, "add-or-replace-parameters")
+    ruleByte(out, 91)
+    var remaining = $entries
+    var first = true
+    while remaining.Len() > 0 {
+        const entry = match remaining.PopFront() {
+            Some(value): $value
+            None: { break }
+        }
+        if ruleParameter(out, $entry, first) { first = false }
+    }
+    ruleByte(out, 93)
+}
+
+fn ruleRemoveParameters(out *void, $entries own json.Array) void {
+    ruleField(out, "remove-parameters")
+    ruleByte(out, 91)
+    var remaining = $entries
+    var first = true
+    while remaining.Len() > 0 {
+        const entry = match remaining.PopFront() {
+            Some(value): $value
+            None: { break }
+        }
+        match entry {
+            Text(name): {
+                if !first { ruleByte(out, 44) }
+                ruleText(out, name)
+                first = false
+            }
+            _: {}
+        }
+    }
+    ruleByte(out, 93)
+}
+
+fn ruleQueryTransform(out *void, $entry json.Value, first bool) void {
+    if !first { ruleByte(out, 44) }
+    ruleField(out, "query-transform")
+    ruleByte(out, 123)
+    match entry {
+        Object(fields): {
+            var object = fields
+            var empty = true
+            match arrayField(&object, "removeParams") {
+                Some(entries): {
+                    ruleRemoveParameters(out, $entries)
+                    empty = false
+                }
+                None: {}
+            }
+            match arrayField(&object, "addOrReplaceParams") {
+                Some(entries): {
+                    if !empty { ruleByte(out, 44) }
+                    ruleParameters(out, $entries)
+                }
+                None: {}
+            }
+        }
+        _: {}
+    }
+    ruleByte(out, 125)
+}
+
+fn ruleTransform(out *void, $entry json.Value) void {
+    ruleField(out, "transform")
+    ruleByte(out, 123)
+    match entry {
+        Object(fields): {
+            var object = fields
+            const names [8]String = ["scheme", "host", "port", "path",
+                "query", "fragment", "username", "password"]
+            var first = true
+            for name in names {
+                match stringField(&object, name) {
+                    Some(value): {
+                        if !first { ruleByte(out, 44) }
+                        ruleField(out, name)
+                        ruleText(out, value)
+                        first = false
+                    }
+                    None: {}
+                }
+            }
+            match object.Take("queryTransform") {
+                Some(query): ruleQueryTransform(out, $query, first)
+                None: {}
+            }
+        }
+        _: {}
+    }
+    ruleByte(out, 125)
+}
+
+fn ruleRedirectTarget(out *void, &fields json.Object) bool {
+    const keys [3]String = ["url", "regexSubstitution", "extensionPath"]
+    const names [3]String = ["url", "regex-substitution", "extension-path"]
+    var index usize = 0
+    while index < 3 {
+        match fields.Take(keys[index]) {
+            Some(entry): match entry {
+                Text(value): {
+                    ruleField(out, names[index])
+                    ruleText(out, value)
+                    return true
+                }
+                _: { return false }
+            }
+            None: {}
+        }
+        index += 1
+    }
+    const transform = match fields.Take("transform") {
+        Some(value): $value
+        None: { return false }
+    }
+    ruleTransform(out, $transform)
+    true
+}
+
+fn ruleRedirect(out *void, &details json.Object) bool {
+    var fields = match objectField(&details, "redirect") {
+        Some(value): value
+        None: { return false }
+    }
+    ruleText(out, "redirect")
+    ruleByte(out, 44)
+    ruleField(out, "redirect")
+    ruleByte(out, 123)
+    if !ruleRedirectTarget(out, &fields) return false
+    ruleByte(out, 125)
+    true
+}
+
+fn writeRuleAction(
+    out *void,
+    &details json.Object,
+    kind ruleKind,
+    priority i64
+) bool {
+    ruleField(out, "action")
+    ruleByte(out, 123)
+    ruleField(out, "type")
+    match kind {
+        Headers: {
+            if !ruleHeaderAction(out, &details, priority) return false
+        }
+        Redirect: {
+            if !ruleRedirect(out, &details) return false
+        }
+        Upgrade: ruleText(out, "make-https")
+        Block: ruleText(out, "block")
+        AllowAll: ruleText(out, "ignore-previous-rules")
+        Allow: ruleText(out, "ignore-previous-rules")
+    }
+    ruleByte(out, 125)
+    true
+}

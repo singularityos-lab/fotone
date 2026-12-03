@@ -7,5 +7,3 @@ source src
 native_library c
 native_name fotone_sandbox
 test_source tests
-native_source native/linux.c
-foreign c fotone-linux 0.1.0 path native abi c/v1

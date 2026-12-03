@@ -1,0 +1,102 @@
+package fotone.pool
+
+/// State shared by the process HTTP/3 workers.
+@layout(c)
+struct PoolRegistry {
+    /// Zero-initialized storage for the registry mutex.
+    Mutex usize
+    /// Cached routes.
+    Routes RouteTable
+    /// Hosts indexed by origin name and port.
+    Hosts Slots
+}
+
+/// Native word containing the bits of a pool handle.
+@layout(c)
+struct PoolWord {
+    /// An opaque word passed across the transport boundary.
+    Value usize
+}
+
+extern c fn processOwner() *void as g_vfs_get_local
+extern c fn processValue(owner *void, key *const u8) *void as g_object_get_data
+extern c fn allocateRegistry(size usize) *void as g_malloc0
+extern c fn publishRegistry(
+    owner *void,
+    key *const u8,
+    previous *void,
+    value *void,
+    destroy *void,
+    previousDestroy *void
+) i32 as g_object_replace_data
+extern c fn readPointer(&word PoolWord) *void as g_atomic_pointer_get
+extern c fn writePointer(&word PoolWord, address *void)
+void as g_atomic_pointer_set
+
+fn registry() *PoolRegistry {
+    // SAFETY: the process-owned GVfs object holds the published registry.
+    unsafe {
+        const owner = processOwner()
+        const key = cString("fotone-h3-pool")
+        const existing = processValue(owner, key)
+        if !isNull(existing) return pointerCast<*PoolRegistry>(existing)
+        const storage = allocateRegistry(sizeOf<PoolRegistry>())
+        const fresh = pointerCast<*PoolRegistry>(storage)
+        (*fresh).Routes.EntrySize = sizeOf<RouteEntry>()
+        const stride = sizeOf<*void>()
+        (*fresh).Routes.PointerSize = stride
+        const none = null<*void>()
+        if publishRegistry(owner, key, none, storage, none, none) != 0 {
+            return fresh
+        }
+        freeItems(storage)
+        return pointerCast<*PoolRegistry>(processValue(owner, key))
+    }
+}
+
+/// Hold the process-wide route and host registry lock.
+extern c fn lockRegistry() void as fotone_pool_lock_registry {
+    // SAFETY: GMutex occupies the first word of the live registry.
+    unsafe { mutexLock(registry()) }
+}
+
+/// Release the registry lock held by this thread.
+extern c fn unlockRegistry() void as fotone_pool_unlock_registry {
+    // SAFETY: the caller holds the lock in the first registry word.
+    unsafe { mutexUnlock(registry()) }
+}
+
+/// Borrow the route table from the locked registry.
+extern c fn routeTable() *RouteTable as fotone_pool_route_table {
+    // SAFETY: the caller holds the registry lock through the borrow.
+    unsafe {
+        const data = pointerCast<*u8>(registry())
+        return pointerCast<*RouteTable>(
+            data + offsetOf<PoolRegistry>("Routes"))
+    }
+}
+
+/// Borrow the host list from the locked registry.
+extern c fn hostRegistry() *Slots as fotone_pool_host_registry {
+    // SAFETY: the caller holds the registry lock through the borrow.
+    unsafe {
+        const data = pointerCast<*u8>(registry())
+        return pointerCast<*Slots>(data + offsetOf<PoolRegistry>("Hosts"))
+    }
+}
+
+/// Recover the native pointer represented by a pool handle.
+extern c fn poolAddress(handle usize) *void as fotone_pool_address {
+    var word = PoolWord { Value = handle }
+    // SAFETY: the local word is naturally aligned for GLib's pointer load.
+    unsafe { return readPointer(&word) }
+}
+
+/// Preserve a native pointer's bits in a pool handle.
+/// SAFETY: raw is an opaque pointer. No memory is borrowed through it.
+extern c fn poolHandle(raw *void) usize as fotone_pool_handle {
+    var word = PoolWord { Value = 0 }
+    // SAFETY: the local word is naturally aligned for GLib's pointer store.
+    unsafe { writePointer(&word, raw) }
+    word.Value
+}

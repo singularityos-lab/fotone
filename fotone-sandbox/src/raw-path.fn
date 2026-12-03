@@ -1,0 +1,64 @@
+package fotone.sandbox
+
+import std.text as text
+
+/// C ABI representation of the Foundation runtime's counted String.
+@layout(c)
+struct RawPath {
+    /// Borrowed bytes, which Linux permits to contain non-UTF-8 values.
+    Data *const u8
+    /// Number of bytes, excluding any terminator.
+    Count usize
+    /// Runtime ownership tag. Native path views always leave it unset.
+    Owned u8
+}
+
+extern c fn nativeEnv(name *const u8) *const u8 as getenv
+extern c fn copyPathBytes(target *void, source *const void, size usize)
+    *void as memcpy
+
+fn nativeLength(value *const u8) usize {
+    // SAFETY: the source is NUL-terminated.
+    unsafe {
+        var length usize = 0
+        while *(value + length) != 0 { length += 1 }
+        return length
+    }
+}
+
+fn rawPath(data *const u8, size usize) String {
+    // SAFETY: copy the fdn_string representation without aliasing its type.
+    unsafe {
+        var value = ""
+        var raw = RawPath { Data = data Count = size Owned = 0 }
+        discard copyPathBytes(pointerCast<*void>(&value),
+            pointerCast<*const void>(&raw), sizeOf<RawPath>())
+        return value
+    }
+}
+
+fn readEnv(name String, &value String) bool {
+    // SAFETY: getenv borrows the key then lends stable environment bytes.
+    unsafe {
+        const key = copyPath(name)
+        if isNull(key) { return false }
+        const entry = nativeEnv(key)
+        release(key)
+        if isNull(entry) { return false }
+        value = rawPath(entry, nativeLength(entry))
+        return true
+    }
+}
+
+fn pathSlice(value String, start u64, end u64) String {
+    if start >= end || end > text.ByteLen(value) { return "" }
+    // SAFETY: the copied bytes remain live until text.Copy returns.
+    unsafe {
+        const size = end - start
+        const part = copyTerminated(value, start, size)
+        if isNull(part) { return "" }
+        const path = text.Copy(rawPath(part, usize.From(size)))
+        release(part)
+        return path
+    }
+}

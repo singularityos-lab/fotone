@@ -1,0 +1,258 @@
+package fotone.webview
+
+/// Public prefix of a GLib property specification.
+struct SiteParamSpec {
+    /// GTypeInstance class pointer.
+    Class *void
+    /// Name owned by the class.
+    Name *const u8
+    /// GLib property flags.
+    Flags u32
+    /// GType accepted by the getter and setter.
+    Kind usize
+}
+
+/// One property pointer in the class's returned array.
+struct SiteSpecSlot {
+    /// Borrowed property specification.
+    Spec *SiteParamSpec
+}
+
+/// Per-view settings retained across navigation.
+struct SiteView {
+    /// Settings cloned before the first site override.
+    Base *void
+    /// ID of the policy applied to the current view.
+    Current usize
+}
+
+extern c fn siteSettingsType() usize as webkit_settings_get_type
+extern c fn sitePolicyType() usize as webkit_website_policies_get_type
+extern c fn siteAutoplayType() usize as webkit_autoplay_policy_get_type
+extern c fn siteSetSettings(web *void, settings *void)
+void as webkit_web_view_set_settings
+extern c fn siteSetAgent(settings *void, agent *const u8)
+void as webkit_settings_set_user_agent
+extern c fn siteProperties(classObject *void, &count u32) *SiteSpecSlot
+as g_object_class_list_properties
+extern c fn sitePropertySet(settings *void, name *const u8, &value SignalValue)
+void as g_object_set_property
+extern c fn siteValueUint(value *void, number u32) void as g_value_set_uint
+extern c fn siteValueString(value *void, text *const u8)
+void as g_value_set_string
+extern c fn siteValueEnum(&value SignalValue, number i32)
+void as g_value_set_enum
+extern c fn siteUse(decision *void, policies *void)
+void as webkit_policy_decision_use_with_policies
+extern c fn siteIgnore(decision *void) void as webkit_policy_decision_ignore
+extern c fn siteLoadRequest(web *void, request *void)
+void as webkit_web_view_load_request
+extern c fn siteNavigationAction(decision *void) *void
+as webkit_navigation_policy_decision_get_navigation_action
+extern c fn siteNavigationRequest(nav *void) *void
+as webkit_navigation_action_get_request
+extern c fn siteNavigationRedirect(nav *void) i32
+as webkit_navigation_action_is_redirect
+extern c fn siteRequestURI(request *void) *const u8
+as webkit_uri_request_get_uri
+
+fn cloneSiteProperty(src *void, dest *void, property *SiteParamSpec) void {
+    // SAFETY: the live class owns the spec and both objects share that type.
+    unsafe {
+        const flags = (*property).Flags
+        if (flags & 2) == 0 || (flags & 2147483656) != 0 { return }
+        const name = (*property).Name
+        var value = SignalValue { TypeID = 0 First = 0 Second = 0 }
+        discard eventValue(&value, (*property).Kind)
+        settingsGet(src, name, &value)
+        sitePropertySet(dest, name, &value)
+        eventUnset(&value)
+    }
+}
+
+fn cloneSiteSettings(src *void) *void {
+    // SAFETY: GLib owns each spec and returns an allocated pointer array.
+    unsafe {
+        const dest = scriptObject(siteSettingsType())
+        const object = pointerCast<*SettingsObject>(src)
+        var count u32 = 0
+        const props = siteProperties((*object).Class, &count)
+        var index usize = 0
+        while index < usize.From(count) {
+            cloneSiteProperty(src, dest, (*(props + index)).Spec)
+            index += 1
+        }
+        nativeFree(props)
+        return dest
+    }
+}
+
+fn applySiteProperty(settings *void, property SiteProperty) void {
+    // SAFETY: the setting accepts the exact GType used in the configuration.
+    unsafe {
+        const raw = settingsSpec(settings, property.Name)
+        if isNull(raw) return
+        const spec = pointerCast<*SiteParamSpec>(raw)
+        if (*spec).Kind != property.Kind return
+        var value = SignalValue { TypeID = 0 First = 0 Second = 0 }
+        const native = eventValue(&value, property.Kind)
+        if property.Kind == 20 {
+            const enabled = if property.Number != 0 { 1 } else { 0 }
+            widgetValueBoolean(native, enabled)
+        }
+        if property.Kind == 28 { siteValueUint(native, property.Number) }
+        if property.Kind == 64 { siteValueString(native, property.Data) }
+        sitePropertySet(settings, property.Name, &value)
+        eventUnset(&value)
+    }
+}
+
+fn applySiteSettings(settings *void, site *SiteRule) void {
+    // SAFETY: the rule owns the agent and every configured property.
+    unsafe {
+        const agent = (*site).Agent
+        if !isNull(agent) { siteSetAgent(settings, agent) }
+        const entries = (*site).Settings
+        const count = ptrArrayLength(entries)
+        var index usize = 0
+        while index < count {
+            const entry = ptrArrayAt(entries, index)
+            applySiteProperty(settings, *pointerCast<*SiteProperty>(entry))
+            index += 1
+        }
+    }
+}
+
+fn siteView(web *void) *SiteView {
+    // SAFETY: this view only stores SiteView under the private data key.
+    unsafe {
+        return pointerCast<*SiteView>(
+            nativeObjectData(web, cString("fotone-site-state")))
+    }
+}
+
+/// Free the retained settings of a destroyed view.
+/// SAFETY: data points to a live, owned SiteView.
+extern c fn ReleaseSiteView(data *void) void as fotone_release_site_view {
+    // SAFETY: the record retains the base settings until destruction.
+    unsafe {
+        nativeUnref((*pointerCast<*SiteView>(data)).Base)
+        nativeFree(data)
+    }
+}
+
+fn previousSite(web *void) usize {
+    // SAFETY: view-owned state is immutable until the next policy applies.
+    unsafe {
+        const state = siteView(web)
+        if isNull(state) return 0
+        return (*state).Current
+    }
+}
+
+fn applySite(web *void, site *SiteRule, id usize) bool {
+    // SAFETY: the view retains its current settings and owns the snapshot.
+    unsafe {
+        const current = devtoolsSettings(web)
+        if isNull(current) return false
+        var state = siteView(web)
+        if isNull(state) {
+            const data = nativeAllocate(sizeOf<SiteView>())
+            state = pointerCast<*SiteView>(data)
+            *state = SiteView { Base = cloneSiteSettings(current)
+                Current = 0 }
+            nativeOwnObjectData(web, cString("fotone-site-state"), data,
+                ReleaseSiteView)
+        }
+        const next = cloneSiteSettings((*state).Base)
+        if !isNull(site) { applySiteSettings(next, site) }
+        siteSetSettings(web, next)
+        nativeUnref(next)
+        (*state).Current = id
+        return true
+    }
+}
+
+fn proceedSite(decision *void, site *SiteRule) bool {
+    if isNull(site) return false
+    // SAFETY: the constructor copies an initialized enum GValue.
+    unsafe {
+        const autoplay = (*site).Autoplay
+        if autoplay == 0 return false
+        const none = null<*const u8>()
+        var names = WidgetPropertyNames { First = cString("autoplay")
+            Second = none Third = none }
+        var values = emptyWidgetValues()
+        discard eventValue(&values.First, siteAutoplayType())
+        siteValueEnum(&values.First, autoplay - 1)
+        const policies = widgetNewObject(sitePolicyType(), 1, &names,
+            &values)
+        eventUnset(&values.First)
+        siteUse(decision, policies)
+        nativeUnref(policies)
+        return true
+    }
+}
+
+fn reloadSite(web *void, decision *void, request *void) void {
+    // SAFETY: keep the request alive across cancelling its old decision.
+    unsafe {
+        const retained = nativeRef(request)
+        siteIgnore(decision)
+        siteLoadRequest(web, retained)
+        nativeUnref(retained)
+    }
+}
+
+fn followSiteURI(web *void, decision *void, request *void, redirect bool)
+bool {
+    // SAFETY: the request owns its URI; the parser owns the extracted host.
+    unsafe {
+        const uri = siteRequestURI(request)
+        if isNull(uri) return false
+        const parsed = permissionParse(uri, 0, null<*void>())
+        if isNull(parsed) return false
+        const host = permissionHost(parsed)
+        var used = false
+        if !isNull(host) {
+            const length = nativeStringLength(host)
+            if length <= 256 {
+                const rules = configuredSiteRules()
+                const site = lookupSite(rules, host, length)
+                used = decideSite(web, decision, request, site, redirect)
+            }
+        }
+        permissionURIRelease(parsed)
+        return used
+    }
+}
+
+/// Apply site settings when WebKit requests a navigation decision.
+/// SAFETY: WebKit keeps the view and policy live during this signal.
+extern c fn SiteNavigation(web *void, decision *void, kind i32, data *void)
+i32 as fotone_site_navigation {
+    if isNull(web) || kind != 0 return 0
+    // SAFETY: a navigation policy owns its action and request.
+    unsafe {
+        const nav = siteNavigationAction(decision)
+        if isNull(nav) return 0
+        const request = siteNavigationRequest(nav)
+        if isNull(request) return 0
+        const redirect = siteNavigationRedirect(nav) != 0
+        const used = followSiteURI(web, decision, request, redirect)
+        return 1 if used else 0
+    }
+}
+
+/// Register per-site policies on this view's navigation signal.
+/// SAFETY: web is a live WebKitWebView.
+extern c fn HookSites(web *void) void as fotone_sites_hook {
+    // SAFETY: the callback matches WebKit's decide-policy signal.
+    unsafe {
+        const decide extern c fn(*void, *void, i32, *void) i32
+            = SiteNavigation
+        discard formSignal(web, cString("decide-policy"),
+            pointerCast<extern c fn() void>(decide), null<*Form>(),
+            null<*void>(), 0)
+    }
+}

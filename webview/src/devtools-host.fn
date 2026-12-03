@@ -1,0 +1,111 @@
+package fotone.webview
+
+/// Terminated URI pattern vector copied by WebKit.
+struct DevtoolsAllow {
+    /// Allowed inspector frontend URI pattern.
+    Pattern *const u8
+    /// Final null entry.
+    End *const u8
+}
+
+extern c fn devtoolsContextNew() *void as webkit_web_context_new
+extern c fn devtoolsInspectedTitle(inspected *void) *const u8
+as webkit_web_view_get_title
+
+fn devtoolsAddScript(manager *void, source *const u8) void {
+    // SAFETY: WebKit copies the source and terminated URI allowlist.
+    unsafe {
+        const none = null<*void>()
+        const buffer = nativeAllocate(sizeOf<DevtoolsAllow>())
+        const allow = pointerCast<*DevtoolsAllow>(buffer)
+        (*allow).Pattern = cString("fotone-devtools://*/*")
+        const script = eventScript(source, 1, 0, buffer, none)
+        nativeFree(buffer)
+        eventAddScript(manager, script)
+        eventReleaseScript(script)
+    }
+}
+
+fn devtoolsHostContext() *void {
+    // SAFETY: the GTK thread caches the context for the WebView type.
+    unsafe {
+        const kind = permissionViewType()
+        const key = authnKey(cString("fotone-devtools-host-context"))
+        const existing = permissionData(kind, key)
+        if !isNull(existing) return existing
+        const context = devtoolsContextNew()
+        const scheme = cString("fotone-devtools")
+        const none = null<*void>()
+        extensionRegisterScheme(context, scheme, DevtoolsServe, none, none)
+        const security = extensionSecurity(context)
+        extensionSecure(security, scheme)
+        extensionCors(security, scheme)
+        permissionSetData(kind, key, context)
+        return context
+    }
+}
+
+fn devtoolsNewView(manager *void, display *void) *void {
+    // SAFETY: initialized GValues retain the objects through construction.
+    unsafe {
+        var names = WidgetPropertyNames {
+            First = cString("web-context")
+            Second = cString("user-content-manager")
+            Third = cString("display")
+        }
+        var values = emptyWidgetValues()
+        widgetObjectValue(&values.First, extensionContextType(),
+            devtoolsHostContext())
+        widgetObjectValue(&values.Second, ruleManagerType(), manager)
+        widgetObjectValue(&values.Third, widgetDisplayType(), display)
+        const page = widgetNewObject(permissionViewType(), 3, &names, &values)
+        eventUnset(&values.Third)
+        eventUnset(&values.Second)
+        eventUnset(&values.First)
+        return page
+    }
+}
+
+fn devtoolsWindowTitle(window *void, inspected *void) void {
+    // SAFETY: WebKit holds the strings and GTK copies the finished title.
+    unsafe {
+        var title = devtoolsInspectedTitle(inspected)
+        if isNull(title) || *title == 0 { title = devtoolsViewURI(inspected) }
+        if isNull(title) { title = cString("(null)") }
+        const label = devtoolsString(formTranslate(cString("fotone"),
+            cString("Developer Tools")))
+        ruleRaw(label, cString(": "))
+        ruleRaw(label, title)
+        formTitle(window, storageData(label))
+        ReleaseRuleBuffer(label)
+    }
+}
+
+fn devtoolsMark(inspected *void, marker *const u8) void {
+    // SAFETY: the marker is a UUID and WebKit copies the finished script.
+    unsafe {
+        const prefix = cString("window.__singularityDevtools = '")
+        const script = devtoolsString(prefix)
+        ruleRaw(script, marker)
+        ruleByte(script, 39)
+        const none = null<*const u8>()
+        contextEvaluate(inspected, storageData(script), -1, none, none,
+            null<*void>(), null<extern c fn(*void, *void, *void) void>(),
+            null<*void>())
+        ReleaseRuleBuffer(script)
+    }
+}
+
+fn devtoolsConnect(manager *void, window *void, state *DevtoolsWindow) void {
+    // SAFETY: the object signal retains its lifetime guard until destroy.
+    unsafe {
+        const message extern c fn(*void, *void, *void) void = DevtoolsMessage
+        const close extern c fn(*void, *DevtoolsWindow) void = CloseDevtools
+        discard optionConnectObject(manager,
+            cString("script-message-received::singularityDevtools"),
+            pointerCast<extern c fn() void>(message), window, 0)
+        discard formSignal(window, cString("destroy"),
+            pointerCast<extern c fn() void>(close), state,
+            null<*void>(), 0)
+    }
+}

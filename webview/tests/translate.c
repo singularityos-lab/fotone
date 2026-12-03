@@ -1,92 +1,133 @@
+#include <gio/gio.h>
 #include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
 #include <string.h>
 
-typedef struct {
-    const char *data;
-    size_t length;
-    uint8_t owned;
-} fdn_string;
+typedef struct _WebKitWebView WebKitWebView;
+typedef struct _JSCValue JSCValue;
 
-typedef struct {
-    uint64_t next, end, single_until;
-} Translation;
+extern void fotone_context_translate_page(void *, void *, void *);
+extern char *fotone_services_test_setup_translation(void);
+extern void fotone_services_test_remove_translation(char *);
 
-typedef struct {
-    char text[3][16];
-    uint64_t count;
-    char request[48], applied[128];
-    bool done;
-} Fixture;
+static GObject *view;
+static GObject *bus;
+static GAsyncReadyCallback ready;
+static gpointer job;
+static GVariant *reply;
+static unsigned requests, applied;
+static bool collect, failed;
 
-extern bool fotone_webview_load_translation(uintptr_t, const fdn_string *);
-extern void fotone_webview_translate_next(uintptr_t, Translation *);
-extern void fotone_webview_translated(uintptr_t, Translation *, const fdn_string *, bool);
-
-static void store(char *out, size_t capacity, const fdn_string *value)
+void webkit_web_view_evaluate_javascript(WebKitWebView *web,
+    const char *script, gssize size, const char *world, const char *source,
+    GCancellable *cancel, GAsyncReadyCallback callback, gpointer data)
 {
-    size_t length = value->length < capacity ? value->length : capacity - 1;
-    memcpy(out, value->data, length);
-    out[length] = 0;
+    g_assert_true((GObject *) web == view);
+    g_assert_cmpstr(world, ==, "fotone-translate");
+    g_assert_null(source);
+    g_assert_null(cancel);
+    g_assert_null(data);
+    if (callback) {
+        g_assert_cmpint(size, ==, -1);
+        g_assert_true(g_str_has_suffix(script,
+            "return JSON.stringify(nodes.map(text)); })()"));
+        collect = true;
+        callback(view, NULL, NULL);
+        return;
+    }
+    const char *expected = "[[0,\"one\",\" uno\\n  uno \"]]";
+    g_assert_cmpint(size, ==, (gssize) strlen(script));
+    g_assert_nonnull(strstr(script, expected));
+    ++applied;
 }
 
-void fotone_translate_add_text(uintptr_t handle, const fdn_string *value)
+JSCValue *webkit_web_view_evaluate_javascript_finish(WebKitWebView *web,
+    GAsyncResult *result, GError **error)
 {
-    Fixture *fixture = (Fixture *) handle;
-    if (fixture->count < 3)
-        store(fixture->text[fixture->count++], sizeof(*fixture->text), value);
+    g_assert_true((GObject *) web == view);
+    g_assert_null(result);
+    g_assert_null(error);
+    return (JSCValue *) g_object_ref(view);
 }
 
-uint64_t fotone_translate_text_count(uintptr_t handle)
+char *jsc_value_to_string(JSCValue *value)
 {
-    return ((Fixture *) handle)->count;
+    g_assert_true((GObject *) value == view);
+    return g_strdup("[\"one\",\"two\"]");
 }
 
-fdn_string fotone_translate_source_text(uintptr_t handle, uint64_t index)
+void fotone_translate_test_request(GDBusConnection *connection,
+    const gchar *name, const gchar *path, GVariant *parameters,
+    const GVariantType *reply_type, gint timeout,
+    GAsyncReadyCallback callback, gpointer data)
 {
-    const char *value = ((Fixture *) handle)->text[index];
-    return (fdn_string){ value, strlen(value), 0 };
+    static const char *const expected[] = { "one\ntwo", "one", "two" };
+    g_assert_cmpstr(name, ==, "dev.sinty.System");
+    g_assert_cmpstr(path, ==, "/provider");
+    g_assert_true(g_variant_type_equal(reply_type, G_VARIANT_TYPE("(sss)")));
+    g_assert_cmpint(timeout, ==, 30000);
+    g_assert_nonnull(callback);
+    g_assert_nonnull(data);
+    g_assert_cmpuint(requests, <, G_N_ELEMENTS(expected));
+    const char *text, *source, *target;
+    g_variant_get(parameters, "(&s&s&s)", &text, &source, &target);
+    g_assert_cmpstr(text, ==, expected[requests]);
+    g_assert_cmpstr(source, ==, "");
+    g_assert_cmpstr(target, ==, "");
+    g_variant_unref(g_variant_ref_sink(parameters));
+    if (requests == 0) {
+        bus = G_OBJECT(connection);
+        g_object_add_weak_pointer(bus, (gpointer *) &bus);
+    } else {
+        g_assert_true(bus == G_OBJECT(connection));
+    }
+    ++requests;
+    ready = callback;
+    job = data;
 }
 
-void fotone_translate_request(uintptr_t handle, const fdn_string *value)
+GVariant *g_dbus_connection_call_finish(GDBusConnection *connection,
+    GAsyncResult *result, GError **error)
 {
-    Fixture *fixture = (Fixture *) handle;
-    store(fixture->request, sizeof(fixture->request), value);
+    g_assert_true(G_OBJECT(connection) == bus);
+    g_assert_null(result);
+    if (failed) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "fixture");
+        return NULL;
+    }
+    return g_variant_ref(reply);
 }
 
-void fotone_translate_apply(uintptr_t handle, const fdn_string *value)
+static void respond(const char *text)
 {
-    Fixture *fixture = (Fixture *) handle;
-    store(fixture->applied, sizeof(fixture->applied), value);
-}
-
-void fotone_translate_drop(uintptr_t handle)
-{
-    ((Fixture *) handle)->done = true;
+    g_assert_nonnull(ready);
+    GAsyncReadyCallback callback = ready;
+    ready = NULL;
+    failed = text == NULL;
+    reply = failed ? NULL : g_variant_ref_sink(g_variant_new("(sss)", text, "", ""));
+    callback(bus, NULL, job);
+    g_clear_pointer(&reply, g_variant_unref);
 }
 
 bool fotone_translate_test_sequence(void)
 {
-    Fixture fixture = { 0 };
-    Translation state = { 0 };
-    const uintptr_t job = (uintptr_t) &fixture;
-    fdn_string input = { "[\"one\",\"two\"]", 13, 0 };
-    fdn_string bad = { "mismatch", 8, 0 };
-    fdn_string translated = { " uno\n  uno ", 11, 0 };
-    if (!fotone_webview_load_translation(job, &input))
-        return false;
-    fotone_webview_translate_next(job, &state);
-    if (strcmp(fixture.request, "one\ntwo") || state.end != 2)
-        return false;
-    fotone_webview_translated(job, &state, &bad, true);
-    if (strcmp(fixture.request, "one") || state.end != 1
-        || state.single_until != 2 || fixture.applied[0])
-        return false;
-    fotone_webview_translated(job, &state, &translated, true);
-    if (strcmp(fixture.request, "two")
-        || strcmp(fixture.applied, "[[0,\"one\",\" uno\\n  uno \"]]"))
-        return false;
-    fotone_webview_translated(job, &state, &bad, false);
-    return fixture.done && state.next == 2;
+    char *root = fotone_services_test_setup_translation();
+    view = g_object_new(G_TYPE_OBJECT, NULL);
+    g_object_add_weak_pointer(view, (gpointer *) &view);
+    requests = 0;
+    applied = 0;
+    collect = false;
+    fotone_context_translate_page(NULL, NULL, view);
+    g_assert_true(collect);
+    g_assert_cmpuint(requests, ==, 1);
+    g_object_unref(view);
+    g_assert_nonnull(view);
+    respond("mismatch");
+    g_assert_cmpuint(requests, ==, 2);
+    g_assert_cmpuint(applied, ==, 0);
+    respond(" uno\n  uno ");
+    g_assert_cmpuint(requests, ==, 3);
+    g_assert_cmpuint(applied, ==, 1);
+    respond(NULL);
+    fotone_services_test_remove_translation(root);
+    return view == NULL && bus == NULL && ready == NULL && applied == 1;
 }

@@ -1,6 +1,24 @@
 package fotone.h3cli
 
-import std.text as text
+import std.bytes as bytes
+import std.format as format
+import std.io as io
+
+/// One entry in the native argv vector.
+struct Argument {
+    /// Borrowed NUL-terminated argument.
+    Data *const u8
+}
+
+/// Borrowed bytes in the native Foundation String ABI.
+struct ArgText {
+    /// Borrowed argument data.
+    Data *const u8
+    /// Byte length.
+    Length usize
+    /// Zero for borrowed data.
+    Owned u8
+}
 
 /// URL fields returned by the native route parser.
 struct UrlParts {
@@ -14,11 +32,10 @@ struct UrlParts {
     Port u16
 }
 
-extern c fn parseUrl(value String, &url UrlParts) bool as fotone_net_parse_url
-extern c fn printUsage() void as fotone_cli_usage
-extern c fn printError(prefix String, detail String) void as fotone_cli_error
+extern c fn parseUrl(&value ArgText, &url UrlParts) bool
+as fotone_net_parse_url
 extern c fn openBatch(
-    raw String,
+    &raw ArgText,
     hostStart u64,
     hostEnd u64,
     port u16,
@@ -29,7 +46,7 @@ extern c fn allocateBatch(batch usize, count usize) u32
 extern c fn bindRequest(
     batch usize,
     index usize,
-    path String,
+    &path ArgText,
     pathStart u64,
     verb String,
     headers String
@@ -44,18 +61,62 @@ extern c fn successful(ok bool, status u16) bool as fotone_net_response_success
 extern c fn handshakeTime(batch usize) u64 as fotone_h3_batch_handshake
 extern c fn clock() u64 as fotone_h3_batch_clock
 extern c fn closeBatch(batch usize) void as fotone_h3_batch_close
-extern c fn printSummary(
+fn cLength(data *const u8) usize {
+    // SAFETY: argv and the formatter both supply NUL-terminated bytes.
+    unsafe {
+        var length usize = 0
+        while *(data + length) != 0 { length += 1 }
+        return length
+    }
+}
+
+extern c fn outputBuffer(size usize) *u8 as g_malloc
+extern c fn freeBuffer(data *u8) void as g_free
+extern c fn formatDecimal(data *u8, size i32, pattern *const u8, value f64)
+*const u8 as g_ascii_formatd
+
+fn millisValue(value u64) f64 {
+    const base u64 = 4294967296
+    const high = u32.From(value / base) else { panic("invalid high word") }
+    const low = u32.From(value % base) else { panic("invalid low word") }
+    return (f64.From(high) * 4294967296.0 + f64.From(low)) / 1000000.0
+}
+
+fn milliseconds(value u64) String {
+    // SAFETY: the C formatter writes at most 32 bytes to the owned buffer.
+    unsafe {
+        const buffer = outputBuffer(32)
+        const rendered = formatDecimal(buffer, 32, cString("%.1f"),
+            millisValue(value))
+        const length = u64.From(cLength(rendered))
+        const copied = bytes.CopyFromRaw(rendered, length)
+        freeBuffer(buffer)
+        const result = copied else { panic("invalid duration buffer") }
+        const text = result.Text() else { panic("invalid duration text") }
+        return text
+    }
+}
+
+fn printSummary(
     status u16,
     ok usize,
     count usize,
     size usize,
     handshake u64,
     elapsed u64
-) void as fotone_cli_summary
+) void {
+    // The request outcomes determine the exit status.
+    discard io.WriteStdoutText("status=" + format.U16(status) +
+        " ok=" + format.Usize(ok) + "/" + format.Usize(count) +
+        " bytes=" + format.Usize(size) +
+        " handshake_ms=" + milliseconds(handshake) +
+        " total_ms=" + milliseconds(elapsed) + "\n")
+}
 
-fn readByte(value String, index u64) u64 {
-    const byte = text.ByteAt(value, index) else { return 256 }
-    byte
+fn readByte(value ArgText, index u64) u64 {
+    if index >= u64.From(value.Length) return 256
+    // SAFETY: the index is bounded by the borrowed argument's byte length.
+    unsafe { return u64.From(*(value.Data + usize.From(index))) }
 }
 
 /// Parsed request count or a CLI error code.
@@ -66,8 +127,8 @@ struct Count {
     Error u32
 }
 
-fn readDigits(value String, start u64, negative bool) Count {
-    const length = text.ByteLen(value)
+fn readDigits(value ArgText, start u64, negative bool) Count {
+    const length = u64.From(value.Length)
     const limit u64 = 18446744073709551615
     var i = start
     var count u64 = 0
@@ -86,8 +147,8 @@ fn readDigits(value String, start u64, negative bool) Count {
     Count { Value = count Error = 0 }
 }
 
-fn parseCount(value String) Count {
-    const length = text.ByteLen(value)
+fn parseCount(value ArgText) Count {
+    const length = u64.From(value.Length)
     const sign = readByte(value, 0)
     var start u64 = 0
     if sign == 43 || sign == 45 { start = 1 }
@@ -120,16 +181,19 @@ fn report(code u32) i32 {
         _: panic("invalid HTTP/3 result")
     }
     const prefix = if code >= 8 { "error" } else { "fotone-h3" }
-    printError(prefix, detail)
+    // Keep the failure exit status if stderr is unavailable.
+    discard io.WriteStderrText(prefix + ": " + detail + "\n")
     1
 }
 
-fn prepareBatch(batch usize, count usize, path String, pathStart u64) u32 {
+fn prepareBatch(batch usize, count usize, path ArgText, pathStart u64) u32 {
     const allocated = allocateBatch(batch, count)
     if allocated != 0 { return allocated }
+    var input = path
     var i usize = 0
     while i < count {
-        bindRequest(batch, i, path, pathStart, "GET", "user-agent\0fotone-h3\0")
+        bindRequest(batch, i, &input, pathStart, "GET",
+            "user-agent\0fotone-h3\0")
         i += 1
     }
     0
@@ -140,9 +204,9 @@ fn fetchAndSummarize(batch usize, count usize, start u64) i32 {
     if result != 0 { return report(result) }
     var i usize = 0
     var ok usize = 0
-    var bytes usize = 0
+    var total usize = 0
     while i < count {
-        bytes += responseBytes(batch, i)
+        total += responseBytes(batch, i)
         if successful(responseOk(batch, i), responseStatus(batch, i)) {
             ok += 1
         }
@@ -150,20 +214,20 @@ fn fetchAndSummarize(batch usize, count usize, start u64) i32 {
     }
     const elapsed = clock() - start
     const status = responseStatus(batch, 0)
-    printSummary(status, ok, count, bytes, handshakeTime(batch), elapsed)
+    printSummary(status, ok, count, total, handshakeTime(batch), elapsed)
     if ok == count { return 0 }
     1
 }
 
-/// Run the HTTP/3 command and return its process exit status.
-extern c fn RunCli(hasUrl bool, raw String, hasCount bool, countText String) i32
-as fotone_foundation_h3_cli {
-    if !hasUrl {
-        printUsage()
-        return 2
-    }
+fn rootPath() ArgText {
+    // SAFETY: the C string literal remains valid for the process.
+    unsafe { return ArgText { Data = cString("/") Length = 1 Owned = 0 } }
+}
+
+fn runCli(input ArgText, hasCount bool, countText ArgText) i32 {
+    var raw = input
     var url = UrlParts { HostStart = 0 HostEnd = 0 PathStart = 0 Port = 0 }
-    if !parseUrl(raw, &url) { return 2 }
+    if !parseUrl(&raw, &url) { return 2 }
     var count u64 = 1
     if hasCount {
         const parsed = parseCount(countText)
@@ -173,11 +237,11 @@ as fotone_foundation_h3_cli {
     if count == 0 { return report(11) }
     const start = clock()
     var batch usize = 0
-    const opened = openBatch(raw, url.HostStart, url.HostEnd, url.Port, &batch)
+    const opened = openBatch(&raw, url.HostStart, url.HostEnd, url.Port, &batch)
     if opened != 0 { return report(opened) }
     const size = usize.From(count)
-    const prepared = if url.PathStart == text.ByteLen(raw) {
-        prepareBatch(batch, size, "/", 0)
+    const prepared = if url.PathStart == u64.From(raw.Length) {
+        prepareBatch(batch, size, rootPath(), 0)
     } else {
         prepareBatch(batch, size, raw, url.PathStart)
     }
@@ -188,4 +252,28 @@ as fotone_foundation_h3_cli {
     }
     closeBatch(batch)
     result
+}
+
+fn argText(data *const u8) ArgText {
+    // SAFETY: the process supplies a NUL-terminated string.
+    unsafe { return ArgText { Data = data Length = cLength(data) Owned = 0 } }
+}
+
+/// Run the HTTP/3 command and return its process exit status.
+/// SAFETY: the C runtime supplies the live argc and argv.
+extern c fn CliMain(argc i32, argv *const Argument) i32 as fotone_h3_main {
+    // SAFETY: argc bounds reads from argv, and the borrowed strings stay live.
+    unsafe {
+        if argc < 2 {
+            // Keep the usage exit status if stderr is unavailable.
+            discard io.WriteStderrText(
+                "usage: fotone-h3 https://host/path [count]\n")
+            return 2
+        }
+        const raw = argText((*(argv + 1)).Data)
+        const hasCount = argc > 2
+        const count = argText(if hasCount { (*(argv + 2)).Data }
+            else { cString("") })
+        return runCli(raw, hasCount, count)
+    }
 }

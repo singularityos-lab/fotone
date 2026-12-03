@@ -1,0 +1,210 @@
+package fotone.hooks
+
+fn vaDecodeWorkBytes(work *VaDecodeWork) *u8 {
+    // SAFETY: work belongs to the live decoder.
+    unsafe { return pointerCast<*u8>(work) }
+}
+
+fn vaDecodeHeader(work *VaDecodeWork, first bool) *VaSliceHead {
+    // SAFETY: both candidate offsets identify aligned header records.
+    unsafe {
+        const offset = if first { offsetOf<VaDecodeWork>("First") }
+            else { offsetOf<VaDecodeWork>("Header") }
+        return pointerCast<*VaSliceHead>(vaDecodeWorkBytes(work) + offset)
+    }
+}
+
+fn vaDecodeCurrent(work *VaDecodeWork) *VaDpbFrame {
+    // SAFETY: Current is an aligned member of work.
+    unsafe {
+        return pointerCast<*VaDpbFrame>(
+            vaDecodeWorkBytes(work) + offsetOf<VaDecodeWork>("Current"))
+    }
+}
+
+fn createVaDecodeBuffer(
+    &d VaDecoder,
+    kind i32,
+    size u32,
+    record *const void,
+    &id u32
+) bool {
+    // SAFETY: the C driver copies size bytes and writes one ID.
+    unsafe {
+        const address = vaEntry(d.Loader, 12)
+        const create = pointerCast<extern c fn(*void, u32, i32, u32,
+            u32, *const void, &u32) i32>(address)
+        return create(d.Display, d.Context, kind, size, 1, record, &id) == 0
+    }
+}
+
+fn queueVaDecodeBuffer(
+    &d VaDecoder,
+    &work VaDecodeWork,
+    kind i32,
+    size u32,
+    record *const void
+) bool {
+    const next = work.Buffers + 1
+    if next > 4611686018427387903 return false
+    if !growVaDecoderMemory(&d.Buffers, next * 4) return false
+    var id u32 = 4294967295
+    if !createVaDecodeBuffer(&d, kind, size, record, &id) return false
+    // SAFETY: storage for the new ID is guaranteed before creation.
+    unsafe {
+        const buffers = pointerCast<*u32>(d.Buffers.Data)
+        *(buffers + work.Buffers) = id
+        work.Buffers = next
+    }
+    true
+}
+
+fn destroyVaDecodeBuffers(&d VaDecoder, count usize) void {
+    // SAFETY: count covers only successfully created VA IDs.
+    unsafe {
+        const ids = pointerCast<*u32>(d.Buffers.Data)
+        var index usize = 0
+        while index < count {
+            destroyVaId(d.Loader, d.Display, *(ids + index), 13)
+            index += 1
+        }
+    }
+}
+
+fn beginVaDecode(&d VaDecoder, surface u32) bool {
+    // SAFETY: context and target surface are valid for this display.
+    unsafe {
+        const begin = pointerCast<extern c fn(*void, u32, u32) i32>(
+            vaEntry(d.Loader, 16))
+        return begin(d.Display, d.Context, surface) == 0
+    }
+}
+
+fn renderVaDecode(&d VaDecoder, offset usize) bool {
+    // SAFETY: the submission borrows the two queued IDs at offset.
+    unsafe {
+        const render = pointerCast<extern c fn(*void, u32, *u32, i32) i32>(
+            vaEntry(d.Loader, 17))
+        const ids = pointerCast<*u32>(d.Buffers.Data)
+        return render(d.Display, d.Context, ids + offset, 2) == 0
+    }
+}
+
+fn endVaDecode(&d VaDecoder) bool {
+    // SAFETY: context belongs to a picture that has begun.
+    unsafe {
+        const finish = pointerCast<extern c fn(*void, u32) i32>(
+            vaEntry(d.Loader, 18))
+        return finish(d.Display, d.Context) == 0
+    }
+}
+
+fn syncVaDecode(&d VaDecoder, surface u32) bool {
+    // SAFETY: surface belongs to the active decoder context.
+    unsafe {
+        const sync = pointerCast<extern c fn(*void, u32) i32>(
+            vaEntry(d.Loader, 19))
+        return sync(d.Display, surface) == 0
+    }
+}
+
+fn queueVaDecodePicture(
+    &d VaDecoder,
+    work *VaDecodeWork,
+    picture *const u8,
+    matrix *const u8,
+    surface u32
+) bool {
+    // SAFETY: the work record outlives both creation and submission.
+    unsafe {
+        if !queueVaDecodeBuffer(&d, &(*work), 0, 672, picture) return false
+        if !queueVaDecodeBuffer(&d, &(*work), 1, 240, matrix) return false
+        if !beginVaDecode(&d, surface) return false
+        return renderVaDecode(&d, 0)
+    }
+}
+
+fn beginVaDecoderPicture(
+    d *VaDecoder,
+    work *VaDecodeWork,
+    sps *VaSps,
+    pps *VaPps,
+    h *VaSliceHead
+) bool {
+    // SAFETY: work and decoder provide all of the aligned VA storage.
+    unsafe {
+        if !prepareVaDecodeContext(&(*d), &(*sps)) return false
+        const dpb = decoderDpb(d)
+        if (*h).Idr { ClearVaDpb(dpb) }
+        const one u32 = 1
+        const maximum = one << u32.From((*sps).FrameBits)
+        WrapVaDpb(dpb, (*h).Frame, maximum)
+        var order = VaOrder { Top = 0 Bottom = 0 }
+        calculateVaDecodeOrder(d, sps, h, &order)
+        const surface = vaFreeDecodeSurface(&(*d), dpb)
+        if surface == 4294967295 return false
+        const frameNumber = i32.From((*h).Frame) else { return false }
+        const frame = vaDecodeCurrent(work)
+        *frame = VaDpbFrame { Surface = surface Number = (*h).Frame
+            Wrap = frameNumber Top = order.Top Bottom = order.Bottom }
+        const first = vaDecodeHeader(work, true)
+        *first = *h
+        const raw = vaDecodeWorkBytes(work)
+        const picture = raw + offsetOf<VaDecodeWork>("Picture")
+        const matrix = raw + offsetOf<VaDecodeWork>("Matrix")
+        if !VaDecodedPicture(picture, dpb, sps, pps, h, frame) return false
+        VaDecodedMatrix(matrix)
+        if !queueVaDecodePicture(&(*d), work, picture, matrix, surface) {
+            return false
+        }
+        markVaDecodeStarted(&(*work), sps)
+        return true
+    }
+}
+
+fn calculateVaDecodeOrder(
+    d *VaDecoder,
+    sps *VaSps,
+    h *VaSliceHead,
+    &out VaOrder
+) void {
+    // SAFETY: Order belongs to the live decoder and does not alias output.
+    unsafe {
+        const order = pointerCast<*VaOrderState>(
+            decoderBytes(d) + offsetOf<VaDecoder>("Order"))
+        ComputeVaOrder(&(*order), sps, h, &out)
+    }
+}
+
+fn markVaDecodeStarted(&work VaDecodeWork, sps *VaSps) void {
+    work.Sequence = sps
+    work.Started = true
+}
+
+fn submitVaDecoderSlice(
+    d *VaDecoder,
+    work *VaDecodeWork,
+    sps *VaSps,
+    nal *const u8,
+    length usize
+) bool {
+    // SAFETY: header, DPB, work storage and borrowed NAL are live.
+    unsafe {
+        const raw = vaDecodeWorkBytes(work)
+        const output = raw + offsetOf<VaDecodeWork>("Slice")
+        const one u32 = 1
+        var record = VaSliceRecordInput { State = decoderDpb(d)
+            Header = vaDecodeHeader(work, false) Current = vaDecodeCurrent(work)
+            Length = length
+            Removed = pointerCast<*const usize>((*d).Removed.Data)
+            RemovedCount = (*work).Removed
+            Maximum = one << u32.From((*sps).FrameBits)
+            Scratch = raw + offsetOf<VaDecodeWork>("Lists") }
+        if VaDecodedSlice(output, &record) != 0 return false
+        const bytes = u32.From(length) else { return false }
+        const begin = (*work).Buffers
+        if !queueVaDecodeBuffer(&(*d), &(*work), 4, 3128, output) return false
+        if !queueVaDecodeBuffer(&(*d), &(*work), 5, bytes, nal) return false
+        return renderVaDecode(&(*d), begin)
+    }
+}

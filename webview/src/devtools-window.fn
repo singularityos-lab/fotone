@@ -1,0 +1,215 @@
+package fotone.webview
+
+/// State shared by the inspector window, its request and the retry source.
+struct DevtoolsWindow {
+    /// Retained frontend view.
+    Frontend *void
+    /// Retained inspected view.
+    Inspected *void
+    /// Soup session for inspector queries.
+    Session *void
+    /// Cancellation for the current query.
+    Cancel *void
+    /// Owned copy of the server address.
+    Address *u8
+    /// Owned copy of the inspector marker.
+    Marker *u8
+    /// Reference count on the UI thread.
+    References u32
+    /// Number of retries already scheduled.
+    Attempts u32
+    /// Active retry source, or zero.
+    Timer u32
+    /// Whether the window was destroyed.
+    Closed bool
+}
+
+extern c fn devtoolsCopy(text *const u8) *u8 as g_strdup
+extern c fn devtoolsSoup() *void as soup_session_new
+extern c fn devtoolsCancellable() *void as g_cancellable_new
+extern c fn devtoolsCancel(cancel *void) void as g_cancellable_cancel
+extern c fn devtoolsRemoveTimer(timer u32) i32 as g_source_remove
+extern c fn devtoolsBytes(bytes *void, &size usize) *const u8
+    as g_bytes_get_data
+extern c fn devtoolsUnrefBytes(bytes *void) void as g_bytes_unref
+extern c fn devtoolsViewURI(web *void) *const u8 as webkit_web_view_get_uri
+fn devtoolsLength(text *const void) usize {
+    if isNull(text) return 0
+    // SAFETY: the caller passes a NUL-terminated native string.
+    unsafe { return nativeStringLength(pointerCast<*const u8>(text)) }
+}
+extern c fn devtoolsString(text *const u8) *void as g_string_new
+extern c fn devtoolsAppendChar(text *void, byte i8) *void as g_string_append_c
+extern c fn devtoolsAppendBytes(text *void, bytes *const u8, size isize)
+    *void as g_string_append_len
+extern c fn devtoolsFreeString(text *void, freeSegment i32)
+    *void as g_string_free
+extern c fn devtoolsResponse(session *void, result *void, errorOut *void)
+    *void as soup_session_send_and_read_finish
+extern c fn devtoolsAddTimer(
+    priority i32,
+    delay u32,
+    callback extern c fn(*DevtoolsWindow) i32,
+    window *DevtoolsWindow,
+    destroy extern c fn(*DevtoolsWindow) void
+) u32 as g_timeout_add_full
+
+/// Allocate state before wiring the native window's destruction signal.
+/// SAFETY: views and strings are live and owned by the UI thread.
+extern c fn DevtoolsCreate(
+    frontend *void,
+    inspected *void,
+    address *const u8,
+    marker *const u8
+) *DevtoolsWindow as fotone_devtools_create {
+    // SAFETY: g_malloc0 returns aligned storage for the state.
+    unsafe {
+        const window = pointerCast<*DevtoolsWindow>(
+            nativeAllocate(sizeOf<DevtoolsWindow>()))
+        *window = DevtoolsWindow {
+            Frontend = nativeRef(frontend) Inspected = nativeRef(inspected)
+            Session = devtoolsSoup() Cancel = devtoolsCancellable()
+            Address = devtoolsCopy(address) Marker = devtoolsCopy(marker)
+            References = 1 Attempts = 0 Timer = 0 Closed = false
+        }
+        return window
+    }
+}
+
+fn retainDevtools(window *DevtoolsWindow) void {
+    // SAFETY: all owners acquire and release on the UI thread.
+    unsafe { (*window).References += 1 }
+}
+
+/// Release the reference owned by a completed request or removed timer.
+/// SAFETY: caller consumes one reference on the UI thread.
+extern c fn ReleaseDevtools(window *DevtoolsWindow) void
+    as fotone_devtools_release {
+    // SAFETY: the owner holds a live reference throughout the decrement.
+    unsafe {
+        (*window).References -= 1
+        if (*window).References != 0 { return }
+        nativeUnref((*window).Frontend)
+        nativeUnref((*window).Inspected)
+        nativeUnref((*window).Session)
+        nativeUnref((*window).Cancel)
+        nativeFree((*window).Address)
+        nativeFree((*window).Marker)
+        nativeFree(window)
+    }
+}
+
+fn appendTarget(list *void, raw *const u8, path DevtoolsTarget) void {
+    // SAFETY: the parser bounded this range to the response bytes.
+    unsafe {
+        const start = raw + path.Offset
+        const bytes = findBytes(start, path.Length, 0, cString(""), 1)
+        const length = isize.From(bytes) else { return }
+        discard devtoolsAppendChar(list, 34)
+        discard devtoolsAppendBytes(list, start, length)
+        discard devtoolsAppendChar(list, 34)
+    }
+}
+
+fn renderTargets(
+    window *DevtoolsWindow,
+    raw *const u8,
+    paths *DevtoolsTarget,
+    count usize
+) void {
+    // SAFETY: paths holds count parser results. The window owns the view.
+    unsafe {
+        const list = devtoolsString(cString("["))
+        var i usize = 0
+        while i < count {
+            if i != 0 { discard devtoolsAppendChar(list, 44) }
+            appendTarget(list, raw, *(paths + i))
+            i += 1
+        }
+        discard devtoolsAppendChar(list, 93)
+        devtoolsLoad((*window).Frontend, (*window).Address, (*window).Marker,
+            list)
+        discard devtoolsFreeString(list, 1)
+    }
+}
+
+fn acceptIndex(window *DevtoolsWindow, bytes *void) void {
+    // SAFETY: this path owns the response and runs on the UI thread.
+    unsafe {
+        var length usize = 0
+        var raw = null<*const u8>()
+        if !isNull(bytes) { raw = devtoolsBytes(bytes, &length) }
+        const uri = devtoolsViewURI((*window).Inspected)
+        const uriSize = devtoolsLength(uri)
+        const paths = pointerCast<*DevtoolsTarget>(
+            nativeAllocate(sizeOf<DevtoolsTarget>() * 16))
+        const count = DevtoolsTargets(raw, length, uri, uriSize, paths, 16)
+        if count == 0 && (*window).Attempts < 20 {
+            (*window).Attempts += 1
+            retainDevtools(window)
+            (*window).Timer = devtoolsAddTimer(0, 250, RetryDevtools, window,
+                ReleaseDevtools)
+        } else {
+            renderTargets(window, raw, paths, count)
+        }
+        nativeFree(paths)
+    }
+}
+
+/// Finish a query, then render the response or schedule the next attempt.
+/// SAFETY: the pending query owns one window reference on the UI thread.
+extern c fn DevtoolsListed(
+    source *void,
+    result *void,
+    window *DevtoolsWindow
+) void as fotone_devtools_listed {
+    // SAFETY: source and result form the completed native request.
+    unsafe {
+        const bytes = devtoolsResponse(source, result, null<*void>())
+        if !(*window).Closed { acceptIndex(window, bytes) }
+        if !isNull(bytes) { devtoolsUnrefBytes(bytes) }
+    }
+    ReleaseDevtools(window)
+}
+
+/// Request the inspector index on the window's UI thread.
+/// SAFETY: caller holds a reference to the window.
+extern c fn StartDevtools(window *DevtoolsWindow) void
+    as fotone_devtools_start {
+    // SAFETY: the retained state covers the deferred request callback.
+    unsafe {
+        if (*window).Closed { return }
+        retainDevtools(window)
+        if !devtoolsFetch((*window).Session, (*window).Address,
+            (*window).Cancel, DevtoolsListed, window) {
+            ReleaseDevtools(window)
+        }
+    }
+}
+
+/// Clear the timer before starting the next query.
+/// SAFETY: the timer holds a window reference on the UI thread.
+extern c fn RetryDevtools(window *DevtoolsWindow) i32
+    as fotone_devtools_retry {
+    // SAFETY: the timer and the request run on the same thread.
+    unsafe { (*window).Timer = 0 }
+    StartDevtools(window)
+    0
+}
+
+/// Stop timer and request when the native window is destroyed.
+/// SAFETY: the destroy signal consumes the window's initial reference once.
+extern c fn CloseDevtools(widget *void, window *DevtoolsWindow) void
+    as fotone_devtools_close {
+    // SAFETY: the window's reference keeps this path live through callbacks.
+    unsafe {
+        (*window).Closed = true
+        const timer = (*window).Timer
+        if timer != 0 {
+            (*window).Timer = 0
+            discard devtoolsRemoveTimer(timer)
+        }
+        devtoolsCancel((*window).Cancel)
+    }
+    ReleaseDevtools(window)
+}

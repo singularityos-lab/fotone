@@ -1,6 +1,5 @@
 package fotone.pool
 
-extern c fn hostRegistry() *Slots as fotone_pool_host_registry
 fn hostAt(index usize) usize {
     // SAFETY: the registry lock protects the host array.
     unsafe {
@@ -114,14 +113,14 @@ extern c fn StartRequest(
     name *const u8,
     length usize,
     port u16,
-    setting String,
-    bytes *const RequestBytes,
-    target *const TaskTarget
+    &setting PoolText,
+    &bytes RequestBytes,
+    &target TaskTarget
 ) usize as fotone_foundation_pool_start_request {
     var route = RouteChoice { Port = 0 Found = false }
-    FindRoute(name, length, port, setting, &route)
+    FindRoute(name, length, port, &setting, &route)
     if !route.Found { return 0 }
-    const request = newRequest(bytes, target)
+    const request = newRequest(&bytes, &target)
     if request == 0 { return 0 }
     if !queueRequest(name, length, port, route.Port, request) {
         destroyRequest(request)

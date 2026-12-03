@@ -1,0 +1,221 @@
+package fotone.webgpu
+
+/// WebKit ABI record for RequestAdapterOptions.
+@layout(c)
+struct WebKitRequestAdapterOptions {
+    /// Compatible surface.
+    CompatibleSurface *void
+    /// Power preference.
+    PowerPreference u32
+    /// Backend type.
+    BackendType u32
+    /// Force fallback adapter.
+    ForceFallbackAdapter u32
+    /// Xr compatible.
+    XrCompatible u32
+}
+
+/// WebKit ABI record for DeviceDescriptor.
+@layout(c)
+struct WebKitDeviceDescriptor {
+    /// Label.
+    Label *const u8
+    /// Required feature count.
+    RequiredFeatureCount usize
+    /// Required features.
+    RequiredFeatures *const u32
+    /// Required limits.
+    RequiredLimits *void
+    /// Default queue.
+    DefaultQueue WebKitQueueDescriptor
+    /// Device lost callback.
+    DeviceLostCallback *void
+    /// Device lost userdata.
+    DeviceLostUserdata *void
+}
+
+/// WebKit ABI record for QueueDescriptor.
+@layout(c)
+struct WebKitQueueDescriptor {
+    /// Label.
+    Label *const u8
+}
+
+/// WebKit ABI record for AdapterProperties.
+@layout(c)
+struct WebKitAdapterProperties {
+    /// Vendor id.
+    VendorID u32
+    /// Vendor name.
+    VendorName *const u8
+    /// Architecture.
+    Architecture *const u8
+    /// Device id.
+    DeviceID u32
+    /// Name.
+    Name *const u8
+    /// Driver description.
+    DriverDescription *const u8
+    /// Adapter type.
+    AdapterType u32
+    /// Backend type.
+    BackendType u32
+    /// Subgroup min size.
+    SubgroupMinSize u32
+    /// Subgroup max size.
+    SubgroupMaxSize u32
+}
+
+/// Dawn ABI record for RequestAdapterOptions.
+@layout(c)
+struct DawnRequestAdapterOptions {
+    /// Next in chain.
+    NextInChain *void
+    /// Feature level.
+    FeatureLevel u32
+    /// Power preference.
+    PowerPreference u32
+    /// Force fallback adapter.
+    ForceFallbackAdapter u32
+    /// Backend type.
+    BackendType u32
+    /// Compatible surface.
+    CompatibleSurface *void
+}
+
+/// Dawn ABI record for DeviceDescriptor.
+@layout(c)
+struct DawnDeviceDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Required feature count.
+    RequiredFeatureCount usize
+    /// Required features.
+    RequiredFeatures *const u32
+    /// Required limits.
+    RequiredLimits *void
+    /// Default queue.
+    DefaultQueue DawnQueueDescriptor
+    /// Device lost callback info.
+    DeviceLostCallbackInfo DawnDeviceLostCallbackInfo
+    /// Uncaptured error callback info.
+    UncapturedErrorCallbackInfo DawnUncapturedErrorCallbackInfo
+}
+
+/// Dawn ABI record for QueueDescriptor.
+@layout(c)
+struct DawnQueueDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+}
+
+/// Dawn ABI record for AdapterInfo.
+@layout(c)
+struct DawnAdapterInfo {
+    /// Next in chain.
+    NextInChain *void
+    /// Vendor.
+    Vendor DawnText
+    /// Architecture.
+    Architecture DawnText
+    /// Device.
+    Device DawnText
+    /// Description.
+    Description DawnText
+    /// Backend type.
+    BackendType u32
+    /// Adapter type.
+    AdapterType u32
+    /// Vendor id.
+    VendorID u32
+    /// Device id.
+    DeviceID u32
+    /// Subgroup min size.
+    SubgroupMinSize u32
+    /// Subgroup max size.
+    SubgroupMaxSize u32
+}
+
+/// Dawn ABI record for SupportedFeatures.
+@layout(c)
+struct DawnSupportedFeatures {
+    /// Feature count.
+    FeatureCount usize
+    /// Features.
+    Features *const u32
+}
+
+/// Dawn ABI record for DeviceLostCallbackInfo.
+@layout(c)
+struct DawnDeviceLostCallbackInfo {
+    /// Next in chain.
+    NextInChain *void
+    /// Mode.
+    Mode u32
+    /// Callback.
+    Callback *void
+    /// Userdata1.
+    Userdata1 *void
+    /// Userdata2.
+    Userdata2 *void
+}
+
+/// Dawn ABI record for UncapturedErrorCallbackInfo.
+@layout(c)
+struct DawnUncapturedErrorCallbackInfo {
+    /// Next in chain.
+    NextInChain *void
+    /// Callback.
+    Callback *void
+    /// Userdata1.
+    Userdata1 *void
+    /// Userdata2.
+    Userdata2 *void
+}
+
+fn featureToDawn(value u32) u32 {
+    if value > 23 { return 0 }
+    const native [24]u32 = [
+        0, 2, 3, 9, 4, 5, 6, 7, 8, 10,
+        11, 12, 13, 14, 15, 16, 17, 21, 0, 0,
+        1, 19, 20, 18
+    ]
+    native[usize.From(value)]
+}
+
+fn featureFromDawn(value u32) u32 {
+    if value > 21 { return 0 }
+    const webkit [22]u32 = [
+        0, 20, 1, 2, 4, 5, 6, 7, 8, 3, 9,
+        10, 11, 12, 13, 14, 15, 16, 23, 21, 22, 17
+    ]
+    webkit[usize.From(value)]
+}
+
+fn adapterTypeFromDawn(value u32) u32 {
+    if value > 4 { return 0 }
+    const native [5]u32 = [0, 0, 1, 2, 3]
+    native[usize.From(value)]
+}
+
+fn backendFromDawn(value u32) u32 {
+    if value > 8 { return 0 }
+    const native [9]u32 = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    native[usize.From(value)]
+}
+
+fn powerToDawn(value u32) u32 {
+    if value > 2 { return 0 }
+    const native [3]u32 = [0, 1, 2]
+    native[usize.From(value)]
+}
+
+fn errorFilterToDawn(value u32) u32 {
+    if value > 2 { return 0 }
+    const native [3]u32 = [1, 2, 3]
+    native[usize.From(value)]
+}

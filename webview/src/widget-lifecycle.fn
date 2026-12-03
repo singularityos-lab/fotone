@@ -1,0 +1,167 @@
+package fotone.webview
+
+extern c fn widgetNotify(widget *void, name *const u8) void as g_object_notify
+extern c fn widgetStore(object *void, name *const u8, data *void)
+void as g_object_set_data
+extern c fn widgetSnapshotTexture(
+    snapshot *void,
+    texture *void,
+    &bounds WidgetBounds
+) void as gtk_snapshot_append_texture
+extern c fn widgetDupObject(value *const void) *void as g_value_dup_object
+extern c fn widgetValueObject(value *void, object *void)
+void as g_value_set_object
+extern c fn widgetValueBoolean(value *void, enabled i32)
+void as g_value_set_boolean
+
+/// Present the current frame to the GTK snapshot.
+/// SAFETY: all arguments belong to the live widget during snapshot.
+extern c fn SnapshotWidget(widget *void, snapshot *void, frames *WebFrames)
+void as fotone_widget_snapshot {
+    // SAFETY: the frame texture is borrowed until the snapshot retains it.
+    unsafe {
+        const texture = (*frames).Texture
+        if isNull(texture) return
+        var bounds = WidgetBounds {
+            Origin = WidgetPoint { X = 0.0 Y = 0.0 }
+            Size = WidgetPoint {
+                X = widgetFloat(f64.From(outputWidgetWidth(widget)))
+                Y = widgetFloat(f64.From(outputWidgetHeight(widget)))
+            }
+        }
+        widgetSnapshotTexture(snapshot, texture, &bounds)
+    }
+}
+
+/// Map the page and bind its GTK surface after the parent maps.
+/// SAFETY: all state pointers belong to the widget taking this transition.
+extern c fn MapWidget(output *DisplayWindow, frames *WebFrames, life *Lifecycle)
+void as fotone_widget_map {
+    // SAFETY: both display and lifecycle must remain live during the map.
+    unsafe {
+        MapLifecycle(life)
+        MapDisplay(output, pointerCast<*void>(frames))
+    }
+}
+
+/// Release the GTK surface and mark the page hidden before the parent unmaps.
+/// SAFETY: both state pointers belong to the same live widget.
+extern c fn UnmapWidget(output *DisplayWindow, life *Lifecycle)
+void as fotone_widget_unmap {
+    // SAFETY: the display is still mapped on entry.
+    unsafe {
+        UnmapDisplay(output)
+        UnmapLifecycle(life)
+    }
+}
+
+/// Apply a transparent-background property change and emit notify once.
+/// SAFETY: widget is live, web may be null, and current is widget storage.
+extern c fn SetWidgetTransparent(widget *void, web *void, current *i32, on i32)
+void as fotone_widget_set_transparent {
+    // SAFETY: current is an initialized gboolean slot in the widget.
+    unsafe {
+        if (*current != 0) == (on != 0) return
+        *current = if on != 0 { 1 } else { 0 }
+        WindowBackground(web, widget, on != 0)
+        widgetNotify(widget, cString("transparent"))
+    }
+}
+
+/// Apply a password setting change and emit notify once.
+/// SAFETY: widget is live and current is its initialized property storage.
+extern c fn SetWidgetPasswords(widget *void, current *i32, on i32)
+void as fotone_widget_set_passwords {
+    // SAFETY: current is an initialized gboolean slot in the widget.
+    unsafe {
+        if (*current != 0) == (on != 0) return
+        *current = if on != 0 { 1 } else { 0 }
+        widgetNotify(widget, cString("passwords"))
+    }
+}
+
+/// Handle the GTK set-property callback.
+/// SAFETY: GTK supplies a correctly typed GValue for each registered id.
+extern c fn SetWidgetProperty(
+    widget *void,
+    web *WidgetSlot,
+    transparent *i32,
+    passwords *i32,
+    id u32,
+    value *const void
+) void as fotone_widget_set_property {
+    // SAFETY: property ids and slot types match the class registration.
+    unsafe {
+        if id == 1 {
+            const supplied = widgetDupObject(value)
+            if !isNull(supplied) { (*web).Value = supplied }
+        }
+        if id == 2 || id == 3 {
+            var flag = *pointerCast<*const SignalValue>(value)
+            const enabled = eventBoolean(&flag)
+            if id == 2 {
+                SetWidgetTransparent(widget, (*web).Value, transparent, enabled)
+            } else {
+                SetWidgetPasswords(widget, passwords, enabled)
+            }
+        }
+    }
+}
+
+/// Populate the GTK get-property result.
+/// SAFETY: GTK supplies an initialized GValue for the corresponding id.
+extern c fn GetWidgetProperty(
+    web *void,
+    transparent i32,
+    passwords i32,
+    id u32,
+    value *void
+) void as fotone_widget_get_property {
+    // SAFETY: GTK owns the destination slot and refs object-valued results.
+    unsafe {
+        if id == 1 { widgetValueObject(value, web) }
+        if id == 2 { widgetValueBoolean(value, transparent) }
+        if id == 3 { widgetValueBoolean(value, passwords) }
+    }
+}
+
+/// Release widget-owned state before chaining to the parent dispose.
+/// SAFETY: slots and state belong to the disposing widget.
+extern c fn DisposeWidget(
+    widget *void,
+    web *WidgetSlot,
+    viewTarget *WidgetSlot,
+    toplevel *WidgetSlot,
+    frames *WebFrames,
+    life *Lifecycle
+) void as fotone_widget_dispose {
+    // SAFETY: the widget retains objects until their callbacks are removed.
+    unsafe {
+        const none = null<*void>()
+        CancelFrame(frames)
+        ForgetLifecycle(life)
+        clearAccessible(widget)
+        const target = (*viewTarget).Value
+        if !isNull(target) { widgetDetachView(target) }
+        (*viewTarget).Value = none
+        const page = (*web).Value
+        if !isNull(page) {
+            widgetStore(page, cString("fotone-widget"), none)
+            extensionDisconnect(page, 16, 0, 0, none, none, widget)
+            const manager = eventManager(page)
+            if !isNull(manager) {
+                extensionDisconnect(manager, 16, 0, 0, none, none, widget)
+            }
+            nativeUnref(page)
+        }
+        (*web).Value = none
+        ForgetFullscreen(widget)
+        const top = (*toplevel).Value
+        if !isNull(top) {
+            widgetDetachToplevel(top)
+            nativeUnref(top)
+        }
+        (*toplevel).Value = none
+        ClearFrame(frames)
+    }
+}

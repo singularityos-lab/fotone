@@ -1,0 +1,119 @@
+package fotone.pool
+
+/// Native length-delimited text argument of the route policy.
+@layout(c)
+struct PoolText {
+    /// Borrowed bytes, including names with non-UTF-8 input.
+    Data *const u8
+    /// Length excluding the native terminator.
+    Count usize
+    /// Zero for borrowed data.
+    Owned u8
+}
+
+/// Callback table supplied by the WebKit network task.
+@layout(c)
+struct H3Sink {
+    /// Receives the complete headers.
+    Response extern c fn(*void, *const u8, usize) void
+    /// Receives one body chunk.
+    Data extern c fn(*void, *const u8, usize) void
+    /// Receives the completion status.
+    Done extern c fn(*void, i32) void
+}
+
+extern c fn poolEnvironment(name *const u8) *const u8 as getenv
+fn cLength(value *const u8) usize {
+    // SAFETY: the caller holds a live terminated C string.
+    unsafe {
+        var count usize = 0
+        while *(value + count) != 0 { count += 1 }
+        return count
+    }
+}
+
+fn poolText(value *const u8) PoolText {
+    // SAFETY: this path either uses a live C string or an empty literal.
+    unsafe {
+        const data = if isNull(value) { cString("") } else { value }
+        return PoolText { Data = data Count = cLength(data) Owned = 0 }
+    }
+}
+
+fn routeSetting() PoolText {
+    // SAFETY: the environment value is only borrowed for one route lookup.
+    unsafe { return poolText(poolEnvironment(cString("FOTONE_HTTP3"))) }
+}
+
+fn originPort(value u32) u16 {
+    const port = u16.From(value & 65535) else { return 0 }
+    port
+}
+
+/// Record an Alt-Svc header for an origin.
+/// SAFETY: host and value are live NUL-terminated strings.
+extern c fn H3Learn(
+    host *const u8,
+    port u32,
+    value *const u8
+) void as fotone_h3_learn {
+    var header = poolText(value)
+    // SAFETY: policy borrows both strings only for the synchronous update.
+    unsafe { LearnRoute(host, cLength(host), originPort(port), &header) }
+}
+
+/// Return an available alternative port, or zero.
+/// SAFETY: host is a live NUL-terminated string.
+extern c fn H3Route(host *const u8, port u32) u32 as fotone_h3_route {
+    var setting = routeSetting()
+    var choice = RouteChoice { Port = 0 Found = false }
+    // SAFETY: both inputs are borrowed for only this route lookup.
+    unsafe { FindRoute(host, cLength(host), originPort(port), &setting,
+        &choice) }
+    if !choice.Found return 0
+    u32.From(choice.Port)
+}
+
+/// Queue an HTTP/3 request using the cached alternative route.
+/// SAFETY: method, path and host are terminated. Headers span headersLength.
+/// Sink is readable during this call, and callback data outlives delivery.
+extern c fn H3Start(
+    host *const u8,
+    port u32,
+    method *const u8,
+    path *const u8,
+    headers *const u8,
+    headersLength usize,
+    sink *const H3Sink,
+    context *void,
+    main *void
+) *void as fotone_h3_start {
+    var setting = routeSetting()
+    // SAFETY: the pool copies the request envelope and callback table.
+    unsafe {
+        var request = RequestBytes {
+            Method = method MethodLength = cLength(method)
+            Path = path PathLength = cLength(path)
+            Headers = headers HeadersLength = headersLength
+        }
+        var target = TaskTarget {
+            Main = main Response = (*sink).Response Data = (*sink).Data
+            Done = (*sink).Done Context = context
+        }
+        const handle = StartRequest(host, cLength(host), originPort(port),
+            &setting, &request, &target)
+        return poolAddress(handle)
+    }
+}
+
+/// Schedule cancellation of a pending HTTP/3 request.
+/// SAFETY: handle is null or a live request retained by the caller.
+extern c fn H3Cancel(handle *void) void as fotone_h3_cancel {
+    CancelRequest(poolHandle(handle))
+}
+
+/// Drop the caller's ownership of an HTTP/3 request.
+/// SAFETY: handle is null or the caller's retained request.
+extern c fn H3Release(handle *void) void as fotone_h3_release {
+    ReleaseRequest(poolHandle(handle))
+}

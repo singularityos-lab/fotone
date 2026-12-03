@@ -1,0 +1,355 @@
+package fotone.webview
+
+/// State embedded in the GTK view.
+@layout(c)
+struct InputState {
+    /// Zoom level at the beginning of a pinch.
+    PinchBase f64
+    /// Accumulated horizontal travel during a swipe.
+    SwipeDistance f64
+    /// Last pointer position, also used to anchor the context menu.
+    LastX f64
+    /// Last pointer position in the widget's Y coordinate.
+    LastY f64
+}
+
+/// Values shared by all conversions of one GTK event.
+struct InputEvent {
+    /// Borrowed GdkEvent.
+    Native *void
+    /// GdkEventType.
+    Kind u32
+    /// WPEInputSource.
+    Source u32
+    /// Original GDK timestamp.
+    Time u32
+    /// Translated WPE modifier mask.
+    Modifiers u32
+}
+
+extern c fn inputKind(event *void) u32 as gdk_event_get_event_type
+extern c fn inputDevice(event *void) *void as gdk_event_get_device
+extern c fn inputDeviceKind(device *void) u32 as gdk_device_get_source
+extern c fn inputTime(event *void) u32 as gdk_event_get_time
+extern c fn inputMask(event *void) u32 as gdk_event_get_modifier_state
+extern c fn inputButton(event *void) u32 as gdk_button_event_get_button
+extern c fn inputScrollDirection(event *void) u32
+as gdk_scroll_event_get_direction
+extern c fn inputScrollDeltas(event *void, &x f64, &y f64) void
+as gdk_scroll_event_get_deltas
+extern c fn inputScrollUnit(event *void) u32 as gdk_scroll_event_get_unit
+extern c fn inputScrollStop(event *void) i32 as gdk_scroll_event_is_stop
+extern c fn inputKeyCode(event *void) u32 as gdk_key_event_get_keycode
+extern c fn inputKeyValue(event *void) u32 as gdk_key_event_get_keyval
+extern c fn inputFingers(event *void) u32 as gdk_touchpad_event_get_n_fingers
+extern c fn inputPhase(event *void) u32 as gdk_touchpad_event_get_gesture_phase
+extern c fn inputScale(event *void) f64 as gdk_touchpad_event_get_pinch_scale
+extern c fn inputTouchpadDeltas(event *void, &x f64, &y f64) void
+as gdk_touchpad_event_get_deltas
+extern c fn inputGrabFocus(widget *void) i32 as gtk_widget_grab_focus
+extern c fn inputWPEFocusIn(target *void) void as wpe_view_focus_in
+extern c fn inputWPEFocusOut(target *void) void as wpe_view_focus_out
+extern c fn inputEventSequence(event *void) *const void
+as gdk_event_get_event_sequence
+extern c fn inputSequenceID(sequence *const void) u32 as g_direct_hash
+extern c fn inputMethod(target *void) *void as fotone_im_lookup
+extern c fn inputMethodFilter(context *void, event *void)
+bool as fotone_im_filter
+extern c fn inputRelease(event *void) void as wpe_event_unref
+extern c fn inputDispatch(target *void, event *void) void as wpe_view_event
+extern c fn inputPressCount(target *void, x f64, y f64, button u32, time u32)
+u32 as wpe_view_compute_press_count
+extern c fn inputZoomLevel(web *void) f64 as webkit_web_view_get_zoom_level
+extern c fn inputSetZoom(web *void, level f64) void
+as webkit_web_view_set_zoom_level
+extern c fn inputCanBack(web *void) i32 as webkit_web_view_can_go_back
+extern c fn inputCanForward(web *void) i32 as webkit_web_view_can_go_forward
+extern c fn inputBack(web *void) void as webkit_web_view_go_back
+extern c fn inputForward(web *void) void as webkit_web_view_go_forward
+
+extern c fn inputPointerMove(
+    kind u32,
+    target *void,
+    source u32,
+    time u32,
+    mods u32,
+    x f64,
+    y f64,
+    deltaX f64,
+    deltaY f64
+) *void as wpe_event_pointer_move_new
+extern c fn inputPointerButton(
+    kind u32,
+    target *void,
+    source u32,
+    time u32,
+    mods u32,
+    button u32,
+    x f64,
+    y f64,
+    presses u32
+) *void as wpe_event_pointer_button_new
+extern c fn inputScroll(
+    target *void,
+    source u32,
+    time u32,
+    mods u32,
+    dx f64,
+    dy f64,
+    precise i32,
+    stop i32,
+    x f64,
+    y f64
+) *void as wpe_event_scroll_new
+extern c fn inputKeyboard(
+    kind u32,
+    target *void,
+    source u32,
+    time u32,
+    mods u32,
+    code u32,
+    symbol u32
+) *void as wpe_event_keyboard_new
+extern c fn inputTouch(
+    kind u32,
+    target *void,
+    source u32,
+    time u32,
+    mods u32,
+    sequence u32,
+    x f64,
+    y f64
+) *void as wpe_event_touch_new
+
+/// Translate GTK keyboard and pointer modifiers onto WPE bits.
+extern c fn InputModifiers(state u32) u32 as fotone_input_modifiers {
+    // Control, Shift, Alt, Meta/Super, Caps Lock and buttons one through five.
+    const gtk [10]u32 = [4, 1, 8, 335544320, 2, 256, 512, 1024, 2048, 4096]
+    const wpe [10]u32 = [1, 2, 4, 8, 16, 256, 512, 1024, 2048, 4096]
+    var mods u32 = 0
+    var index usize = 0
+    while index < 10 {
+        if (state & gtk[index]) != 0 { mods = mods | wpe[index] }
+        index += 1
+    }
+    mods
+}
+
+fn inputSource(event *void) u32 {
+    // SAFETY: the device is borrowed from a live event.
+    unsafe {
+        const device = inputDevice(event)
+        if isNull(device) return 0
+        // Both ABIs number mouse, pen, keyboard, touch and trackpoint alike.
+        const kind = inputDeviceKind(device)
+        if kind >= 1 && kind <= 5 return kind
+        return 0
+    }
+}
+
+fn pointerMotion(
+    widget *void,
+    target *void,
+    event InputEvent,
+    state *InputState
+) *void {
+    // SAFETY: position writes to the two scalar outputs for this event.
+    unsafe {
+        var x f64 = 0.0
+        var y f64 = 0.0
+        discard inputPosition(widget, event.Native, &x, &y)
+        *state = InputState {
+            PinchBase = (*state).PinchBase
+            SwipeDistance = (*state).SwipeDistance
+            LastX = x LastY = y
+        }
+        // Enter, leave and ordinary pointer motion.
+        var kind u32 = 3
+        if event.Kind == 6 { kind = 4 }
+        if event.Kind == 7 { kind = 5 }
+        return inputPointerMove(kind, target, event.Source, event.Time,
+            event.Modifiers, x, y, 0.0, 0.0)
+    }
+}
+
+fn pointerButton(widget *void, target *void, event InputEvent) *void {
+    // SAFETY: this is a GTK button event with a live target view.
+    unsafe {
+        var x f64 = 0.0
+        var y f64 = 0.0
+        if !inputPosition(widget, event.Native, &x, &y) return null<*void>()
+        const button = inputButton(event.Native)
+        if event.Kind == 2 {
+            discard inputGrabFocus(widget)
+            const count = inputPressCount(target, x, y, button, event.Time)
+            return inputPointerButton(1, target, event.Source, event.Time,
+                event.Modifiers, button, x, y, count)
+        }
+        return inputPointerButton(2, target, event.Source, event.Time,
+            event.Modifiers, button, x, y, 0)
+    }
+}
+
+fn scrollEvent(widget *void, target *void, event InputEvent) *void {
+    // SAFETY: this is a live scroll event. The deltas are scalar outputs.
+    unsafe {
+        var x f64 = 0.0
+        var y f64 = 0.0
+        discard inputPosition(widget, event.Native, &x, &y)
+        var dx f64 = 0.0
+        var dy f64 = 0.0
+        const direction = inputScrollDirection(event.Native)
+        if direction < 4 {
+            const horizontal [4]f64 = [0.0, 0.0, -1.0, 1.0]
+            const vertical [4]f64 = [-1.0, 1.0, 0.0, 0.0]
+            const index = usize.From(direction)
+            dx = horizontal[index]
+            dy = vertical[index]
+        } else {
+            inputScrollDeltas(event.Native, &dx, &dy)
+        }
+        const precise i32 = if inputScrollUnit(event.Native) == 1 { 1 }
+            else { 0 }
+        const stop = inputScrollStop(event.Native)
+        return inputScroll(target, event.Source, event.Time, event.Modifiers,
+            -dx, -dy, precise, stop, x, y)
+    }
+}
+
+fn keyboardEvent(target *void, event InputEvent) *void {
+    // SAFETY: this is a live GTK keyboard event.
+    unsafe {
+        const kind u32 = if event.Kind == 4 { 7 } else { 8 }
+        return inputKeyboard(kind, target, 2, event.Time, event.Modifiers,
+            inputKeyCode(event.Native), inputKeyValue(event.Native))
+    }
+}
+
+fn touchEvent(widget *void, target *void, event InputEvent) *void {
+    // SAFETY: kind is a live touch event from begin through cancellation.
+    unsafe {
+        var x f64 = 0.0
+        var y f64 = 0.0
+        if !inputPosition(widget, event.Native, &x, &y) return null<*void>()
+        const kinds [4]u32 = [9, 11, 10, 12]
+        const index = usize.From(event.Kind - 17)
+        return inputTouch(kinds[index], target, event.Source, event.Time,
+            event.Modifiers, inputSequenceID(inputEventSequence(event.Native)),
+            x, y)
+    }
+}
+
+/// Clamp pinch zoom to the supported WebKit interval.
+extern c fn InputZoom(zoom f64) f64 as fotone_input_zoom {
+    if zoom != zoom || zoom > 5.0 return 5.0
+    if zoom < 0.3 return 0.3
+    zoom
+}
+
+/// Translate completed swipe distance to back, forward or no navigation.
+extern c fn InputSwipe(distance f64) i32 as fotone_input_swipe {
+    if distance > 120.0 return 1
+    if distance < -120.0 return 2
+    0
+}
+
+fn pinch(web *void, event *void, state *InputState) bool {
+    // SAFETY: this is a live pinch event with its owning view state.
+    unsafe {
+        if inputFingers(event) != 2 return false
+        const phase = inputPhase(event)
+        if phase == 0 { (*state).PinchBase = inputZoomLevel(web) }
+        if phase == 1 && (*state).PinchBase > 0.0 {
+            const zoom = InputZoom((*state).PinchBase * inputScale(event))
+            inputSetZoom(web, zoom)
+        }
+        return true
+    }
+}
+
+fn swipeNavigate(web *void, distance f64) void {
+    // SAFETY: the live view is checked before invoking either history action.
+    unsafe {
+        const direction = InputSwipe(distance)
+        if direction == 1 && inputCanBack(web) != 0 { inputBack(web) }
+        if direction == 2 && inputCanForward(web) != 0 { inputForward(web) }
+    }
+}
+
+fn swipe(web *void, event *void, state *InputState) bool {
+    // SAFETY: this is a live swipe event with its owning view state.
+    unsafe {
+        if inputFingers(event) != 3 return false
+        const phase = inputPhase(event)
+        var dx f64 = 0.0
+        var dy f64 = 0.0
+        inputTouchpadDeltas(event, &dx, &dy)
+        if phase == 0 { (*state).SwipeDistance = 0.0 }
+        (*state).SwipeDistance += dx
+        if phase == 2 { swipeNavigate(web, (*state).SwipeDistance) }
+        return true
+    }
+}
+
+fn convertEvent(
+    widget *void,
+    target *void,
+    event InputEvent,
+    state *InputState
+) *void {
+    // Event discriminants are checked against the GTK/WPE headers.
+    const kind = event.Kind
+    if kind == 1 || kind == 6 || kind == 7 {
+        return pointerMotion(widget, target, event, state)
+    }
+    if kind == 2 || kind == 3 { return pointerButton(widget, target, event) }
+    if kind == 4 || kind == 5 { return keyboardEvent(target, event) }
+    if kind == 15 { return scrollEvent(widget, target, event) }
+    if kind >= 17 && kind <= 20 { return touchEvent(widget, target, event) }
+    // SAFETY: unsupported events do not allocate a WPE event.
+    unsafe { return null<*void>() }
+}
+
+fn routeGesture(web *void, event *void, kind u32, state *InputState) bool {
+    if isNull(web) return false
+    if kind == 21 { return swipe(web, event, state) }
+    if kind == 22 { return pinch(web, event, state) }
+    false
+}
+
+/// Dispatch a GDK event or let GTK handle it when unsupported.
+/// SAFETY: widget, event, and state are borrowed for this call.
+extern c fn InputHandle(
+    widget *void,
+    target *void,
+    web *void,
+    event *void,
+    state *InputState
+) i32 as fotone_input_event {
+    // SAFETY: only the converted WPE event owns a new reference.
+    unsafe {
+        const kind = inputKind(event)
+        if routeGesture(web, event, kind, state) return 1
+        const key = kind == 4 || kind == 5
+        if key && inputMethodFilter(inputMethod(target), event) return 1
+        if isNull(target) return 0
+        const info = InputEvent { Native = event Kind = kind
+            Source = inputSource(event) Time = inputTime(event)
+            Modifiers = InputModifiers(inputMask(event)) }
+        const translated = convertEvent(widget, target, info, state)
+        if isNull(translated) return 0
+        inputDispatch(target, translated)
+        inputRelease(translated)
+        return 1
+    }
+}
+
+/// Notify WPE when GTK focus enters or leaves the widget.
+/// SAFETY: the view is live or null.
+extern c fn InputFocus(target *void, focused bool) void as fotone_input_focus {
+    if isNull(target) return
+    // SAFETY: focus is delivered by the owning GTK widget.
+    unsafe {
+        if focused { inputWPEFocusIn(target) } else { inputWPEFocusOut(target) }
+    }
+}

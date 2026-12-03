@@ -1,0 +1,229 @@
+package fotone.hooks
+
+extern c fn writeHid(fd i32, bytes *const void, length usize) isize as write
+
+fn hidItemSize(item u8) usize {
+    const size = usize.From(item & 3)
+    if size == 3 { return 4 }
+    size
+}
+
+fn hidValue(data *const u8, size usize) u32 {
+    // SAFETY: size is the number of readable bytes and is at most four.
+    unsafe {
+        var index usize = 0
+        var value u32 = 0
+        var shift u32 = 0
+        while index < size {
+            value = value | (u32.From(*(data + index)) << shift)
+            shift += 8
+            index += 1
+        }
+        return value
+    }
+}
+
+fn longHidSize(data *const u8, remaining usize) usize {
+    if remaining < 2 { return 0 }
+    // SAFETY: the length byte is the second byte of the item.
+    unsafe {
+        const size usize = 3 + usize.From(*(data + 1))
+        if size > remaining { return 0 }
+        return size
+    }
+}
+
+fn fidoUsage(tag u8, page u32, size usize, value u32) bool {
+    const fidoPage u32 = 61904
+    const usage = if size == 4 { value } else { (page << 16) | value }
+    tag == 8 && usage == ((fidoPage << 16) | 1)
+}
+
+/// Result of reading one HID descriptor item.
+struct HidItem {
+    /// Bytes consumed, or zero when truncated.
+    Length usize
+    /// The item declares the FIDO application usage.
+    Fido bool
+    /// Usage page in force after this item.
+    Page u32
+}
+
+fn readHidItem(data *const u8, remaining usize, page u32) HidItem {
+    // SAFETY: the caller checked that one item byte remains.
+    unsafe {
+        const item = *data
+        if item == 254 {
+            return HidItem { Length = longHidSize(data, remaining)
+                Fido = false Page = page }
+        }
+        const size = hidItemSize(item)
+        if size >= remaining {
+            return HidItem { Length = 0 Fido = false Page = page }
+        }
+        const value = hidValue(data + 1, size)
+        const tag = item & 252
+        const usagePage = if tag == 4 { value } else { page }
+        return HidItem { Length = 1 + size
+            Fido = fidoUsage(tag, page, size, value) Page = usagePage }
+    }
+}
+
+fn isFido(data *const u8, length usize) bool {
+    var page u32 = 0
+    var index usize = 0
+    // SAFETY: every step starts inside the descriptor.
+    unsafe {
+        while index < length {
+            const item = readHidItem(data + index, length - index, page)
+            if item.Fido { return true }
+            if item.Length == 0 { return false }
+            page = item.Page
+            index += item.Length
+        }
+        return false
+    }
+}
+
+fn writeNodeNumber(out *u8, node usize) usize {
+    // SAFETY: node is below 64 and out has room for two digits.
+    unsafe {
+        const digits = cString("0123456789")
+        if node < 10 {
+            *out = *(digits + node)
+            return 1
+        }
+        *out = *(digits + node / 10)
+        *(out + 1) = *(digits + node % 10)
+        return 2
+    }
+}
+
+fn descriptorPath(path *u8, node usize) void {
+    // SAFETY: path has space for the prefix, two digits and terminated suffix.
+    unsafe {
+        discard copyHookBytes(path, cString("/sys/class/hidraw/hidraw"), 24)
+        const digits = writeNodeNumber(path + 24, node)
+        discard copyHookBytes(path + 24 + digits,
+            cString("/device/report_descriptor"), 26)
+    }
+}
+
+fn devicePath(path *u8, node usize) void {
+    // SAFETY: path has space for the prefix, two digits and terminator.
+    unsafe {
+        discard copyHookBytes(path, cString("/dev/hidraw"), 11)
+        const digits = writeNodeNumber(path + 11, node)
+        *(path + 11 + digits) = 0
+    }
+}
+
+fn readDescriptor(fd i32, bytes *u8) bool {
+    var length usize = 0
+    // SAFETY: the destination has 4096 writable bytes.
+    unsafe {
+        while length < 4096 {
+            const count = readProc(fd, bytes + length, 4096 - length)
+            if count <= 0 { break }
+            const received = usize.From(count) else { return false }
+            length += received
+        }
+        return isFido(bytes, length)
+    }
+}
+
+fn descriptorIsFido(path *u8, bytes *u8, node usize) bool {
+    descriptorPath(path, node)
+    const fd = nativeOpen(path, 524288, 0)
+    if fd < 0 { return false }
+    const accepted = readDescriptor(fd, bytes)
+    closeProc(fd)
+    accepted
+}
+
+fn scanNodes(
+    found extern c fn(*void, *const u8) void,
+    context *void,
+    &path [u64],
+    &data [[8]u64]
+) i32 {
+    var count i32 = 0
+    var node usize = 0
+    // SAFETY: the scratch arrays remain writable during each callback.
+    unsafe {
+        const name = pointerCast<*u8>(path.pointer)
+        const bytes = pointerCast<*u8>(data.pointer)
+        while node < 64 {
+            if descriptorIsFido(name, bytes, node) {
+                devicePath(name, node)
+                found(context, name)
+                count += 1
+            }
+            node += 1
+        }
+    }
+    count
+}
+
+/// Enumerate Linux HID nodes with a FIDO application usage.
+/// SAFETY: found and context remain valid through every synchronous call.
+extern c fn ScanHid(
+    found extern c fn(*void, *const u8) void,
+    context *void
+) i32 as fotone_hid_scan {
+    const row [8]u64 = [0, 0, 0, 0, 0, 0, 0, 0]
+    var path [8]u64 = row
+    var data [64][8]u64 = [
+        row, row, row, row, row, row, row, row,
+        row, row, row, row, row, row, row, row,
+        row, row, row, row, row, row, row, row,
+        row, row, row, row, row, row, row, row,
+        row, row, row, row, row, row, row, row,
+        row, row, row, row, row, row, row, row,
+        row, row, row, row, row, row, row, row,
+        row, row, row, row, row, row, row, row
+    ]
+    scanNodes(found, context, &path, &data)
+}
+
+/// Open a device without blocking reads or leaking it across exec.
+/// SAFETY: path is a readable, terminated native path.
+extern c fn OpenHid(path *const u8) i32 as fotone_hid_open {
+    nativeOpen(path, 2 | 2048 | 524288, 0)
+}
+
+/// Close a live HID device.
+extern c fn CloseHid(fd i32) void as fotone_hid_close {
+    if fd >= 0 { closeProc(fd) }
+}
+
+fn writeReport(fd i32, bytes *const u8, length usize, &report [u8]) i32 {
+    const count = if length < 64 { length } else { 64 }
+    // SAFETY: report has 65 zeroed bytes and the input borrows count bytes.
+    unsafe {
+        const target = report.pointer
+        if count != 0 { discard copyHookBytes(target + 1, bytes, count) }
+        if writeHid(fd, target, 65) == 65 { return 1 }
+        return 0
+    }
+}
+
+/// Write one fixed-length report with a zero report ID.
+/// SAFETY: bytes borrows at least min(length, 64) readable bytes.
+extern c fn WriteHid(fd i32, bytes *const u8, length usize) i32
+as fotone_hid_write {
+    var report [65]u8 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    writeReport(fd, bytes, length, &report)
+}
+
+/// Read one HID report, or return -1 for a native read error.
+/// SAFETY: bytes borrows length writable bytes.
+extern c fn ReadHid(fd i32, bytes *u8, length usize) isize
+as fotone_hid_read {
+    readProc(fd, bytes, length)
+}

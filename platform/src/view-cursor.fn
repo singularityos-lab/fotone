@@ -8,7 +8,7 @@ struct CursorHandler {
     Data *void
 }
 
-extern c fn callCursor(
+fn callCursor(
     callback *const void,
     target *void,
     name *const u8,
@@ -19,7 +19,16 @@ extern c fn callCursor(
     x u32,
     y u32,
     data *void
-) void as fotone_platform_call_cursor
+) void {
+    // SAFETY: the host installed a callback with the public cursor signature.
+    unsafe {
+        const send = pointerCast<
+            extern c fn(*void, *const u8, *void, u32, u32, u32, u32, u32, *void)
+            void
+        >(callback)
+        send(target, name, bytes, width, height, stride, x, y, data)
+    }
+}
 
 /// Store the host cursor callback.
 /// SAFETY: callback follows the native cursor signature.

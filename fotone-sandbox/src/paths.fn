@@ -2,11 +2,6 @@ package fotone.sandbox
 
 import std.text as text
 
-extern c fn makeCacheDir(path String) void as fotone_cache_dir
-extern c fn readEnv(name String, &value String) bool as fotone_env_read
-extern c fn pathSlice(path String, start u64, end u64) String
-    as fotone_path_slice
-
 fn envValue(name String) Option<String> {
     var value = ""
     if !readEnv(name, &value) return .None

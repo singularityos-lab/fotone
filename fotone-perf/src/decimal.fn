@@ -4,7 +4,6 @@ import std.format as format
 import std.parse as parse
 import std.text as text
 
-extern c fn shortest(value f64) String as fotone_perf_shortest
 
 /// Parsed decimal digits and their power-of-ten adjustment.
 struct Digits {

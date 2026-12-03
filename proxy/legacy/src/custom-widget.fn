@@ -1,0 +1,178 @@
+package fotone.proxy.legacy
+
+/// GTK3 custom print widget state following the native GObject parent.
+@layout(c)
+struct LegacyPrintWidget {
+    /// Native GObject prefix, 24 bytes on the supported 64-bit targets.
+    Parent [3]usize
+    /// Retained widget shown in the print dialog.
+    Widget *void
+    /// Owned title used for the dialog tab.
+    Title *u8
+}
+
+extern c fn legacyWidgetType() usize as gtk_widget_get_type
+extern c fn legacyPageSetupType() usize as gtk_page_setup_get_type
+extern c fn legacyPrintSettingsType() usize as gtk_print_settings_get_type
+extern c fn legacyValueObject(value *const void) *void as g_value_get_object
+extern c fn legacyValueCopyText(value *const void) *u8 as g_value_dup_string
+extern c fn legacyValuePutObject(value *void, object *void) void
+as g_value_set_object
+extern c fn legacyValuePutText(value *void, text *const u8) void
+as g_value_set_string
+extern c fn legacyRetainFloating(object *void) *void as g_object_ref_sink
+extern c fn legacyInstallProperty(classPtr *void, id u32, spec *void) void
+as g_object_class_install_property
+extern c fn legacyObjectProperty(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    kind usize,
+    flags u32
+) *void as g_param_spec_object
+extern c fn legacyTextProperty(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    value *const u8,
+    flags u32
+) *void as g_param_spec_string
+extern c fn legacyNewObject(kind usize, first *const u8, ...) *void
+as g_object_new
+extern c fn legacySignalNew(
+    name *const u8,
+    kind usize,
+    flags u32,
+    offset u32,
+    accumulator *void,
+    data *void,
+    marshal extern c fn(*void, *void, u32, *const void, *void, *void) void,
+    returns usize,
+    count u32,
+    ...
+) u32 as g_signal_new
+extern c fn legacySignalMarshal(
+    closure *void,
+    result *void,
+    count u32,
+    args *const void,
+    hint *void,
+    data *void
+) void as g_cclosure_marshal_generic
+
+
+extern c fn destroyLegacyWidget(object *void) void
+as fotone_proxy_legacy_print_widget_finalize {
+    // SAFETY: this finalizer is only installed for this concrete subclass.
+    unsafe {
+        const widget = *pointerCast<*LegacyPrintWidget>(object)
+        if !isNull(widget.Widget) { release(widget.Widget) }
+        free(widget.Title)
+        const parent = legacyClassPeek(legacyObjectType())
+        const finalize = (*pointerCast<*LegacyObjectClass>(parent)).Finalize
+        finalize(object)
+    }
+}
+
+extern c fn setLegacyWidget(
+    object *void,
+    id u32,
+    value *const void,
+    spec *void
+) void as fotone_proxy_legacy_print_widget_set {
+    // SAFETY: GObject supplies the live subclass and matching GValue.
+    unsafe {
+        const widget = pointerCast<*LegacyPrintWidget>(object)
+        if id == 1 {
+            const child = legacyValueObject(value)
+            if !isNull(child) {
+                (*widget).Widget = legacyRetainFloating(child)
+            }
+        }
+        if id == 2 { (*widget).Title = legacyValueCopyText(value) }
+    }
+}
+
+extern c fn getLegacyWidget(
+    object *void,
+    id u32,
+    value *void,
+    spec *void
+) void as fotone_proxy_legacy_print_widget_get {
+    // SAFETY: GObject supplies the live subclass and matching GValue.
+    unsafe {
+        const widget = *pointerCast<*LegacyPrintWidget>(object)
+        if id == 1 { legacyValuePutObject(value, widget.Widget) }
+        if id == 2 { legacyValuePutText(value, widget.Title) }
+    }
+}
+
+fn setLegacyWidgetCallbacks(&classPtr LegacyObjectClass) void {
+    classPtr.Finalize = destroyLegacyWidget
+    classPtr.Set = setLegacyWidget
+    classPtr.Get = getLegacyWidget
+}
+
+extern c fn initLegacyWidget(raw *void, data *void) void
+as fotone_proxy_legacy_print_widget_init {
+    // SAFETY: raw has the prefix and lifespan of the registered class.
+    unsafe {
+        const classPtr = pointerCast<*LegacyObjectClass>(raw)
+        setLegacyWidgetCallbacks(&*classPtr)
+        const none = null<*void>()
+        const text = null<*const u8>()
+        const kind = (*classPtr).Kind
+        const voidType usize = 4
+        legacyInstallProperty(raw, 1, legacyObjectProperty(cString("widget"),
+            text, text, legacyWidgetType(), 235))
+        legacyInstallProperty(raw, 2, legacyTextProperty(cString("title"),
+            text, text, text, 235))
+        discard legacySignalNew(cString("apply"), kind, 2, 0, none, none,
+            legacySignalMarshal, voidType, 0)
+        discard legacySignalNew(cString("update"), kind, 2, 0, none, none,
+            legacySignalMarshal, voidType, 2,
+            legacyPageSetupType(), legacyPrintSettingsType())
+    }
+}
+
+/// Get the type used by the GTK3 custom print dialog tab.
+extern c fn LegacyCustomWidgetType() usize
+as webkit_print_custom_widget_get_type {
+    // SAFETY: the process-wide type slot is initialized exactly once.
+    unsafe {
+        const slot = legacyTypeSlot(cString("fotone-legacy-print-widget-type"))
+        if onceEnter(slot) != 0 {
+            const kind = legacyRegisterObject(
+                cString("WebKitPrintCustomWidget"), initLegacyWidget, 16, 0)
+            onceLeave(slot, kind)
+        }
+        return *slot
+    }
+}
+
+/// Create a custom print tab for the given native widget and title.
+/// SAFETY: widget is a GtkWidget or null, title is a NUL-terminated string.
+extern c fn LegacyCustomWidget(widget *void, title *const u8) *void
+as webkit_print_custom_widget_new {
+    // SAFETY: the constructor takes two named properties and a terminator.
+    unsafe {
+        return legacyNewObject(LegacyCustomWidgetType(), cString("widget"),
+            widget, cString("title"), title, null<*const u8>())
+    }
+}
+
+/// Borrow the custom print tab's GTK widget.
+/// SAFETY: widget is a live WebKitPrintCustomWidget.
+extern c fn LegacyCustomWidgetChild(widget *void) *void
+as webkit_print_custom_widget_get_widget {
+    // SAFETY: the subclass retains the widget until finalization.
+    unsafe { return (*pointerCast<*LegacyPrintWidget>(widget)).Widget }
+}
+
+/// Borrow the custom print tab's title.
+/// SAFETY: widget is a live WebKitPrintCustomWidget.
+extern c fn LegacyCustomWidgetTitle(widget *void) *const u8
+as webkit_print_custom_widget_get_title {
+    // SAFETY: the string belongs to the live subclass instance.
+    unsafe { return (*pointerCast<*LegacyPrintWidget>(widget)).Title }
+}

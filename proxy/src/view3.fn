@@ -1,0 +1,263 @@
+package fotone.proxy
+
+fn view3PropertyNames(data *ProxyView3Data) *PropertyName {
+    // SAFETY: Names is an inline native pointer array.
+    unsafe {
+        return pointerCast<*PropertyName>(pointerCast<*u8>(data) +
+            offsetOf<ProxyView3Data>("Names"))
+    }
+}
+
+fn view3PropertyValues(data *ProxyView3Data) *PropertyValue {
+    // SAFETY: Values is an inline GValue array.
+    unsafe {
+        return pointerCast<*PropertyValue>(pointerCast<*u8>(data) +
+            offsetOf<ProxyView3Data>("Values"))
+    }
+}
+
+fn view3PropertyName(id u32) *const u8 {
+    // SAFETY: GObject supplies the 1-based registered property index.
+    unsafe {
+        const entries = view3Names(view3Table(), 0)
+        return (*(entries + usize.From(id) - 1)).Value
+    }
+}
+
+fn view3IsView(object *void) bool {
+    !isNull(object) && proxyInstanceIsA(object, ProxyView3Type()) != 0
+}
+
+fn view3Quark() u32 {
+    // SAFETY: GLib owns the static quark name for the process.
+    unsafe { return proxyQuark(cString("fotone-webkit2gtk-view")) }
+}
+
+/// Borrow the WPE view underlying a GTK3 proxy.
+/// SAFETY: object is null or a valid GObject instance.
+extern c fn ProxyView3Engine(object *void) *void as fotone_proxy3_engine {
+    if !view3IsView(object) { return object }
+    // SAFETY: the live GTK3 subclass owns the private state.
+    unsafe { return (*view3Data(object)).Web }
+}
+
+/// Borrow the GTK3 proxy associated with a WPE view, if any.
+/// SAFETY: object is null or a valid GObject instance.
+extern c fn ProxyView3Wrap(object *void) *void as fotone_proxy3_wrap {
+    if isNull(object) || view3IsView(object) { return object }
+    const proxy = proxyGetQuark(object, view3Quark())
+    if isNull(proxy) { return object }
+    proxy
+}
+
+extern c fn view3SetProperty(
+    object *void,
+    id u32,
+    value *const void,
+    spec *void
+) void as fotone_proxy3_set_property {
+    // SAFETY: GObject calls with a live proxy and a registered property ID.
+    unsafe {
+        const data = view3Data(object)
+        const source = pointerCast<*const PropertyValue>(value)
+        const nativeSpec = pointerCast<*const ParamSpec>(spec)
+        const name = view3PropertyName(id)
+        (*data).Count = WriteProperty((*data).Web, name, source, nativeSpec,
+            (*data).Count, view3PropertyNames(data), view3PropertyValues(data),
+            ProxyEngineViewType(), ProxyView3Engine, true)
+    }
+}
+
+extern c fn view3GetProperty(
+    object *void,
+    id u32,
+    value *void,
+    spec *void
+) void as fotone_proxy3_get_property {
+    // SAFETY: GObject passes a result prepared for the registered property.
+    unsafe {
+        const data = view3Data(object)
+        ReadProperty(object, (*data).Web, view3PropertyName(id), value, true,
+            ProxyView3Icon, view3ReadTheme, ProxyView3Ephemeral)
+    }
+}
+
+extern c fn view3Notify(web *void, spec *const ParamSpec, object *void)
+void as fotone_proxy3_notify {
+    NotifyProperty(object, spec, view3Names(view3Table(), 0), 26,
+        view3DropIcon)
+}
+
+fn relayView3(
+    object *void,
+    table *ProxyView3ClassData,
+    index usize,
+    count u32,
+    source *const PropertyValue,
+    result *PropertyValue,
+    &args [PropertyValue],
+    &out [PropertyValue]
+) void {
+    // SAFETY: all nine GValues are zeroed stack storage for this emission.
+    unsafe {
+        const ids = view3SignalIDs(table, false)
+        const eventType usize = if index == 23 || index == 24 {
+            view3EventType()
+        } else { 0 }
+        RelaySignal(object, ProxyEngineViewType(), ProxyView3Type(),
+            *(ids + index), count, source, result, eventType, index == 3,
+            ProxyView3Wrap, ProxyView3Engine, args.pointer, out.pointer)
+        if index == 18 && count > 1 {
+            const reason = valueEnum(pointerCast<*const void>(source + 1))
+            if reason == 0 { emitView3Crashed(object, *(ids + 25)) }
+        }
+    }
+}
+
+fn emitView3Crashed(object *void, id u32) void {
+    // SAFETY: the crash signal returns gboolean through its single out slot.
+    unsafe {
+        const output = engineAllocate(sizeOf<i32>())
+        proxySignalEmit(object, id, 0, output)
+        engineFree(output)
+    }
+}
+
+extern c fn view3Relay(
+    closure *void,
+    target *void,
+    count u32,
+    params *const void,
+    hint *void,
+    object *void
+) void as fotone_proxy3_relay {
+    // SAFETY: GLib's invocation hint starts with its native signal ID.
+    unsafe {
+        const nativeID = *pointerCast<*u32>(hint)
+        const table = view3Table()
+        const engineIDs = view3SignalIDs(table, true)
+        var index usize = 0
+        while index < 28 {
+            if *(engineIDs + index) == nativeID {
+                const zero = PropertyValue { TypeID = 0 First = 0 Second = 0 }
+                var args [8]PropertyValue = [zero, zero, zero, zero,
+                    zero, zero, zero, zero]
+                var out [1]PropertyValue = [zero]
+                relayView3(object, table, index, count,
+                    pointerCast<*const PropertyValue>(params),
+                    pointerCast<*PropertyValue>(target), &args, &out)
+                return
+            }
+            index += 1
+        }
+    }
+}
+
+fn connectView3(web *void, object *void) void {
+    const table = view3Table()
+    ConnectRelays(web, object, ProxyEngineViewType(),
+        view3Names(table, 1), view3SignalIDs(table, true), 28, view3Relay,
+        view3Notify)
+}
+
+fn view3ParentClass() *ProxyObjectClass {
+    // SAFETY: the parent class has the common GObjectClass prefix.
+    unsafe {
+        return pointerCast<*ProxyObjectClass>(proxyClass(ProxyView3BaseType()))
+    }
+}
+
+fn attachEngineView3(&data ProxyView3Data, web *void) void {
+    data.Web = web
+    data.Count = 0
+}
+
+extern c fn view3Constructed(object *void) void as fotone_proxy3_constructed {
+    // SAFETY: GObject retains the live instance throughout construction.
+    unsafe {
+        const parent = view3ParentClass()
+        const chain = (*parent).Constructed
+        chain(object)
+        const data = view3Data(object)
+        const display = ProxyView3Display()
+        const web = BuildEngineView(ProxyEngineViewType(), display,
+            (*data).Count, view3PropertyNames(data), view3PropertyValues(data))
+        attachEngineView3(&(*data), web)
+        proxySetQuark(web, view3Quark(), object)
+        engineSetData(object, cString("fotone-engine-web-view"), web)
+        connectView3(web, object)
+        proxy3PrintHook(object, web)
+        connectView3Presentation(&(*data), display, object)
+    }
+}
+
+fn disposeView3Private(&data ProxyView3Data, object *void) void {
+    // SAFETY: the live object owns the attached references and callbacks.
+    unsafe {
+        const web = data.Web
+        const none = null<*void>()
+        if !isNull(web) {
+            discard proxyDisconnect(web, 16, 0, 0, none, none, object)
+            const manager = proxy3EngineUserContent(web)
+            if !isNull(manager) {
+                discard proxyDisconnect(manager, 16, 0, 0, none, none,
+                    object)
+            }
+            proxySetQuark(web, view3Quark(), none)
+            engineSetData(object, cString("fotone-engine-web-view"), none)
+            if !isNull(data.View) {
+                const callback = pointerCast<
+                    extern c fn(*void, *void, *void) void
+                >(none)
+                proxyFrameFunc(data.View, callback, none, none)
+            }
+            engineUnref(web)
+        }
+        data.Web = none
+        data.View = none
+        if !isNull(data.Top) { engineUnref(data.Top) }
+        data.Top = none
+        if !isNull(data.Surface) { proxyCairoFree(data.Surface) }
+        data.Surface = none
+    }
+}
+
+extern c fn view3Dispose(object *void) void as fotone_proxy3_dispose {
+    // SAFETY: dispose detaches every retained native object at most once.
+    unsafe {
+        const data = view3Data(object)
+        disposeView3Private(&(*data), object)
+        view3DropIcon(object)
+        const parent = view3ParentClass()
+        const chain = (*parent).Dispose
+        chain(object)
+    }
+}
+
+extern c fn view3Finalize(object *void) void as fotone_proxy3_finalize {
+    // SAFETY: finalization owns the remaining construction values and state.
+    unsafe {
+        const data = view3Data(object)
+        ClearProperties(view3PropertyValues(data), (*data).Count)
+        engineFree(data)
+        const parent = view3ParentClass()
+        const chain = (*parent).Finalize
+        chain(object)
+    }
+}
+
+/// Construct a GTK3 proxy view.
+/// SAFETY: the valid GTK toolkit is initialized on the calling thread.
+extern c fn ProxyView3New() *void as fotone_proxy3_new {
+    // SAFETY: GObject receives its trailing property-list sentinel.
+    unsafe { return proxyNewObject(ProxyView3Type(), null<*const u8>()) }
+}
+
+/// Construct a GTK3 proxy with one explicit GObject property.
+/// SAFETY: value is valid for this registered WebKitWebView property.
+extern c fn ProxyView3NewWith(name *const u8, value *void) *void
+    as fotone_proxy3_new_with {
+    // SAFETY: GObject receives the supplied name/value plus the sentinel.
+    unsafe { return proxyNewObject(ProxyView3Type(), name, value,
+        null<*const u8>()) }
+}

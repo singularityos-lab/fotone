@@ -1,0 +1,217 @@
+package fotone.webview
+
+/// Byte range in the inspector index response.
+struct DevtoolsTarget {
+    /// Start of the socket path.
+    Offset usize
+    /// Length of the socket path.
+    Length usize
+}
+
+/// MIME lookup entry.
+struct MimeEntry {
+    /// File suffix including its leading dot.
+    Suffix *const u8
+    /// Suffix length in bytes.
+    Width usize
+    /// Static MIME type string.
+    Type *const u8
+}
+
+extern c fn compareBytes(left *const void, right *const void, size usize)
+    i32 as memcmp
+
+fn isDecimal(value u8) bool {
+    value >= 48 && value <= 57
+}
+
+fn decimalPort(input *const u8, size usize, from usize) bool {
+    var port = from
+    var number u32 = 0
+    // SAFETY: from identifies the first digit in the input span.
+    unsafe {
+        while port < size {
+            const value = *(input + port)
+            port += 1
+            if value == 95 { continue }
+            if !isDecimal(value) { return false }
+            number = number * 10 + u32.From(value - 48)
+            if number > 65535 { return false }
+        }
+    }
+    number != 0
+}
+
+/// Check the host and decimal port accepted by the WebKit inspector.
+/// SAFETY: input must cover size readable bytes.
+extern c fn DevtoolsValidAddress(input *const u8, size usize) bool
+    as fotone_devtools_valid_address {
+    // SAFETY: the caller supplies the input span.
+    unsafe {
+        var port = size
+        while port > 0 {
+            port -= 1
+            if *(input + port) == 58 { break }
+        }
+        if port == 0 || port + 1 == size { return false }
+        port += 1
+        if *(input + port) == 43 { port += 1 }
+        if port == size || *(input + port) == 95 ||
+            *(input + size - 1) == 95 { return false }
+        return decimalPort(input, size, port)
+    }
+}
+
+fn endsWith(path *const u8, size usize, entry MimeEntry) bool {
+    if size < entry.Width { return false }
+    // SAFETY: the suffix and the end of the borrowed path cover Width bytes.
+    unsafe {
+        return compareBytes(path + (size - entry.Width), entry.Suffix,
+            entry.Width) == 0
+    }
+}
+
+/// Resolve the media type for an inspector frontend asset.
+/// SAFETY: path must cover size readable bytes.
+extern c fn DevtoolsMime(path *const u8, size usize) *const u8
+    as fotone_devtools_mime {
+    // SAFETY: the C strings are static literals.
+    unsafe {
+        const js = cString("text/javascript")
+        const json = cString("application/json")
+        const types [11]MimeEntry = [
+            MimeEntry { Suffix = cString(".js") Width = 3 Type = js },
+            MimeEntry { Suffix = cString(".mjs") Width = 4 Type = js },
+            MimeEntry { Suffix = cString(".html") Width = 5
+                Type = cString("text/html") },
+            MimeEntry { Suffix = cString(".css") Width = 4
+                Type = cString("text/css") },
+            MimeEntry { Suffix = cString(".json") Width = 5 Type = json },
+            MimeEntry { Suffix = cString(".map") Width = 4 Type = json },
+            MimeEntry { Suffix = cString(".svg") Width = 4
+                Type = cString("image/svg+xml") },
+            MimeEntry { Suffix = cString(".png") Width = 4
+                Type = cString("image/png") },
+            MimeEntry { Suffix = cString(".avif") Width = 5
+                Type = cString("image/avif") },
+            MimeEntry { Suffix = cString(".woff2") Width = 6
+                Type = cString("font/woff2") },
+            MimeEntry { Suffix = cString(".wasm") Width = 5
+                Type = cString("application/wasm") }
+        ]
+        for entry in types {
+            if endsWith(path, size, entry) { return entry.Type }
+        }
+        return cString("application/octet-stream")
+    }
+}
+
+fn findBytes(
+    input *const u8,
+    size usize,
+    from usize,
+    needle *const u8,
+    width usize
+) usize {
+    if size < width { return size }
+    var cursor = from
+    // SAFETY: both spans are borrowed and cursor never exceeds size - width.
+    unsafe {
+        while cursor <= size - width {
+            if *(input + cursor) == *needle &&
+                compareBytes(input + cursor, needle, width) == 0 {
+                return cursor
+            }
+            cursor += 1
+        }
+    }
+    size
+}
+
+/// Offsets from one inspector index entry.
+struct IndexRow {
+    /// Start of the page URI.
+    Start usize
+    /// End of the page URI.
+    End usize
+    /// Start of the inspector socket path.
+    Socket usize
+    /// Offset just after the socket path, or zero when no entry remains.
+    Next usize
+}
+
+fn nextRow(input *const u8, size usize, from usize) IndexRow {
+    const missing = IndexRow { Start = 0 End = 0 Socket = 0 Next = 0 }
+    // SAFETY: the C strings are static delimiters with known widths.
+    unsafe {
+        const marker = findBytes(input, size, from, cString("targeturl\">"),
+            11)
+        if marker == size { return missing }
+        const start = marker + 11
+        const end = findBytes(input, size, start, cString("<"), 1)
+        if end == size { return missing }
+        const socket = findBytes(input, size, start, cString("/socket/"), 8)
+        if socket == size { return missing }
+        const tail = findBytes(input, size, socket, cString("/WebPage"), 8)
+        if tail == size { return missing }
+        return IndexRow {
+            Start = start End = end Socket = socket Next = tail + 8
+        }
+    }
+}
+
+fn matchesURI(input *const u8, row IndexRow, uri *const u8, size usize)
+    bool {
+    if row.End - row.Start != size { return false }
+    if size == 0 { return true }
+    // SAFETY: nextRow bounds the URI span within the caller's input.
+    unsafe { return compareBytes(input + row.Start, uri, size) == 0 }
+}
+
+fn preferredCapacity(capacity usize) usize {
+    if capacity < 16 { return capacity }
+    16
+}
+
+fn includeRow(selected bool, matches bool, count usize, limit usize) bool {
+    count < limit && (selected || !matches)
+}
+
+/// Select socket paths for the inspected URI, falling back to the index order.
+/// SAFETY: input and URI must cover their spans and output must hold capacity
+/// entries.
+extern c fn DevtoolsTargets(
+    input *const u8,
+    size usize,
+    uri *const u8,
+    uriSize usize,
+    output *DevtoolsTarget,
+    capacity usize
+) usize as fotone_devtools_targets {
+    if capacity == 0 { return 0 }
+    var cursor usize = 0
+    var count usize = 0
+    var limit = capacity
+    var matches bool = false
+    while cursor < size {
+        const row = nextRow(input, size, cursor)
+        if row.Next == 0 { break }
+        cursor = row.Next
+        const selected = matchesURI(input, row, uri, uriSize)
+        if selected && !matches {
+            count = 0
+            limit = preferredCapacity(capacity)
+            matches = true
+        }
+        if includeRow(selected, matches, count, limit) {
+            // SAFETY: count is below limit, which never exceeds capacity.
+            unsafe {
+                *(output + count) = DevtoolsTarget {
+                    Offset = row.Socket Length = row.Next - row.Socket
+                }
+            }
+            count += 1
+        }
+    }
+    count
+}

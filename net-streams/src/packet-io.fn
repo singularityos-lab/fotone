@@ -1,0 +1,95 @@
+package fotone.streams
+
+/// Stack storage matching the pinned ngtcp2 path and packet metadata ABI.
+@layout(c)
+struct PacketWriteStorage {
+    /// ngtcp2_path_storage, with ngtcp2_path at the start.
+    Path [12]u64
+    /// Aligned ngtcp2_pkt_info.
+    Info u64
+    /// Sixteen native pointer-and-length records.
+    Vectors [16][2]u64
+    /// Datagram buffer with space for the 1452-byte write attempt.
+    Data [23][8]u64
+}
+
+/// Receive storage owned by one open connection.
+@layout(c)
+struct PacketBuffer {
+    /// Allocated datagram bytes.
+    Data *u8
+}
+
+fn receiveCapacity() usize { 65536 }
+
+fn allocatePacketBuffer(conn usize) bool {
+    // SAFETY: this is an unpublished connection with an empty buffer slot.
+    unsafe {
+        const data = pointerCast<*u8>(allocateNative(receiveCapacity()))
+        (*packetBuffer(conn)).Data = data
+        return !isNull(data)
+    }
+}
+
+fn releasePacketBuffer(conn usize) void {
+    // SAFETY: the close path owns the connection and frees the buffer once.
+    unsafe { freeNative((*packetBuffer(conn)).Data) }
+}
+
+extern c fn clearPath(path *void) void as ngtcp2_path_storage_zero
+
+fn flushFromStack(conn usize, &scratch [PacketWriteStorage]) u32 {
+    // SAFETY: the single storage block owns all writer buffers through flush.
+    unsafe {
+        const data = pointerCast<*u8>(scratch.pointer)
+        const path = data + offsetOf<PacketWriteStorage>("Path")
+        clearPath(path)
+        var writer = PacketWriter {
+            Quic = quicTransport(conn) Http3 = http3Transport(conn)
+            Path = path Info = data + offsetOf<PacketWriteStorage>("Info")
+            Version = 1 Data = data + offsetOf<PacketWriteStorage>("Data")
+            Capacity = 1452
+            Vectors = data + offsetOf<PacketWriteStorage>("Vectors")
+            VectorCapacity = 16 Timestamp = clock() MoreFlag = 1 FinFlag = 2
+            Stream = -1 Fin = 0 Count = 0 Written = -1
+        }
+        return FlushPackets(&writer, TransportFd(conn), -208, -219, -230)
+    }
+}
+
+/// Flush all pending datagrams using stack-owned native records.
+extern c fn flushConnection(conn usize) u32 as fotone_packet_flush_connection {
+    const vector [2]u64 = [0, 0]
+    const row [8]u64 = [0, 0, 0, 0, 0, 0, 0, 0]
+    const storage = PacketWriteStorage {
+        Path = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        Info = 0
+        Vectors = [vector, vector, vector, vector,
+            vector, vector, vector, vector, vector, vector, vector, vector,
+            vector, vector, vector, vector]
+        Data = [row, row, row, row, row, row, row, row, row, row, row, row,
+            row, row, row, row, row, row, row, row, row, row, row]
+    }
+    var scratch [1]PacketWriteStorage = [storage]
+    flushFromStack(conn, &scratch)
+}
+
+fn receiveWithInfo(conn usize, &info [u64]) u32 {
+    // SAFETY: the worker owns the live connection, path and receive buffer.
+    unsafe {
+        var reader = PacketReader {
+            Quic = quicTransport(conn) Path = connectionPath(conn)
+            Info = info.pointer Version = 1
+        }
+        const data = (*packetBuffer(conn)).Data
+        return ReceivePackets(&reader, TransportFd(conn), data,
+            receiveCapacity(), -224, -223)
+    }
+}
+
+/// Receive available datagrams into the connection's 64 KiB buffer.
+extern c fn receiveConnection(conn usize) u32
+as fotone_packet_receive_connection {
+    var info [1]u64 = [0]
+    receiveWithInfo(conn, &info)
+}

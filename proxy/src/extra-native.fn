@@ -1,0 +1,62 @@
+package fotone.proxy
+
+extern c fn proxyFormat() bool as fotone_proxy_is_gtk3
+extern c fn proxyViewType() usize as webkit_web_view_get_type
+extern c fn proxyCustomWidget() usize as fotone_proxy_custom_widget_type
+extern c fn proxyRGBAType() usize as gdk_rgba_get_type
+extern c fn proxySettingsType() usize as gtk_print_settings_get_type
+extern c fn proxySetupType() usize as gtk_page_setup_get_type
+extern c fn proxyErrorType() usize as g_error_get_type
+extern c fn proxyInstallProperty(klass *void, id u32, prop *void)
+void as g_object_class_install_property
+extern c fn proxyValuePutUInt(value *void, data u32) void as g_value_set_uint
+extern c fn proxyValuePutString(value *void, data *const u8)
+void as g_value_set_string
+extern c fn proxyWeakAdd(object *void, loc **void)
+void as g_object_add_weak_pointer
+extern c fn proxyWeakRemove(object *void, loc **void)
+void as g_object_remove_weak_pointer
+extern c fn proxyQuark(name *const u8) u32 as g_quark_from_static_string
+extern c fn proxyGetQuark(object *void, key u32) *void as g_object_get_qdata
+extern c fn proxyOwnQuark(
+    object *void,
+    key u32,
+    data *void,
+    destroy extern c fn(*void) void
+) void as g_object_set_qdata_full
+extern c fn proxyGetObject(object *void, name *const u8, ...) void
+    as g_object_get
+extern c fn proxyIntern(text *const u8) *const u8 as g_intern_string
+extern c fn proxyCopy(output *void, input *const void, size usize)
+*void as memcpy
+extern c fn proxyFill(output *void, value i32, size usize) *void as memset
+extern c fn proxySignalNew(
+    name *const u8,
+    typeID usize,
+    flags u32,
+    classOffset u32,
+    accumulator extern c fn(*void, *void, *const void, *void) i32,
+    accumulatorData *void,
+    marshal extern c fn(*void, *void, u32, *const void, *void, *void) void,
+    result usize,
+    count u32,
+    ...
+) u32 as g_signal_new
+extern c fn proxySignalEmit(object *void, signalID u32, detail u32, ...)
+void as g_signal_emit
+extern c fn proxyLoopNew(mainContext *void, running i32) *void
+    as g_main_loop_new
+extern c fn proxyLoopRun(loop *void) void as g_main_loop_run
+extern c fn proxyLoopQuit(loop *void) void as g_main_loop_quit
+extern c fn proxyLoopUnref(loop *void) void as g_main_loop_unref
+extern c fn proxyHostDevtools(viewObject *void) void
+    as fotone_proxy_host_devtools
+extern c fn proxyHostPrint(
+    viewObject *void,
+    parent *void,
+    settings *void,
+    setup *void,
+    dialog bool,
+    done extern c fn(*void, i32) void,
+    data *void
+) bool as fotone_proxy_host_print

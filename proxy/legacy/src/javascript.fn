@@ -1,0 +1,322 @@
+package fotone.proxy.legacy
+
+/// Public legacy boxed result wrapper for a retained JavaScript value.
+@layout(c)
+struct ProxyJSResult {
+    /// Process-owned cookie distinguishing the box from a JSCValue GObject.
+    Cookie *void
+    /// Native atomic reference count.
+    Refs i32
+    /// Retained result value.
+    Value *void
+}
+
+/// One legacy JavaScript call waiting for the engine GAsyncResult.
+@layout(c)
+struct ProxyJSRequest {
+    /// Caller-facing GTask.
+    Work *void
+    /// Whether this operation was an asynchronous function call.
+    Call bool
+}
+
+extern c fn boxedType(
+    name *const u8,
+    copy extern c fn(*void) *void,
+    destroy extern c fn(*void) void
+) usize as g_boxed_type_register_static
+extern c fn jsAtomicAdd(&refs i32, change i32) i32 as g_atomic_int_add
+extern c fn jsAtomicLast(&refs i32) i32 as g_atomic_int_dec_and_test
+
+fn jsCookie() *void {
+    // SAFETY: the proxy type slot retains a unique process-owned address.
+    unsafe { return legacyTypeSlot(cString("fotone-proxy-legacy-js-cookie")) }
+}
+
+/// Construct a legacy box which takes over the JavaScript value reference.
+/// SAFETY: value is one owned JSCValue.
+extern c fn LegacyNewJSResult(value *void) *void as fotone_proxy_legacy_js_new {
+    // SAFETY: the allocation remains alive until the last atomic reference.
+    unsafe {
+        const raw = allocate(sizeOf<ProxyJSResult>())
+        *pointerCast<*ProxyJSResult>(raw) = ProxyJSResult {
+            Cookie = jsCookie() Refs = 1 Value = value
+        }
+        return raw
+    }
+}
+
+/// Return whether the pointer refers to a legacy result box.
+/// SAFETY: raw is null, a legacy box, or a valid JSCValue instance.
+extern c fn LegacyIsJSBox(raw *void) bool as fotone_proxy_legacy_js_box {
+    if isNull(raw) { return false }
+    // SAFETY: both representations begin with a live pointer-sized field.
+    unsafe { return (*pointerCast<*ProxyJSResult>(raw)).Cookie == jsCookie() }
+}
+
+/// Retain either a legacy JavaScript result box or a native JSCValue.
+/// SAFETY: raw is a live legacy result or JSCValue.
+extern c fn LegacyJSRef(raw *void) *void as webkit_javascript_result_ref {
+    if !LegacyIsJSBox(raw) { return retain(raw) }
+    // SAFETY: the atomic field belongs to the live result wrapper.
+    unsafe {
+        const box = pointerCast<*ProxyJSResult>(raw)
+        discard jsAtomicAdd(&(*box).Refs, 1)
+        return raw
+    }
+}
+
+/// Release a legacy JavaScript result box or native JSCValue reference.
+/// SAFETY: raw is a live legacy result or JSCValue.
+extern c fn LegacyJSUnref(raw *void) void as webkit_javascript_result_unref {
+    if !LegacyIsJSBox(raw) {
+        release(raw)
+        return
+    }
+    // SAFETY: the last atomic reference owns the result and underlying value.
+    unsafe {
+        const box = pointerCast<*ProxyJSResult>(raw)
+        if jsAtomicLast(&(*box).Refs) == 0 { return }
+        const value = (*box).Value
+        if !isNull(value) { release(value) }
+        free(raw)
+    }
+}
+
+/// Borrow the wrapped JavaScriptCore value.
+/// SAFETY: raw is null, a live result box, or a native JSCValue.
+extern c fn LegacyJSValue(raw *void) *void
+    as webkit_javascript_result_get_js_value {
+    if !LegacyIsJSBox(raw) { return raw }
+    // SAFETY: the live legacy result keeps its JavaScriptCore value.
+    unsafe { return (*pointerCast<*ProxyJSResult>(raw)).Value }
+}
+
+/// Register the legacy JavaScript result boxed type.
+extern c fn LegacyJSType() usize as webkit_javascript_result_get_type {
+    // SAFETY: GLib retains these static callbacks and the type name.
+    unsafe {
+        const slot = legacyTypeSlot(cString("fotone-proxy-legacy-js-type"))
+        if onceEnter(slot) != 0 {
+            const value = boxedType(cString("WebKitJavascriptResult"),
+                LegacyJSRef, LegacyJSUnref)
+            onceLeave(slot, value)
+        }
+        return *slot
+    }
+}
+
+/// The legacy raw JavaScript context is unavailable.
+/// SAFETY: result is accepted but not dereferenced.
+extern c fn LegacyJSGlobalContext(result *void) *void
+    as webkit_javascript_result_get_global_context {
+    // SAFETY: null indicates WPE did not expose a JavaScriptCore C handle.
+    unsafe { return null<*void>() }
+}
+
+/// The legacy raw JavaScript value is unavailable.
+/// SAFETY: result is accepted but not dereferenced.
+extern c fn LegacyJSRawValue(result *void) *void
+    as webkit_javascript_result_get_value {
+    // SAFETY: null indicates WPE did not expose a JavaScriptCore C handle.
+    unsafe { return null<*void>() }
+}
+
+fn finishJSRequest(
+    source *void,
+    result *void,
+    request *void,
+    &errors [*void]
+) void {
+    // SAFETY: completion owns the engine callback and GTask references.
+    unsafe {
+        const values = *pointerCast<*ProxyJSRequest>(request)
+        const address = if values.Call {
+            engineSymbol(cString(
+                "webkit_web_view_call_async_javascript_function_finish"))
+        } else {
+            engineSymbol(cString("webkit_web_view_evaluate_javascript_finish"))
+        }
+        const call = pointerCast<extern c fn(*void, *void, **void) *void>(
+            address)
+        const errorSlot = errors.pointer
+        const returned = call(source, result, errorSlot)
+        if isNull(returned) {
+            legacyTaskFail(values.Work, *errorSlot)
+        } else {
+            legacyTaskComplete(values.Work, LegacyNewJSResult(returned),
+                LegacyJSUnref)
+        }
+        release(values.Work)
+        free(request)
+    }
+}
+
+extern c fn legacyJSCompleted(source *void, result *void, request *void)
+void as fotone_proxy_legacy_js_completed {
+    // SAFETY: the local error slot is owned exclusively by the WPE call.
+    unsafe {
+        var errors [1]*void = [null<*void>()]
+        finishJSRequest(source, result, request, &errors)
+    }
+}
+
+fn beginJSRequest(
+    object *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void,
+    functionCall bool
+) *void {
+    // SAFETY: the asynchronous completion owns the GTask and its storage.
+    unsafe {
+        const raw = allocate(sizeOf<ProxyJSRequest>())
+        const work = legacyTask(object, cancel, callback, data)
+        *pointerCast<*ProxyJSRequest>(raw) = ProxyJSRequest {
+            Work = work Call = functionCall
+        }
+        return raw
+    }
+}
+
+fn evaluateJS(
+    object *void,
+    script *const u8,
+    length isize,
+    world *const u8,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void {
+    // SAFETY: the pinned WPE evaluation call owns the request until completion.
+    unsafe {
+        const raw = beginJSRequest(object, cancel, callback, data, false)
+        const address = engineSymbol(cString(
+            "webkit_web_view_evaluate_javascript"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8, isize, *const u8, *const u8, *void,
+            extern c fn(*void, *void, *void) void, *void
+        ) void>(address)
+        call(hostedView(object), script, length, world, null<*const u8>(),
+            cancel, legacyJSCompleted, raw)
+    }
+}
+
+/// Evaluate JavaScript through the legacy default-world ABI.
+/// SAFETY: the supplied callback and pointers follow WebKit's async contract.
+extern c fn RunJS(
+    object *void,
+    script *const u8,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as webkit_web_view_run_javascript {
+    // SAFETY: null selects the default script world.
+    unsafe { evaluateJS(object, script, -1, null<*const u8>(), cancel,
+        callback, data) }
+}
+
+/// Evaluate JavaScript in the named script world.
+/// SAFETY: the supplied callback and pointers follow WebKit's async contract.
+extern c fn RunJSWorld(
+    object *void,
+    script *const u8,
+    world *const u8,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as webkit_web_view_run_javascript_in_world {
+    evaluateJS(object, script, -1, world, cancel, callback, data)
+}
+
+fn evaluateResource(
+    object *void,
+    name *const u8,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void,
+    &errors [*void]
+) void {
+    // SAFETY: the temporary resource and error remain owned until passed on.
+    unsafe {
+        const errorSlot = errors.pointer
+        const bytes = legacyResource(name, 0, errorSlot)
+        if isNull(bytes) {
+            const work = legacyTask(object, cancel, callback, data)
+            legacyTaskFail(work, *errorSlot)
+            release(work)
+            return
+        }
+        var size usize = 0
+        const script = legacyBytesData(bytes, &size)
+        const length = isize.From(size) else {
+            legacyBytesUnref(bytes)
+            return
+        }
+        evaluateJS(object, script, length, null<*const u8>(), cancel,
+            callback, data)
+        legacyBytesUnref(bytes)
+    }
+}
+
+/// Read a GResource and evaluate its JavaScript content.
+/// SAFETY: name is a native resource path and the callback follows GAsync.
+extern c fn RunJSResource(
+    object *void,
+    name *const u8,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as webkit_web_view_run_javascript_from_gresource {
+    // SAFETY: the local vector owns the optional GLib error pointer.
+    unsafe {
+        var errors [1]*void = [null<*void>()]
+        evaluateResource(object, name, cancel, callback, data, &errors)
+    }
+}
+
+/// Run an asynchronous JavaScript function with a named execution world.
+/// SAFETY: arguments and the callback follow the WebKit async contract.
+extern c fn RunJSFunction(
+    object *void,
+    body *const u8,
+    arguments *void,
+    world *const u8,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as webkit_web_view_run_async_javascript_function_in_world {
+    // SAFETY: the pinned WPE symbol borrows native values through the call.
+    unsafe {
+        const raw = beginJSRequest(object, cancel, callback, data, true)
+        const address = engineSymbol(cString(
+            "webkit_web_view_call_async_javascript_function"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8, isize, *void, *const u8, *const u8, *void,
+            extern c fn(*void, *void, *void) void, *void
+        ) void>(address)
+        call(hostedView(object), body, -1, arguments, world,
+            null<*const u8>(), cancel, legacyJSCompleted, raw)
+    }
+}
+
+/// Complete a legacy default-world evaluation.
+/// SAFETY: result is a GTask and errorOut is its optional native error slot.
+extern c fn FinishRunJS(object *void, result *void, errorOut *void) *void
+    as webkit_web_view_run_javascript_finish {
+    legacyTaskResult(result, errorOut)
+}
+
+/// Complete a legacy named-world evaluation.
+/// SAFETY: result is a GTask and errorOut is its optional native error slot.
+extern c fn FinishRunJSWorld(object *void, result *void, errorOut *void) *void
+    as webkit_web_view_run_javascript_in_world_finish {
+    legacyTaskResult(result, errorOut)
+}
+
+/// Complete evaluation of a legacy resource script.
+/// SAFETY: result is a GTask and errorOut is its optional native error slot.
+extern c fn FinishRunJSResource(object *void, result *void, errorOut *void)
+*void as webkit_web_view_run_javascript_from_gresource_finish {
+    legacyTaskResult(result, errorOut)
+}

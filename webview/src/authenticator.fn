@@ -1,0 +1,346 @@
+package fotone.webview
+
+/// Presence prompt state associated with a WebKit view.
+struct AuthnSession {
+    /// The open form, or null after dismissal.
+    Form *void
+    /// Optional status label owned by the open form.
+    Label *void
+    /// Invoked when the user dismisses the active form.
+    Cancel extern c fn(*void) void
+    /// Context for the cancellation callback.
+    Data *void
+    /// Whether WebKit already ended the operation.
+    Ended bool
+}
+
+/// Completion state for a PIN prompt.
+struct AuthnPin {
+    /// Callback receiving the selected PIN or null.
+    Done extern c fn(*void, *const u8) void
+    /// Context for the PIN callback.
+    Data *void
+    /// Whether the PIN is being set.
+    Fresh bool
+    /// Minimum length in Unicode code points.
+    Minimum u64
+}
+
+/// Completion state for the account chooser.
+struct AuthnSelection {
+    /// Callback receiving the row index or -1.
+    Done extern c fn(*void, i32) void
+    /// Context for the selection callback.
+    Data *void
+    /// List owned by the form.
+    List *void
+}
+
+extern c fn authnKey(name *const u8) u32 as g_quark_from_static_string
+extern c fn authnGet(object *void, key u32) *void as g_object_get_qdata
+extern c fn authnSet(object *void, key u32, data *void)
+void as g_object_set_qdata
+extern c fn authnOwn(
+    object *void,
+    key u32,
+    data *void,
+    destroy extern c fn(*void) void
+) void as g_object_set_qdata_full
+extern c fn authnLabelText(label *void, text *const u8)
+void as gtk_label_set_text
+extern c fn authnRow(list *void, index i32) *void
+    as gtk_list_box_get_row_at_index
+extern c fn authnSelected(list *void) *void as gtk_list_box_get_selected_row
+extern c fn authnUtf8Valid(text *const u8, size isize, end *void)
+i32 as g_utf8_validate
+extern c fn authnUtf8Length(text *const u8, size isize) isize as g_utf8_strlen
+
+fn formatCount(format *const u8, count u64) *u8 {
+    // SAFETY: the format contains a single unsigned integer conversion.
+    unsafe {
+        const value = u32.From(count & 4294967295) else { return null<*u8>() }
+        return nativeFormat(format, value)
+    }
+}
+
+fn authnTranslate(text *const u8) *const u8 {
+    // SAFETY: the text is a terminated gettext message ID.
+    unsafe { return formTranslate(cString("fotone"), text) }
+}
+
+fn widgetFor(web *void) *void {
+    // SAFETY: a live WebKit view owns its associated GTK widget.
+    unsafe {
+        if isNull(web) return null<*void>()
+        return authnGet(web, authnKey(cString("fotone-widget")))
+    }
+}
+
+fn sessionFor(web *void) *AuthnSession {
+    // SAFETY: the caller keeps the WebKit view live.
+    unsafe {
+        if isNull(web) return null<*AuthnSession>()
+        return pointerCast<*AuthnSession>(
+            authnGet(web, authnKey(cString("fotone-authenticator"))))
+    }
+}
+
+/// Map WebKit's status code to a translatable message.
+/// SAFETY: any returned string has static lifetime.
+extern c fn AuthnMessage(status i32) *const u8 as fotone_authn_message {
+    // SAFETY: cString returns the terminated static strings below.
+    unsafe {
+        const index = usize.From(status) else { return null<*const u8>() }
+        if index >= 12 return null<*const u8>()
+        const messages = [
+            cString(
+               "More than one security key is near the reader. Keep only one."),
+            cString("This security key has no passkey for this site."),
+            cString(
+     "The PIN of this security key is blocked. Reset the key to use it again."),
+            cString(
+           "Too many wrong PINs. Remove the security key and insert it again."),
+            cString("Wrong PIN."),
+            null<*const u8>(),
+            cString("This security key already has a passkey for this site."),
+            null<*const u8>(),
+            cString("This security key has no room for another passkey."),
+            cString("The PIN is too short."),
+            cString("The PIN is too long."),
+            null<*const u8>()
+        ]
+        return messages[index]
+    }
+}
+
+/// Clear the presence UI before delivering an optional cancel.
+/// SAFETY: data points to a live form with a WebKit-owned session.
+extern c fn PresenceDone(data *void, accepted bool)
+void as fotone_authn_presence_done {
+    // SAFETY: the callback may release the session; read it first.
+    unsafe {
+        const form = pointerCast<*Form>(data)
+        const session = pointerCast<*AuthnSession>(FormData(form))
+        (*session).Form = null<*void>()
+        (*session).Label = null<*void>()
+        if !(*session).Ended {
+            const cancel = (*session).Cancel
+            cancel((*session).Data)
+        }
+    }
+}
+
+/// Open the security key presence prompt.
+/// SAFETY: the view, RP string and callback live through their use here.
+extern c fn AuthnBegin(
+    web *void,
+    rp *const u8,
+    registration i32,
+    cancel extern c fn(*void) void,
+    data *void
+) void as fotone_authn_begin {
+    const widget = widgetFor(web)
+    if isNull(widget) return
+    // SAFETY: WebKit owns the session and GTK copies the formatted message.
+    unsafe {
+        const session = pointerCast<*AuthnSession>(
+            nativeAllocate(sizeOf<AuthnSession>()))
+        const none = null<*void>()
+        *session = AuthnSession { Form = none Label = none
+            Cancel = cancel Data = data Ended = false }
+        const raw = pointerCast<*void>(session)
+        authnOwn(web, authnKey(cString("fotone-authenticator")), raw,
+            nativeFree)
+        const title = if registration != 0 { cString("Create a passkey") }
+        else { cString("Sign in with a passkey") }
+        const pattern = if registration != 0 {
+            cString("Create a passkey for %s on your security key.")
+        } else { cString("Use your security key to sign in to %s.") }
+        const note = nativeFormat(authnTranslate(pattern), rp)
+        const form = FormNew(widget, authnTranslate(title), note,
+            PresenceDone, raw)
+        nativeFree(pointerCast<*void>(note))
+        (*session).Form = pointerCast<*void>(form)
+        const label = optionNewLabel(
+            authnTranslate(cString("Insert your security key and touch it.")))
+        formWrap(label, 1)
+        optionAlign(label, 0)
+        optionClass(label, cString("dim-label"))
+        FormAppend(form, label)
+        (*session).Label = label
+        FormShow(form, null<*const u8>())
+    }
+}
+
+/// Update the live presence prompt for a recognized status code.
+/// SAFETY: web is null or live on the GTK thread.
+extern c fn AuthnUpdate(web *void, status i32) void as fotone_authn_update {
+    // SAFETY: the session clears its label before the form is destroyed.
+    unsafe {
+        const session = sessionFor(web)
+        if isNull(session) || isNull((*session).Label) return
+        const text = AuthnMessage(status)
+        if !isNull(text) {
+            authnLabelText((*session).Label, authnTranslate(text))
+        }
+    }
+}
+
+/// End the presence prompt without notifying the cancellation callback.
+/// SAFETY: web is null or live on the GTK thread.
+extern c fn AuthnEnd(web *void) void as fotone_authn_end {
+    // SAFETY: the qdata destructor releases the session after the form.
+    unsafe {
+        const session = sessionFor(web)
+        if isNull(session) return
+        (*session).Ended = true
+        const form = (*session).Form
+        if !isNull(form) { FormFinish(pointerCast<*Form>(form), false) }
+        authnSet(web, authnKey(cString("fotone-authenticator")), null<*void>())
+    }
+}
+
+/// Validate a new PIN by byte length, UTF-8 count and matching text.
+/// SAFETY: both inputs are terminated GTK entry strings.
+extern c fn AuthnValidPin(pin *const u8, again *const u8, minimum u64)
+bool as fotone_authn_valid_pin {
+    // SAFETY: the validator and length functions stop at the terminator.
+    unsafe {
+        if devtoolsCompare(pin, again) != 0 ||
+            devtoolsLength(pointerCast<*const void>(pin)) > 63 ||
+            authnUtf8Valid(pin, -1, null<*void>()) == 0 { return false }
+        const count = u64.From(authnUtf8Length(pin, -1)) else { return false }
+        return count >= 4 && count >= minimum
+    }
+}
+
+/// Deliver the entered PIN or null after rejection or cancellation.
+/// SAFETY: data points to a live form with one owned completion.
+extern c fn AuthnPinDone(data *void, accepted bool)
+    void as fotone_authn_pin_done {
+    // SAFETY: the input remains live until the native callback returns.
+    unsafe {
+        const form = pointerCast<*Form>(data)
+        const call = pointerCast<*AuthnPin>(FormData(form))
+        const done = (*call).Done
+        var pin = null<*const u8>()
+        if accepted {
+            const entered = FormText(form, 0)
+            if !(*call).Fresh ||
+                AuthnValidPin(entered, FormText(form, 1), (*call).Minimum) {
+                pin = entered
+            }
+        }
+        done((*call).Data, pin)
+        nativeFree(pointerCast<*void>(call))
+    }
+}
+
+fn pinMessage(
+    retries u64,
+    fresh bool,
+    minimum u64
+) *u8 {
+    // SAFETY: the formatter consumes a gettext message and one count.
+    unsafe {
+        if fresh {
+            const pattern = cString(
+    "Choose a PIN for your security key, at least %u characters long.")
+            const count u64 = if minimum < 4 { 4 } else { minimum }
+            return formatCount(authnTranslate(pattern), count)
+        }
+        if retries > 0 && retries < 8 {
+            const pattern = cString(
+                "Enter the PIN of your security key. %u attempts left.")
+            return formatCount(authnTranslate(pattern), retries)
+        }
+        return devtoolsCopy(
+            authnTranslate(cString("Enter the PIN of your security key.")))
+    }
+}
+
+/// Show the security key PIN prompt.
+/// SAFETY: web is null or live; done must remain callable until completion.
+extern c fn AuthnPinPrompt(
+    web *void,
+    retries u64,
+    fresh i32,
+    minimum u64,
+    done extern c fn(*void, *const u8) void,
+    data *void
+) void as fotone_authn_pin {
+    // SAFETY: the form holds the completion and copies the message.
+    unsafe {
+        const widget = widgetFor(web)
+        const none = null<*const u8>()
+        if isNull(widget) { done(data, none) return }
+        const call = pointerCast<*AuthnPin>(nativeAllocate(sizeOf<AuthnPin>()))
+        *call = AuthnPin { Done = done Data = data Fresh = fresh != 0
+            Minimum = minimum }
+        const message = pinMessage(retries, fresh != 0, minimum)
+        const title = authnTranslate(cString("Security key PIN"))
+        const form = FormNew(widget, title, message, AuthnPinDone,
+            pointerCast<*void>(call))
+        nativeFree(pointerCast<*void>(message))
+        FormEntry(form, 0, none, true)
+        if fresh != 0 { FormEntry(form, 1, none, true) }
+        FormShow(form, formTranslate(cString("gtk40"), cString("_OK")))
+    }
+}
+
+/// Deliver the chosen account index or -1.
+/// SAFETY: data points to a live form with one owned completion.
+extern c fn AuthnSelectDone(data *void, accepted bool)
+void as fotone_authn_select_done {
+    // SAFETY: GTK keeps the selected row alive until the form closes.
+    unsafe {
+        const form = pointerCast<*Form>(data)
+        const call = pointerCast<*AuthnSelection>(FormData(form))
+        const done = (*call).Done
+        const row = authnSelected((*call).List)
+        const index = if accepted && !isNull(row) { optionRowIndex(row) }
+        else { -1 }
+        done((*call).Data, index)
+        nativeFree(pointerCast<*void>(call))
+    }
+}
+
+/// Show the WebKit security key account chooser.
+/// SAFETY: names has count borrowed terminated strings valid for this call.
+extern c fn AuthnSelect(
+    web *void,
+    names **u8,
+    count usize,
+    done extern c fn(*void, i32) void,
+    data *void
+) void as fotone_authn_select {
+    // SAFETY: GTK copies the account labels and owns the rows.
+    unsafe {
+        const widget = widgetFor(web)
+        if isNull(widget) { done(data, -1) return }
+        const list = optionNewList()
+        optionClass(list, cString("boxed-list"))
+        var index usize = 0
+        while index < count {
+            const label = optionNewLabel(*(names + index))
+            optionAlign(label, 0)
+            formMarginTop(label, 8)
+            formMarginBottom(label, 8)
+            optionMargin(label, 12)
+            formMarginEnd(label, 12)
+            optionAppend(list, label)
+            index += 1
+        }
+        optionSelect(list, authnRow(list, 0))
+        const call = pointerCast<*AuthnSelection>(
+            nativeAllocate(sizeOf<AuthnSelection>()))
+        *call = AuthnSelection { Done = done Data = data List = list }
+        const title = authnTranslate(cString("Choose an account"))
+        const detail = authnTranslate(cString(
+                "This security key has more than one passkey for this site."))
+        const form = FormNew(widget, title, detail, AuthnSelectDone,
+            pointerCast<*void>(call))
+        FormAppend(form, list)
+        FormShow(form, authnTranslate(cString("_Sign In")))
+    }
+}

@@ -1,0 +1,249 @@
+package fotone.im
+
+/// Public GType size query.
+struct ImTypeInfo {
+    /// Type just queried.
+    Kind usize
+    /// Registered type name.
+    Name *const u8
+    /// Size of the class in bytes.
+    ClassBytes u32
+    /// Size of the instance in bytes.
+    InstanceBytes u32
+}
+
+/// Prefix of GObjectClass through the two lifetime callbacks.
+struct ImObjectClass {
+    /// Parent GTypeClass type.
+    Kind usize
+    /// GObject construction properties.
+    ConstructProperties *void
+    /// GObject constructor.
+    Constructor *void
+    /// GObject property setter.
+    SetProperty *void
+    /// GObject property getter.
+    GetProperty *void
+    /// Drops owned references.
+    Dispose extern c fn(*void) void
+    /// Releases the final instance state.
+    Finalize extern c fn(*void) void
+}
+
+/// WPEInputMethodContextClass callbacks after the parent GObjectClass.
+struct ImVirtuals {
+    /// Return the current text composition.
+    Preedit extern c fn(*void, **u8, **void, *u32) void
+    /// Filter a WPE key event.
+    Filter extern c fn(*void, *void) i32
+    /// Notify the input method of focus.
+    FocusIn extern c fn(*void) void
+    /// Notify the input method of blur.
+    FocusOut extern c fn(*void) void
+    /// Provide the current caret rectangle.
+    CursorArea extern c fn(*void, i32, i32, i32, i32) void
+    /// Provide the text before and after the caret.
+    SurroundingText extern c fn(*void, *const u8, u32, u32, u32) void
+    /// Reset text composition.
+    Reset extern c fn(*void) void
+}
+
+extern c fn parentType() usize as wpe_input_method_context_get_type
+extern c fn objectType() usize as g_object_get_type
+extern c fn findType(name *const u8) usize as g_type_from_name
+extern c fn typeQuery(kind usize, &info ImTypeInfo) void as g_type_query
+extern c fn classPeek(kind usize) *void as g_type_class_peek
+extern c fn registerType(
+    parent usize,
+    name *const u8,
+    classBytes u32,
+    classInit extern c fn(*void, *void) void,
+    instanceBytes u32,
+    instanceInit extern c fn(*void, *void) void,
+    flags u32
+) usize as g_type_register_static_simple
+extern c fn imStateAllocate(bytes usize) *void as g_malloc0
+extern c fn ownState(
+    context *void,
+    key *const u8,
+    state *void,
+    release extern c fn(*void) void
+) void as g_object_set_data_full
+/// GTK preedit text passed by address.
+struct ImPreeditText {
+    /// Owned GTK text.
+    Text *u8
+}
+
+extern c fn gtkPreedit(gtk *void, &text ImPreeditText, attrs *void, &cursor i32)
+void as gtk_im_context_get_preedit_string
+extern c fn gtkFocusOut(gtk *void) void as gtk_im_context_focus_out
+extern c fn gtkReset(gtk *void) void as gtk_im_context_reset
+
+fn typeInfo(kind usize) ImTypeInfo {
+    // SAFETY: this is an exclusive output for the public GType query.
+    unsafe {
+        var info = ImTypeInfo { Kind = 0 Name = null<*const u8>()
+            ClassBytes = 0 InstanceBytes = 0 }
+        typeQuery(kind, &info)
+        return info
+    }
+}
+
+fn imState(context *void) *State {
+    // SAFETY: every live Fotone instance owns its state under this key.
+    unsafe {
+        return pointerCast<*State>(getData(context, cString("sit-im-state")))
+    }
+}
+
+/// Construct and associate the input method on the GTK thread.
+/// SAFETY: view is a live WPE view on its owning thread.
+extern c fn CreateIM(owner *void) *void as fotone_im_create {
+    // SAFETY: GTK serializes this type's first registration and creation.
+    unsafe {
+        const name = cString("SitInputMethodContext")
+        var kind = findType(name)
+        if kind == 0 {
+            const parent = parentType()
+            const info = typeInfo(parent)
+            kind = registerType(parent, name, info.ClassBytes, InitIMClass,
+                info.InstanceBytes, InitIM, 0)
+        }
+        const context = createContext(kind, owner)
+        Remember(owner, context)
+        return context
+    }
+}
+
+/// Bind the client widget through GTK.
+/// SAFETY: context is null or live and widget is live on the GTK thread.
+extern c fn BindIM(context *void, widget *void) void as fotone_im_bind {
+    if !isNull(context) { Bind(imState(context), widget) }
+}
+
+/// Offer a native GDK key event to the bound input method.
+/// SAFETY: context is null or live and the event is borrowed.
+extern c fn FilterIM(context *void, event *void) bool as fotone_im_filter {
+    !isNull(context) && Filter(imState(context), event)
+}
+
+/// SAFETY: GLib supplies a new instance before any properties or signals.
+extern c fn InitIM(context *void, klass *void) void as fotone_im_init {
+    // SAFETY: the instance owns the zeroed state through finalization.
+    unsafe {
+        const state = imStateAllocate(sizeOf<State>())
+        ownState(context, cString("sit-im-state"), state, freeText)
+        const typed = pointerCast<*State>(state)
+        Initialize(typed)
+        attachSignals(context, (*typed).Gtk)
+    }
+}
+
+/// SAFETY: GLib supplies the writable WPE subclass class storage.
+extern c fn InitIMClass(klass *void, data *void)
+void as fotone_im_class_init {
+    // SAFETY: GObject's class prefix and WPE's vfunc order are public ABI.
+    unsafe {
+        const object = pointerCast<*ImObjectClass>(klass)
+        // SAFETY: this is the live subclass class.
+        unsafe { (*object).Dispose = DisposeIM }
+        const base = typeInfo(objectType()).ClassBytes
+        // SAFETY: this is the live subclass class.
+        unsafe { (*object).Finalize = FinalizeIM }
+        const size = usize.From(base)
+        const slots = pointerCast<*ImVirtuals>(pointerCast<*u8>(klass) + size)
+        *slots = ImVirtuals { Preedit = GetIMPreedit Filter = FilterWPENone
+            FocusIn = FocusIM FocusOut = BlurIM CursorArea = CursorIM
+            SurroundingText = SurroundingIM Reset = ResetIM }
+    }
+}
+
+/// SAFETY: GLib owns the context and its parent class through this call.
+extern c fn DisposeIM(context *void) void as fotone_im_dispose_instance {
+    Dispose(context, imState(context))
+    // SAFETY: the registered subclass retains its parent class.
+    unsafe {
+        const parent = pointerCast<*ImObjectClass>(classPeek(parentType()))
+        const dispose = (*parent).Dispose
+        dispose(context)
+    }
+}
+
+/// SAFETY: GLib calls finalize once before releasing instance data.
+extern c fn FinalizeIM(context *void) void as fotone_im_finalize_instance {
+    Finalize(imState(context))
+    // SAFETY: the registered subclass retains its parent class.
+    unsafe {
+        const parent = pointerCast<*ImObjectClass>(classPeek(parentType()))
+        const finalize = (*parent).Finalize
+        finalize(context)
+    }
+}
+
+/// SAFETY: outputs may be null; the context remains on the GTK thread.
+extern c fn GetIMPreedit(context *void, text **u8, lines **void, cursor *u32)
+void as fotone_im_get_preedit {
+    // SAFETY: GTK owns its returned text until FinishPreedit transfers it.
+    unsafe {
+        var value = ImPreeditText { Text = null<*u8>() }
+        var position i32 = 0
+        gtkPreedit((*imState(context)).Gtk, &value, null<*void>(), &position)
+        FinishPreedit(value.Text, position, text, lines, cursor)
+    }
+}
+
+/// SAFETY: WPE supplies borrowed pointers; no event is read.
+extern c fn FilterWPENone(context *void, event *void)
+i32 as fotone_im_filter_wpe {
+    0
+}
+
+/// SAFETY: WPE supplies a live context.
+extern c fn FocusIM(context *void) void as fotone_im_focus_instance {
+    // SAFETY: the instance owns a live GTK context.
+    unsafe { Focus(context, (*imState(context)).Gtk) }
+}
+
+/// SAFETY: WPE supplies a live context.
+extern c fn BlurIM(context *void) void as fotone_im_blur_instance {
+    // SAFETY: the instance owns a live GTK context.
+    unsafe { gtkFocusOut((*imState(context)).Gtk) }
+}
+
+/// SAFETY: WPE supplies a live context and a caret rectangle.
+extern c fn CursorIM(context *void, x i32, y i32, width i32, height i32)
+void as fotone_im_cursor_instance {
+    // SAFETY: the instance owns a live GTK context.
+    unsafe { SetCursorArea((*imState(context)).Gtk, x, y, width, height) }
+}
+
+fn signedOffset(offset u32) i32 {
+    const wide = i64.From(offset)
+    const signed = if wide > 2147483647 { wide - 4294967296 } else { wide }
+    const result = i32.From(signed) else { panic("invalid WPE offset") }
+    result
+}
+
+/// SAFETY: WPE supplies readable text and byte offsets.
+extern c fn SurroundingIM(
+    context *void,
+    text *const u8,
+    length u32,
+    cursor u32,
+    anchor u32
+) void as fotone_im_surrounding_instance {
+    // SAFETY: the native text and the exclusive cached selection are live.
+    unsafe {
+        const state = imState(context)
+        const size = usize.From(length)
+        SetSurrounding((*state).Gtk, text, size, signedOffset(cursor),
+            signedOffset(anchor), &(*state).Selection)
+    }
+}
+
+/// SAFETY: WPE supplies a live context.
+extern c fn ResetIM(context *void) void as fotone_im_reset_instance {
+    // SAFETY: the instance owns a live GTK context.
+    unsafe { gtkReset((*imState(context)).Gtk) }
+}

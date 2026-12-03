@@ -1,0 +1,34 @@
+package fotone.webgpu
+
+extern c fn allocateZeroed(size usize) *void as g_malloc0
+extern c fn drop(value *void) void as g_free
+extern c fn processOwner() *void as g_vfs_get_local
+extern c fn objectData(owner *void, name *const u8) *void as g_object_get_data
+extern c fn replaceData(
+    owner *void,
+    key *const u8,
+    old *void,
+    value *void,
+    dropValue *void,
+    oldDrop *void
+) i32 as g_object_replace_data
+extern c fn openLibrary(path *const u8, flags i32) *void as dlopen
+extern c fn librarySymbol(handle *void, name *const u8) *void as dlsym
+extern c fn lockMutex(&mutex usize) void as g_mutex_lock
+extern c fn unlockMutex(&mutex usize) void as g_mutex_unlock
+
+fn processRecord(key *const u8, size usize) *void {
+    // SAFETY: the process owner retains the published zeroed allocation.
+    unsafe {
+        const owner = processOwner()
+        const previous = objectData(owner, key)
+        if !isNull(previous) { return previous }
+        const fresh = allocateZeroed(size)
+        const none = null<*void>()
+        if replaceData(owner, key, none, fresh, none, none) != 0 {
+            return fresh
+        }
+        drop(fresh)
+        return objectData(owner, key)
+    }
+}

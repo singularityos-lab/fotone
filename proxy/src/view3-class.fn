@@ -1,0 +1,297 @@
+package fotone.proxy
+
+/// GTK3 virtual callback slot for allocating a widget.
+@layout(c)
+struct ProxyWidget3AllocationSlot {
+    /// Allocation callback for the GTK3 class.
+    Call extern c fn(*void, *const void) void
+}
+
+/// GTK3 virtual event callback slot.
+@layout(c)
+struct ProxyWidget3EventSlot {
+    /// Event callback for the GTK3 class.
+    Call extern c fn(*void, *void) i32
+}
+
+/// GTK3 container iteration virtual callback slot.
+@layout(c)
+struct ProxyWidget3ForallSlot {
+    /// Container callback for iterating its lack of GTK children.
+    Call extern c fn(*void, i32, *void, *void) void
+}
+
+fn gtk3HasWindow(object *void, enabled i32) void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_set_has_window"))
+        const call = pointerCast<extern c fn(*void, i32) void>(address)
+        call(object, enabled)
+    }
+}
+
+fn gtk3CanFocus(object *void, enabled i32) void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_set_can_focus"))
+        const call = pointerCast<extern c fn(*void, i32) void>(address)
+        call(object, enabled)
+    }
+}
+
+fn view3EventType() usize {
+    // SAFETY: the GTK3 event GType getter takes no arguments.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_event_get_type"))
+        const call = pointerCast<extern c fn() usize>(address)
+        return call()
+    }
+}
+
+extern c fn view3PointerSpec(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    flags u32
+) *void as g_param_spec_pointer
+
+fn installView3PropertySpec(
+    name *const u8,
+    engineClass *void,
+    engineType usize,
+    kind usize
+) *void {
+    // SAFETY: class metadata owns the static property names.
+    unsafe {
+        const none = null<*const u8>()
+        if nameCompare(name, cString("favicon")) == 0 {
+            return view3PointerSpec(name, none, none, 225)
+        }
+        if nameCompare(name, cString("theme-color")) == 0 {
+            return boxedSpec(name, none, none, proxyRGBAType(), 225)
+        }
+        if nameCompare(name, cString("is-ephemeral")) == 0 {
+            return boolSpec(name, none, none, 0, 235)
+        }
+        const spec = proxyFindProperty(engineClass, name)
+        if isNull(spec) { return null<*void>() }
+        return CopyProperty(name, spec, engineType, kind, false)
+    }
+}
+
+fn installView3Properties(table *ProxyView3ClassData, klass *void, kind usize)
+void {
+    // SAFETY: the class owns the property specifications after installation.
+    unsafe {
+        const engineType = ProxyEngineViewType()
+        const engineClass = proxyTypeClassRef(engineType)
+        const names = view3Names(table, 0)
+        var index u32 = 0
+        while index < 26 {
+            const name = (*(names + usize.From(index))).Value
+            const spec = installView3PropertySpec(name, engineClass, engineType,
+                kind)
+            if !isNull(spec) { proxyInstallProperty(klass, index + 1, spec) }
+            index += 1
+        }
+        proxyTypeClassUnref(engineClass)
+    }
+}
+
+fn installView3Signal(name *const u8, kind usize, offset u32, index usize)
+u32 {
+    // SAFETY: signal closure slots and parameters match WebKitGTK 4.1.
+    unsafe {
+        const none = null<*void>()
+        if index == 23 || index == 24 {
+            const event = view3EventType() | 1
+            if index == 23 {
+                const menu = engineGetType(cString(
+                    "webkit_context_menu_get_type"))
+                const hit = engineGetType(cString(
+                    "webkit_hit_test_result_get_type"))
+                return proxySignalNew(name, kind, 2, offset, signalTrue, none,
+                    signalMarshal, 20, 3, menu, event, hit)
+            }
+            const menu = engineGetType(cString("webkit_option_menu_get_type"))
+            const rectangle = gtkRectangle() | 1
+            return proxySignalNew(name, kind, 2, offset, signalTrue, none,
+                signalMarshal, 20, 3, menu, event, rectangle)
+        }
+        if index == 25 {
+            return proxySignalNew(name, kind, 2, offset, signalTrue, none,
+                signalMarshal, 20, 0)
+        }
+        if index == 26 || index == 27 {
+            const param = if index == 26 { PrintOperationType() } else {
+                ColorChooserType()
+            }
+            return proxySignalNew(name, kind, 2, offset, signalTrue, none,
+                signalMarshal, 20, 1, param)
+        }
+        return CopySignal(name, ProxyEngineViewType(), kind, offset,
+            index == 3)
+    }
+}
+
+fn installView3Signals(table *ProxyView3ClassData, kind usize) void {
+    // SAFETY: the initialized metadata owns 28 signal positions.
+    unsafe {
+        const layout = proxyTypeInfo(ProxyView3BaseType())
+        const names = view3Names(table, 2)
+        const ids = view3SignalIDs(table, false)
+        const bytes = pointerCast<*u8>(table)
+        const slots = pointerCast<*u32>(bytes +
+            offsetOf<ProxyView3ClassData>("Offsets"))
+        var index usize = 0
+        while index < 28 {
+            const offset = layout.ClassBytes + *(slots + index) * 8
+            const name = (*(names + index)).Value
+            *(ids + index) = installView3Signal(name, kind, offset, index)
+            index += 1
+        }
+    }
+}
+
+fn view3WidgetSlot(
+    klass *u8,
+    offset usize,
+    call extern c fn(*void) void
+) void {
+    // SAFETY: GTK3's class layout probe verifies every installed slot.
+    unsafe {
+        *pointerCast<*ProxyWidget3Slot>(klass + offset) =
+            ProxyWidget3Slot { Call = call }
+    }
+}
+
+fn view3EventSlot(
+    klass *u8,
+    offset usize,
+    call extern c fn(*void, *void) i32
+) void {
+    // SAFETY: GTK3's class layout probe verifies every installed slot.
+    unsafe {
+        *pointerCast<*ProxyWidget3EventSlot>(klass + offset) =
+            ProxyWidget3EventSlot { Call = call }
+    }
+}
+
+extern c fn view3Forall(
+    object *void,
+    internals i32,
+    callback *void,
+    data *void
+) void as fotone_proxy3_forall {}
+
+extern c fn view3Event(object *void, event *void) i32 as fotone_proxy3_event {
+    // SAFETY: GTK3 owns the target and event duration.
+    unsafe {
+        return GTK3DispatchEvent(object, (*view3Data(object)).View, event)
+    }
+}
+
+extern c fn view3FocusIn(object *void, event *void) i32
+    as fotone_proxy3_focus_in {
+    // SAFETY: the live GTK3 proxy borrows the WPE view.
+    unsafe {
+        const target = (*view3Data(object)).View
+        if !isNull(target) { gtk3WPEFocusIn(target) }
+        return 0
+    }
+}
+
+extern c fn view3FocusOut(object *void, event *void) i32
+    as fotone_proxy3_focus_out {
+    // SAFETY: the live GTK3 proxy borrows the WPE view.
+    unsafe {
+        const target = (*view3Data(object)).View
+        if !isNull(target) { gtk3WPEFocusOut(target) }
+        return 0
+    }
+}
+
+extern c fn view3BaseClass(raw *void, data *void) void
+    as fotone_proxy3_base_class {
+    // SAFETY: the native GTK3 layout probe verifies all vfunc byte offsets.
+    unsafe {
+        const klass = pointerCast<*u8>(raw)
+        view3WidgetSlot(klass, 184, ProxyView3Map)
+        view3WidgetSlot(klass, 192, ProxyView3Unmap)
+        view3WidgetSlot(klass, 200, ProxyView3Realize)
+        const sizeSlot = pointerCast<*ProxyWidget3AllocationSlot>(klass + 216)
+        *sizeSlot = ProxyWidget3AllocationSlot { Call = ProxyView3Allocate }
+        view3EventSlot(klass, 288, ProxyView3Draw)
+        view3EventSlot(klass, 384, view3Event)
+        view3EventSlot(klass, 392, view3Event)
+        view3EventSlot(klass, 400, view3Event)
+        view3EventSlot(klass, 408, view3Event)
+        view3EventSlot(klass, 432, view3Event)
+        view3EventSlot(klass, 440, view3Event)
+        view3EventSlot(klass, 448, view3Event)
+        view3EventSlot(klass, 456, view3Event)
+        view3EventSlot(klass, 472, view3FocusIn)
+        view3EventSlot(klass, 480, view3FocusOut)
+        view3EventSlot(klass, 760, view3Event)
+        const all = pointerCast<*ProxyWidget3ForallSlot>(klass + 848)
+        *all = ProxyWidget3ForallSlot { Call = view3Forall }
+        proxyCSSName(raw, cString("webkitwebview"))
+    }
+}
+
+/// Register the GTK3 WebKitWebViewBase type.
+extern c fn ProxyView3BaseType() usize as fotone_proxy3_base_type {
+    // SAFETY: registration extends the actual GTK3 container ABI.
+    unsafe {
+        const none = null<*void>()
+        const init = pointerCast<extern c fn(*void, *void) void>(none)
+        return proxySubclass(gtk3ContainerType(), cString("WebKitWebViewBase"),
+            cString("fotone-proxy-gtk3-base-type"), 32, 8, view3BaseClass, init)
+    }
+}
+
+/// Register the GTK3 WebKitWebView type.
+extern c fn ProxyView3Type() usize as fotone_proxy3_type {
+    // SAFETY: the private data and class slot count preserve WebKitGTK layout.
+    unsafe {
+        return proxySubclass(ProxyView3BaseType(), cString("WebKitWebView"),
+            cString("fotone-proxy-gtk3-view-type"), 224, 8, view3Class,
+            view3Init)
+    }
+}
+
+extern c fn view3Init(object *void, other *void) void as fotone_proxy3_init {
+    // SAFETY: private pointer follows the registered GTK3 base instance.
+    unsafe {
+        const raw = pointerCast<*u8>(object)
+        const slot = pointerCast<**void>(raw + 48)
+        *slot = engineAllocate(sizeOf<ProxyView3Data>())
+    }
+    gtk3HasWindow(object, 1)
+    gtk3CanFocus(object, 1)
+    proxyExpandX(object, 1)
+    proxyExpandY(object, 1)
+}
+
+fn initView3Callbacks(&klass ProxyObjectClass) void {
+    klass.Constructed = view3Constructed
+    klass.Dispose = view3Dispose
+    klass.Finalize = view3Finalize
+    klass.SetProperty = view3SetProperty
+    klass.GetProperty = view3GetProperty
+}
+
+extern c fn view3Class(klass *void, other *void) void as fotone_proxy3_class {
+    // SAFETY: class initialization owns its writable GObjectClass prefix.
+    unsafe {
+        const native = pointerCast<*ProxyObjectClass>(klass)
+        initView3Callbacks(&(*native))
+        const raw = engineAllocate(sizeOf<ProxyView3ClassData>())
+        const table = pointerCast<*ProxyView3ClassData>(raw)
+        initView3Table(table)
+        installView3Properties(table, klass, (*native).Kind)
+        installView3Signals(table, (*native).Kind)
+        engineSetData(engineSymbolOwner(),
+            cString("fotone-proxy-gtk3-view-table"), raw)
+    }
+}

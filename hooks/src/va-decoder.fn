@@ -1,0 +1,234 @@
+package fotone.hooks
+
+/// Reusable native storage owned by the decoder.
+@layout(c)
+struct VaDecoderMemory {
+    /// Allocation, possibly absent.
+    Data *void
+    /// Allocated bytes.
+    Capacity usize
+}
+
+/// Per-access-unit decode state and aligned VA storage.
+@layout(c)
+struct VaDecodeWork {
+    /// Header for the first submitted slice.
+    First VaSliceHead
+    /// Header for the slice being processed.
+    Header VaSliceHead
+    /// Picture to submit or store in the DPB.
+    Current VaDpbFrame
+    /// First slice's sequence set, still owned by the decoder.
+    Sequence *void
+    /// The driver has accepted the initial picture buffers.
+    Started bool
+    /// Number of successfully created transient VA buffers.
+    Buffers usize
+    /// Number of removed emulation prevention positions.
+    Removed usize
+    /// WPE buffer layout for the 672-byte picture record.
+    Picture [168]u32
+    /// 240-byte flat inverse-quantization matrix.
+    Matrix [60]u32
+    /// 3128-byte VA slice or a temporary image record.
+    Slice [782]u32
+    /// Two reference lists and a temporary list.
+    Lists [102]VaDpbFrame
+}
+
+/// Resources owned by one open VA decoder.
+@layout(c)
+struct VaDecoder {
+    /// Immutable process dispatch table.
+    Loader *void
+    /// Open render node.
+    Fd i32
+    /// Display initialized on the render node.
+    Display *void
+    /// Available VA decode profiles.
+    Profiles u32
+    /// Configuration ID.
+    Config u32
+    /// Context ID.
+    Context u32
+    /// Current profile selector.
+    Profile i32
+    /// Horizontal coded macroblock count.
+    WidthBlocks u32
+    /// Vertical coded macroblock count.
+    HeightBlocks u32
+    /// Renderable surface IDs.
+    Surfaces [19]u32
+    /// Number of valid surface IDs.
+    SurfaceCount usize
+    /// SPS slots indexed by parsed id.
+    Sequences [32]VaSps
+    /// PPS slots indexed by parsed id.
+    Pictures [256]VaPps
+    /// Active decoded picture buffer.
+    Dpb VaDpb
+    /// Picture order count history.
+    Order VaOrderState
+    /// Last successfully decoded surface.
+    Output u32
+    /// Width of visible output in pixels.
+    Width u32
+    /// Height of visible output in pixels.
+    Height u32
+    /// Horizontal output crop in pixels.
+    Left u32
+    /// Vertical output crop in pixels.
+    Top u32
+    /// RBSP bytes for the current NAL.
+    Rbsp VaDecoderMemory
+    /// Positions of stripped prevention bytes.
+    Removed VaDecoderMemory
+    /// Driver buffer IDs retained until the access unit is finished.
+    Buffers VaDecoderMemory
+    /// Scratch state reused for each access unit.
+    Work VaDecodeWork
+}
+
+fn decoderBytes(d *VaDecoder) *u8 {
+    // SAFETY: the decoder is one live C-layout allocation.
+    unsafe { return pointerCast<*u8>(d) }
+}
+
+fn decoderWork(d *VaDecoder) *VaDecodeWork {
+    // SAFETY: Work is an aligned member of the live decoder.
+    unsafe {
+        return pointerCast<*VaDecodeWork>(
+            decoderBytes(d) + offsetOf<VaDecoder>("Work"))
+    }
+}
+
+fn decoderDpb(d *VaDecoder) *VaDpb {
+    // SAFETY: Dpb is an aligned member of the live decoder.
+    unsafe {
+        return pointerCast<*VaDpb>(
+            decoderBytes(d) + offsetOf<VaDecoder>("Dpb"))
+    }
+}
+
+fn vaDecodeMask(device VaDevice) u32 {
+    vaBit(device.Baseline) | (vaBit(device.Main) << 1) |
+        (vaBit(device.High) << 2)
+}
+
+fn initializeVaDecoder(&d VaDecoder, device VaDevice, loader *void) void {
+    d.Loader = loader
+    d.Fd = device.Fd
+    d.Display = device.Display
+    d.Profiles = vaDecodeMask(device)
+    d.Config = 4294967295
+    d.Context = 4294967295
+    d.Profile = -1
+    d.Output = 4294967295
+    clearVaDpb(&d.Dpb)
+}
+
+/// Open a VA decoder and take ownership of its initialized display.
+/// SAFETY: the caller owns the returned opaque handle until close.
+extern c fn OpenVaDecoder() *void as fotone_vadec_open {
+    // SAFETY: discovery transfers the display only on success.
+    unsafe {
+        const loader = loadedVa()
+        if isNull(loader) return null<*void>()
+        var device = VaDevice { Fd = -1 Display = null<*void>()
+            Entry = 0 Rate = 0 Baseline = false Main = false High = false }
+        if !DiscoverVa(&device, false, 0, 0) return null<*void>()
+        const d = pointerCast<*VaDecoder>(
+            allocateMedia(1, sizeOf<VaDecoder>()))
+        if isNull(d) {
+            closeVaDevice(loader, device.Display, device.Fd)
+            return null<*void>()
+        }
+        initializeVaDecoder(&(*d), device, loader)
+        return d
+    }
+}
+
+fn decoderProfile(&d VaDecoder, &s VaSps) i32 {
+    const baseline = s.Profile == 66 && s.Constrained
+    if baseline && (d.Profiles & 1) != 0 return 13
+    const main = s.Profile == 77 || baseline
+    if main && (d.Profiles & 2) != 0 return 6
+    if (s.Profile == 100 || main) && (d.Profiles & 4) != 0 return 7
+    return -1
+}
+
+fn destroyVaDecodeSurfaces(&d VaDecoder, &surfaces [u32]) void {
+    if d.SurfaceCount == 0 return
+    const count = i32.From(d.SurfaceCount) else { return }
+    // SAFETY: the first count surface IDs are still live.
+    unsafe {
+        const destroy = pointerCast<extern c fn(*void, *u32, i32) i32>(
+            vaEntry(d.Loader, 9))
+        discard destroy(d.Display, surfaces.pointer, count)
+    }
+}
+
+fn teardownVaDecoder(&d VaDecoder) void {
+    const invalid u32 = 4294967295
+    if d.Context != invalid {
+        destroyVaId(d.Loader, d.Display, d.Context, 11)
+    }
+    var surfaces = d.Surfaces
+    destroyVaDecodeSurfaces(&d, &surfaces)
+    if d.Config != invalid {
+        destroyVaId(d.Loader, d.Display, d.Config, 7)
+    }
+    d.Context = invalid
+    d.Config = invalid
+    d.SurfaceCount = 0
+    d.Output = invalid
+    clearVaDpb(&d.Dpb)
+}
+
+/// Return the available profiles in baseline, main, high bit order.
+/// SAFETY: handle borrows one live decoder.
+extern c fn VaDecoderProfiles(handle *const void) u32
+as fotone_vadec_profiles {
+    // SAFETY: profiles remain immutable after open.
+    unsafe { return (*pointerCast<*const VaDecoder>(handle)).Profiles }
+}
+
+fn releaseVaDecoder(&d VaDecoder) void {
+    teardownVaDecoder(&d)
+    // SAFETY: the decoder owns the display, descriptor and all three buffers.
+    unsafe {
+        closeVaDevice(pointerCast<*VaLoader>(d.Loader), d.Display, d.Fd)
+        freeBuffer(d.Rbsp.Data)
+        freeBuffer(d.Removed.Data)
+        freeBuffer(d.Buffers.Data)
+    }
+}
+
+/// Release the decoder and all of its native resources.
+/// SAFETY: the caller transfers a live or partially initialized decoder.
+extern c fn CloseVaDecoder(handle *void) void as fotone_vadec_close {
+    // SAFETY: close has exclusive ownership of the decoder.
+    unsafe {
+        const d = pointerCast<*VaDecoder>(handle)
+        releaseVaDecoder(&(*d))
+        freeBuffer(d)
+    }
+}
+
+fn growVaDecoderMemory(&memory VaDecoderMemory, needed usize) bool {
+    if needed <= memory.Capacity return true
+    var capacity = needed
+    if capacity < 64 { capacity = 64 }
+    if memory.Capacity <= 9223372036854775807 &&
+        memory.Capacity * 2 > capacity {
+        capacity = memory.Capacity * 2
+    }
+    // SAFETY: the existing owned allocation is preserved if realloc fails.
+    unsafe {
+        const next = resizeHookBuffer(memory.Data, capacity)
+        if isNull(next) return false
+        memory.Data = next
+        memory.Capacity = capacity
+        return true
+    }
+}

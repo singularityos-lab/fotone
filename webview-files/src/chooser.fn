@@ -1,0 +1,104 @@
+package fotone.files
+
+extern c fn chooserMultiple(request *void) i32
+as webkit_file_chooser_request_get_select_multiple
+extern c fn chooserMimeTypes(request *void) **u8
+as webkit_file_chooser_request_get_mime_types
+extern c fn chooserCancel(request *void) void
+as webkit_file_chooser_request_cancel
+extern c fn chooserSelect(request *void, paths **u8) void
+as webkit_file_chooser_request_select_files
+extern c fn instanceIsA(instance *void, kind usize) i32
+as g_type_check_instance_is_a
+extern c fn windowType() usize as gtk_window_get_type
+extern c fn defaultFilter(dialog *void, filter *void) void
+as gtk_file_dialog_set_default_filter
+extern c fn freePaths(paths **u8) void as g_strfreev
+
+fn chooserWindow(widget *void) *void {
+    // SAFETY: the GTK-owned root is borrowed from the signal widget.
+    unsafe {
+        const root = widgetRoot(widget)
+        if isNull(root) || instanceIsA(root, windowType()) == 0 {
+            return null<*void>()
+        }
+        return root
+    }
+}
+
+fn chooserFilter(dialog *void, request *void) void {
+    // SAFETY: the request owns a null-terminated MIME array.
+    unsafe {
+        const mimes = chooserMimeTypes(request)
+        if isNull(mimes) || isNull(*mimes) return
+        const filter = makeFilter()
+        var i usize = 0
+        while !isNull(*(mimes + i)) {
+            addMimeType(filter, *(mimes + i))
+            i += 1
+        }
+        defaultFilter(dialog, filter)
+        releaseObject(filter)
+    }
+}
+
+fn chooserPaths(request *void, model *void) void {
+    // SAFETY: the model retains its files and WebKit copies the paths.
+    unsafe {
+        const count = itemCount(model)
+        const paths = pointerCast<**u8>(
+            allocate((usize.From(count) + 1) * sizeOf<*u8>()))
+        var i u32 = 0
+        while i < count {
+            const file = itemAt(model, i)
+            *(paths + usize.From(i)) = filePath(file)
+            releaseObject(file)
+            i += 1
+        }
+        chooserSelect(request, paths)
+        freePaths(paths)
+    }
+}
+
+/// Finish a WebKit file chooser and release its retained request.
+/// SAFETY: GTK supplies a live dialog, result, and pending request.
+extern c fn ChooserFinished(dialog *void, result *void, request *void)
+void as fotone_files_chooser_finished {
+    // SAFETY: the request identifies the matching GTK operation.
+    unsafe {
+        const errorOut = null<*void>()
+        const model = if chooserMultiple(request) != 0 {
+            finishMultiple(dialog, result, errorOut)
+        } else {
+            Single(finishOpen(dialog, result, errorOut))
+        }
+        if isNull(model) { chooserCancel(request) }
+        else {
+            chooserPaths(request, model)
+            releaseObject(model)
+        }
+        releaseObject(request)
+    }
+}
+
+/// Handle the WebKit file-chooser signal.
+/// SAFETY: GTK owns the widget and the request is live or null.
+extern c fn Choose(web *void, request *void, widget *void)
+i32 as fotone_files_choose {
+    if isNull(request) return 0
+    // SAFETY: completion owns the request and GTK retains the async dialog.
+    unsafe {
+        discard retainObject(request)
+        const dialog = newDialog()
+        chooserFilter(dialog, request)
+        const parent = chooserWindow(widget)
+        const cancel = null<*void>()
+        if chooserMultiple(request) != 0 {
+            openFiles(dialog, parent, cancel, ChooserFinished, request)
+        } else {
+            openFile(dialog, parent, cancel, ChooserFinished, request)
+        }
+        releaseObject(dialog)
+        return 1
+    }
+}

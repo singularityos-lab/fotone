@@ -1,0 +1,324 @@
+package fotone.viewer
+
+/// One borrowed C argument or string output slot.
+struct NativeText {
+    /// NUL-terminated native bytes.
+    Value *const u8
+}
+
+/// Error storage passed to a native routine.
+struct ErrorSlot {
+    /// The error allocated by GLib on failure.
+    Value *void
+}
+
+/// GLib error layout.
+struct ViewerError {
+    /// GLib error domain.
+    Domain u32
+    /// Error code in the domain.
+    Code i32
+    /// Borrowed native error message.
+    Message *const u8
+}
+
+/// Viewer configuration and GTK-thread state.
+struct Viewer {
+    /// URI selected on the command line.
+    Uri *const u8
+    /// Destination of a requested screenshot.
+    Shot *const u8
+    /// Application identifier for a persistent web app.
+    App *const u8
+    /// Path to a declarative rule list.
+    Rules *const u8
+    /// Path to an unpacked extension.
+    Extension *const u8
+    /// Optional WebKit user agent.
+    UserAgent *const u8
+    /// Current application window.
+    Window *void
+    /// Current SitWebView widget.
+    View *void
+    /// Monotonic timestamp before the first load.
+    Started i64
+    /// Run page translation on load.
+    Translate bool
+    /// Dump rendered text and quit.
+    Dump bool
+    /// Poll the benchmark result and quit.
+    Perf bool
+    /// Suspend and resume the renderer.
+    Suspend bool
+    /// Report page load and resource timing.
+    Times bool
+    /// Number of completed benchmark polls.
+    Polls u32
+    /// Anonymous WebProcess RSS before suspend, in KiB.
+    Rss u64
+}
+
+extern c fn viewerAlloc(size usize) *void as g_malloc0
+extern c fn viewerFree(value *void) void as g_free
+extern c fn viewerUnref(object *void) void as g_object_unref
+extern c fn viewerErrorFree(errorValue *void) void as g_error_free
+extern c fn viewerCompare(a *const u8, b *const u8) i32 as g_strcmp0
+extern c fn viewerWrite(fd i32, src *const u8, size usize) isize as write
+extern c fn viewerNow() i64 as g_get_monotonic_time
+extern c fn viewerApp(id *const u8, flags u32) *void as gtk_application_new
+extern c fn viewerRun(app *void, argc i32, argv *const NativeText)
+i32 as g_application_run
+extern c fn viewerConnect(
+    object *void,
+    signal *const u8,
+    callback extern c fn() void,
+    context *Viewer,
+    destroy *void,
+    flags i32
+) usize as g_signal_connect_data
+extern c fn viewerWindow(app *void) *void as gtk_application_window_new
+extern c fn viewerSize(window *void, width i32, height i32)
+void as gtk_window_set_default_size
+extern c fn viewerChild(window *void, widget *void)
+void as gtk_window_set_child
+extern c fn viewerPresent(window *void) void as gtk_window_present
+extern c fn viewerDestroy(window *void) void as gtk_window_destroy
+extern c fn viewerNew() *void as sit_web_view_new
+extern c fn viewerNewApp(id *const u8) *void as sit_web_view_new_for_web_app
+extern c fn viewerWeb(viewer *void) *void as sit_web_view_get_web_view
+extern c fn viewerLoad(viewer *void, uri *const u8)
+void as sit_web_view_load_uri
+extern c fn viewerSettings(web *void) *void as webkit_web_view_get_settings
+extern c fn viewerUserAgent(settings *void, ua *const u8)
+void as webkit_settings_set_user_agent
+extern c fn viewerBind(
+    source *void,
+    property *const u8,
+    destination *void,
+    target *const u8,
+    flags u32
+) *void as g_object_bind_property
+extern c fn viewerRead(
+    path *const u8,
+    &out NativeText,
+    size *void,
+    &errorValue ErrorSlot
+) i32 as g_file_get_contents
+extern c fn viewerInstallRules(
+    id *const u8,
+    text *const u8,
+    done extern c fn(i32, *const ViewerError, *Viewer) void,
+    data *Viewer,
+    &errorValue ErrorSlot
+) i32 as sit_web_view_install_rule_set
+extern c fn viewerInstallExtension(path *const u8, &errorValue ErrorSlot)
+*void as sit_web_view_install_extension
+
+fn span(value *const u8, stop u8) usize {
+    // SAFETY: value is a live NUL-terminated native string.
+    unsafe {
+        var index usize = 0
+        while *(value + index) != 0 && *(value + index) != stop {
+            index += 1
+        }
+        return index
+    }
+}
+
+fn writeText(fd i32, source *const u8) void {
+    // SAFETY: the caller keeps the NUL-terminated text live.
+    unsafe {
+        var offset usize = 0
+        const length = span(source, 0)
+        while offset < length {
+            const written = viewerWrite(fd, source + offset, length - offset)
+            if written <= 0 return
+            const count = usize.From(written) else { return }
+            offset += count
+        }
+    }
+}
+
+fn warn(prefix *const u8, message *const u8) void {
+    // SAFETY: all message fragments remain live while writing.
+    unsafe {
+        writeText(2, cString("warning: fotone-viewer: "))
+        if !isNull(prefix) { writeText(2, prefix) }
+        writeText(2, message)
+        writeText(2, cString("\n"))
+    }
+}
+
+fn warnError(errorValue *void) void {
+    if isNull(errorValue) return
+    // SAFETY: this error was returned owned by GLib.
+    unsafe {
+        const errorInfo = pointerCast<*const ViewerError>(errorValue)
+        warn(null<*const u8>(), (*errorInfo).Message)
+        viewerErrorFree(errorValue)
+    }
+}
+
+fn closeViewer(state *Viewer) void {
+    // SAFETY: this callback runs on the GTK thread.
+    unsafe {
+        if !isNull((*state).Window) { viewerDestroy((*state).Window) }
+    }
+}
+
+/// Continue the first load after WebKit has installed the content rules.
+/// SAFETY: the state outlives the application and its active callbacks.
+extern c fn ViewerCompiled(
+    ok i32,
+    errorValue *const ViewerError,
+    state *Viewer
+) void as fotone_viewer_compiled {
+    // SAFETY: WebKit lends the error through this call.
+    unsafe {
+        if ok == 0 && !isNull(errorValue) {
+            warn(cString("rules not compiled: "), (*errorValue).Message)
+        }
+        viewerLoad((*state).View, (*state).Uri)
+    }
+}
+
+fn applyRules(state *Viewer) bool {
+    // SAFETY: the file and error slots are owned outputs from GLib.
+    unsafe {
+        const path = (*state).Rules
+        if isNull(path) return false
+        const none = null<*void>()
+        var raw = NativeText { Value = null<*const u8>() }
+        var errorValue = ErrorSlot { Value = null<*void>() }
+        if viewerRead(path, &raw, none, &errorValue) == 0 {
+            warnError(errorValue.Value)
+            return false
+        }
+        const ok = viewerInstallRules(cString("fotone-viewer"), raw.Value,
+            ViewerCompiled, state, &errorValue) != 0
+        viewerFree(pointerCast<*void>(raw.Value))
+        if !ok { warnError(errorValue.Value) }
+        return ok
+    }
+}
+
+/// Create a window and load its first page.
+/// SAFETY: GTK supplies a live application and the configured viewer state.
+extern c fn ViewerActivate(app *void, state *Viewer)
+void as fotone_viewer_activate {
+    // SAFETY: the window adopts the widget; the application owns the window.
+    unsafe {
+        const window = viewerWindow(app)
+        (*state).Window = window
+        viewerSize(window, 1024, 720)
+        const id = (*state).App
+        const child = if isNull(id) { viewerNew() } else { viewerNewApp(id) }
+        (*state).View = child
+        const web = viewerWeb(child)
+        discard viewerBind(web, cString("title"), window, cString("title"), 2)
+        viewerChild(window, child)
+        const loaded extern c fn(*void, u32, *Viewer) void = ViewerLoaded
+        discard viewerConnect(web, cString("load-changed"),
+            pointerCast<extern c fn() void>(loaded), state, null<*void>(), 0)
+        const ua = (*state).UserAgent
+        if !isNull(ua) { viewerUserAgent(viewerSettings(web), ua) }
+        (*state).Started = viewerNow()
+        const extension = (*state).Extension
+        if !isNull(extension) {
+            var errorValue = ErrorSlot { Value = null<*void>() }
+            const result = viewerInstallExtension(extension, &errorValue)
+            if isNull(result) { warnError(errorValue.Value) }
+            else { viewerFree(result) }
+        }
+        if !applyRules(state) { viewerLoad(child, (*state).Uri) }
+        viewerPresent(window)
+    }
+}
+
+fn setValueOption(state *Viewer, arg *const u8, value *const u8) bool {
+    // SAFETY: argv remains live through the event loop.
+    unsafe {
+        if viewerCompare(arg, cString("--screenshot")) == 0 {
+            (*state).Shot = value
+            return true
+        }
+        if viewerCompare(arg, cString("--app")) == 0 {
+            (*state).App = value
+            return true
+        }
+        if viewerCompare(arg, cString("--rules")) == 0 {
+            (*state).Rules = value
+            return true
+        }
+        if viewerCompare(arg, cString("--extension")) == 0 {
+            (*state).Extension = value
+            return true
+        }
+        if viewerCompare(arg, cString("--user-agent")) == 0 {
+            (*state).UserAgent = value
+            return true
+        }
+        return false
+    }
+}
+
+fn parseArgs(state *Viewer, count usize, args *const NativeText) void {
+    // SAFETY: argc bounds the borrowed argv array.
+    unsafe {
+        (*state).Uri = cString("https://sinty.dev")
+        var i usize = 1
+        while i < count {
+            const arg = (*(args + i)).Value
+            i += 1
+            if i < count && setValueOption(state, arg, (*(args + i)).Value) {
+                i += 1
+                continue
+            }
+            if viewerCompare(arg, cString("--load-times")) == 0 {
+                (*state).Times = true
+                continue
+            }
+            if viewerCompare(arg, cString("--dump")) == 0 {
+                (*state).Dump = true
+                continue
+            }
+            if viewerCompare(arg, cString("--perf")) == 0 {
+                (*state).Perf = true
+                continue
+            }
+            if viewerCompare(arg, cString("--suspend-test")) == 0 {
+                (*state).Suspend = true
+                continue
+            }
+            if viewerCompare(arg, cString("--translate")) == 0 {
+                (*state).Translate = true
+                continue
+            }
+            (*state).Uri = arg
+        }
+    }
+}
+
+/// Run the GTK application with options parsed from the process arguments.
+/// SAFETY: libc passes a readable argv array for argc entries.
+extern c fn ViewerMain(argc i32, argv *const NativeText)
+i32 as fotone_viewer_main {
+    const count = usize.From(argc) else { return 1 }
+    // SAFETY: the arguments and callback state survive the event loop.
+    unsafe {
+        const raw = viewerAlloc(sizeOf<Viewer>())
+        const state = pointerCast<*Viewer>(raw)
+        parseArgs(state, count, argv)
+        const id = (*state).App
+        const app = viewerApp(if isNull(id) {
+            cString("dev.sinty.FotoneViewer")
+        } else { id }, 32)
+        const activate extern c fn(*void, *Viewer) void = ViewerActivate
+        discard viewerConnect(app, cString("activate"),
+            pointerCast<extern c fn() void>(activate), state, null<*void>(), 0)
+        const status = viewerRun(app, 0, null<*const NativeText>())
+        viewerUnref(app)
+        viewerFree(raw)
+        return status
+    }
+}

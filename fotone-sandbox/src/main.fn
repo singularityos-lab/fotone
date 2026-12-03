@@ -4,14 +4,6 @@ import std.format as format
 import std.io as io
 import std.text as text
 
-extern c fn noNewPrivileges() i32 as fotone_no_new_privs
-extern c fn installFilter() i32 as fotone_seccomp
-extern c fn commandAlloc(size usize) **u8 as fotone_command_alloc
-extern c fn commandSet(argv **u8, index usize, value String) i32
-    as fotone_command_set
-extern c fn commandExec(argv **u8) i32 as fotone_command_exec
-extern c fn commandFree(argv **u8) void as fotone_command_free
-
 fn usage() i32 {
     // A diagnostic cannot change the exit status.
     discard io.WriteStderrText(

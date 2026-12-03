@@ -1,0 +1,91 @@
+package fotone.hooks
+
+fn vaStartWidth(data *const u8, size usize) usize {
+    if size < 3 { return 0 }
+    // SAFETY: size covers the first three bytes and bounds the fourth byte.
+    unsafe {
+        if *data != 0 || *(data + 1) != 0 { return 0 }
+        if *(data + 2) == 1 { return 3 }
+        if size >= 4 && *(data + 2) == 0 && *(data + 3) == 1 { return 4 }
+        return 0
+    }
+}
+
+fn nextVaStart(data *const u8, size usize, from usize) usize {
+    var position = from
+    // SAFETY: each attempt borrows only the remaining input range.
+    unsafe {
+        while position < size {
+            if vaStartWidth(data + position, size - position) != 0 {
+                return position
+            }
+            position += 1
+        }
+    }
+    size
+}
+
+/// A NAL payload range and the next scan position.
+@layout(c)
+struct VaNalRange {
+    /// First payload byte after the start code.
+    Begin usize
+    /// First trailing separator byte, or the end of input.
+    End usize
+    /// Start position for the next scan.
+    Next usize
+}
+
+/// Locate and trim the next Annex B unit.
+/// SAFETY: stream borrows size readable bytes for the call.
+extern c fn NextVaNal(
+    stream *const u8,
+    size usize,
+    from usize,
+    &out VaNalRange
+) bool as fotone_va_next_nal {
+    const marker = nextVaStart(stream, size, from)
+    if marker >= size {
+        out = VaNalRange { Begin = size End = size Next = size }
+        return false
+    }
+    // SAFETY: marker identifies a complete start code in the stream.
+    unsafe {
+        const begin = marker + vaStartWidth(stream + marker, size - marker)
+        const next = nextVaStart(stream, size, begin)
+        var end = next
+        while end > begin {
+            if *(stream + end - 1) != 0 { break }
+            end -= 1
+        }
+        out = VaNalRange { Begin = begin End = end Next = next }
+    }
+    true
+}
+
+fn parameterSetMask(kind u8) u8 {
+    if kind == 7 { return 1 }
+    if kind == 8 { return 2 }
+    0
+}
+
+/// Check that a coded buffer includes both sequence and picture parameters.
+/// SAFETY: stream borrows size readable bytes for the call.
+extern c fn VaHasParameterSets(stream *const u8, size usize) bool
+as fotone_vaenc_has_parameter_sets {
+    var found u8 = 0
+    var index usize = 0
+    // SAFETY: each start code and its payload byte are checked before reading.
+    unsafe {
+        while index < size {
+            const marker = nextVaStart(stream, size, index)
+            if size - marker < 4 { break }
+            const payload = marker + vaStartWidth(stream + marker,
+                size - marker)
+            if payload == size { break }
+            found = found | parameterSetMask(*(stream + payload) & 31)
+            index = payload + 1
+        }
+    }
+    found == 3
+}

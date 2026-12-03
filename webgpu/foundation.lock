@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.webgpu 0.1.0
+target linux
+native c fotone_webgpu - sha256:37747bce1017d6dc44a8decb35911f032dcb25575dbfcd6eddb778a0655255b1

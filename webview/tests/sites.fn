@@ -1,0 +1,84 @@
+package fotone.webview
+
+import std.text as text
+
+fn matchesSiteTest(domain *const u8, host *const u8) bool {
+    matchesDomain(domain, nativeStringLength(domain),
+        host, nativeStringLength(host))
+}
+
+test "domains cover their subdomains only" {
+    // SAFETY: the inputs are complete terminated strings.
+    unsafe {
+        const base = cString("spotify.com")
+        const sub = cString("open.spotify.com")
+        expect(matchesSiteTest(base, sub))
+        expect(matchesSiteTest(base, cString("Spotify.com")))
+        expect(!matchesSiteTest(base, cString("notspotify.com")))
+        expect(!matchesSiteTest(sub, base))
+        expect(!matchesSiteTest(base, cString(".spotify.com")))
+    }
+}
+
+test "agent names follow the running architecture" {
+    if !text.Contains(agentFor("chrome", "x86_64"), "Linux x86_64)") {
+        fail("Chrome arch")
+    }
+    if !text.Contains(agentFor("chromeos", "aarch64"), "CrOS aarch64 ") {
+        fail("CrOS arch")
+    }
+    if !text.Equal(agentFor("Custom/1.0", "x86_64"), "Custom/1.0") {
+        fail("custom agent")
+    }
+}
+
+test "autoplay names map to website policies" {
+    if autoplayFor("allow") != 1 { fail("allow") }
+    if autoplayFor("muted") != 2 { fail("muted") }
+    if autoplayFor("deny") != 3 { fail("deny") }
+    if autoplayFor("loud") != 0 { fail("unknown autoplay") }
+}
+
+test "a site entry compiles agent, autoplay and typed settings in place" {
+    const rules = ruleArray(ReleaseSiteRule)
+    const source = "{\"sites\":[12,{\"domains\":[\"teams.microsoft.com\"]," +
+        "\"user-agent\":\"chrome\"," +
+        "\"autoplay\":\"muted\",\"settings\":{\"enable-webgl\":false," +
+        "\"default-font-size\":18," +
+        "\"default-font-family\":\"Serif\",\"ignored\":[1]}}]}"
+    expect(loadSiteTable(rules, source, 1, "x86_64"))
+    expect(ptrArrayLength(rules) == 1)
+    // SAFETY: the lookup returns a record owned by the live rule array.
+    unsafe {
+        const site = lookupSite(rules, cString("teams.microsoft.com"), 19)
+        expect(siteID(site) == 1048578)
+        expect(siteID(lookupSite(rules, cString("example.org"), 11)) == 0)
+        expect((*site).Autoplay == 2)
+        const agent = (*site).Agent
+        expect(text.Equal(copyNativeText(agent, nativeStringLength(agent)),
+            agentFor("chrome", "x86_64")))
+        const properties = (*site).Settings
+        expect(ptrArrayLength(properties) == 3)
+        var index usize = 0
+        while index < 3 {
+            const slot = ptrArrayAt(properties, index)
+            const item = *pointerCast<*SiteProperty>(slot)
+            if item.Kind == 20 {
+                expect(devtoolsCompare(item.Name, cString("enable-webgl")) == 0)
+                expect(item.Number == 0)
+            }
+            if item.Kind == 28 {
+                expect(devtoolsCompare(item.Name,
+                    cString("default-font-size")) == 0)
+                expect(item.Number == 18)
+            }
+            if item.Kind == 64 {
+                expect(devtoolsCompare(item.Name,
+                    cString("default-font-family")) == 0)
+                expect(devtoolsCompare(item.Data, cString("Serif")) == 0)
+            }
+            index += 1
+        }
+    }
+    ruleArrayFree(rules)
+}

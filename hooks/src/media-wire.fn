@@ -1,0 +1,251 @@
+package fotone.hooks
+
+/// Fixed header of one media daemon datagram.
+@layout(c)
+struct MediaHead {
+    /// Message kind.
+    Kind u32
+    /// Payload size in bytes.
+    Size u32
+}
+
+/// Native vector for sendmsg and recvmsg.
+@layout(c)
+struct MediaVector {
+    /// Borrowed start of the buffer.
+    Data *const u8
+    /// Number of bytes.
+    Length usize
+}
+
+/// Linux msghdr for the media daemon transport.
+@layout(c)
+struct MediaMessage {
+    /// Optional socket address.
+    Name *void
+    /// Socket address length.
+    NameLength u32
+    /// Vector array.
+    Vectors *void
+    /// Number of vectors.
+    VectorCount usize
+    /// Aligned ancillary buffer.
+    Control *void
+    /// Ancillary buffer capacity or returned size.
+    ControlLength usize
+    /// Received flags.
+    Flags i32
+}
+
+/// Received message with one transferred descriptor at most.
+@layout(c)
+struct MediaReceived {
+    /// Message kind.
+    Kind u32
+    /// First donated descriptor or -1.
+    Fd i32
+    /// Payload bytes in the original buffer.
+    Length usize
+}
+
+extern c fn sendMediaMessage(fd i32, &message MediaMessage, flags i32) isize
+as sendmsg
+extern c fn readMediaMessage(fd i32, &message MediaMessage, flags i32) isize
+as recvmsg
+extern c fn mediaSocket(family i32, kind i32, protocol i32) i32 as socket
+extern c fn mediaConnect(fd i32, address *const void, size u32) i32 as connect
+
+fn mediaErrorSlot() *i32 {
+    // SAFETY: Linux libc exports this no-argument thread-local accessor.
+    unsafe {
+        const lookup = cacheSymbol(null<*void>(), cString("__errno_location"))
+        if isNull(lookup) { return null<*i32>() }
+        const current = pointerCast<extern c fn() *i32>(lookup)
+        return current()
+    }
+}
+
+fn mediaInterrupted(result isize, errorSlot *i32) bool {
+    // SAFETY: errorSlot belongs to the calling thread.
+    unsafe { return result < 0 && !isNull(errorSlot) && *errorSlot == 4 }
+}
+
+fn sendPreparedMedia(fd i32, vectors *void, count usize, &head [MediaHead])
+bool {
+    // SAFETY: the first vector is writable. Remaining vectors borrow payload.
+    unsafe {
+        const first = pointerCast<*MediaVector>(vectors)
+        *first = MediaVector { Data = pointerCast<*const u8>(head.pointer)
+            Length = 8 }
+        const none = null<*void>()
+        var message = MediaMessage { Name = none NameLength = 0
+            Vectors = vectors VectorCount = count Control = none
+            ControlLength = 0 Flags = 0 }
+        const errorSlot = mediaErrorSlot()
+        var result = sendMediaMessage(fd, &message, 16384)
+        while mediaInterrupted(result, errorSlot) {
+            result = sendMediaMessage(fd, &message, 16384)
+        }
+        return result >= 0
+    }
+}
+
+/// Send one header and the supplied payload buffers.
+/// SAFETY: vectors has count native records. Slot zero is writable.
+extern c fn SendMediaPacket(
+    fd i32,
+    kind u32,
+    size u32,
+    vectors *void,
+    count usize
+) bool as fotone_media_packet_send {
+    var head [1]MediaHead = [MediaHead { Kind = kind Size = size }]
+    sendPreparedMedia(fd, vectors, count, &head)
+}
+
+fn closeMediaDescriptor(fd i32) void {
+    if fd >= 0 { closeProc(fd) }
+}
+
+fn mediaDescriptors(control *const u8, size usize) i32 {
+    if size < 16 { return -1 }
+    // SAFETY: recvmsg supplied an aligned ancillary buffer of this size.
+    unsafe {
+        const count = usize.From(cacheWord(control, 8))
+        if count < 16 || count > size { return -1 }
+        if cacheWord(control + 8, 4) != 1 || cacheWord(control + 12, 4) != 1 {
+            return -1
+        }
+        var index usize = 16
+        var first i32 = -1
+        while index + 4 <= count {
+            const raw = cacheWord(control + index, 4)
+            const fd = i32.From(raw) else { return first }
+            if index == 16 { first = fd }
+            else { closeMediaDescriptor(fd) }
+            index += 4
+        }
+        return first
+    }
+}
+
+fn checkMediaPacket(
+    buffer *const u8,
+    size usize,
+    receivedFd i32,
+    &out MediaReceived
+) bool {
+    if size < 8 {
+        closeMediaDescriptor(receivedFd)
+        return false
+    }
+    // SAFETY: a full eight-byte header is available.
+    unsafe {
+        const kind = cacheWord(buffer, 4)
+        if kind == 0 || kind > 13 {
+            closeMediaDescriptor(receivedFd)
+            out = MediaReceived { Kind = 3 Fd = -1 Length = 0 }
+            return true
+        }
+        if usize.From(cacheWord(buffer + 4, 4)) != size - 8 {
+            closeMediaDescriptor(receivedFd)
+            return false
+        }
+        const parsed = u32.From(kind) else { return false }
+        out = MediaReceived { Kind = parsed Fd = receivedFd Length = size - 8 }
+        return true
+    }
+}
+
+fn receivePreparedMedia(
+    fd i32,
+    capacity usize,
+    &vectors [MediaVector],
+    &ancillary [u64],
+    &out MediaReceived
+) bool {
+    // SAFETY: vectors and ancillary stay live through the native receive.
+    unsafe {
+        const none = null<*void>()
+        const control = pointerCast<*u8>(ancillary.pointer)
+        var message = MediaMessage { Name = none NameLength = 0
+            Vectors = vectors.pointer VectorCount = 1 Control = control
+            ControlLength = 64 Flags = 0 }
+        const errorSlot = mediaErrorSlot()
+        var received = readMediaMessage(fd, &message, 1073741824)
+        while mediaInterrupted(received, errorSlot) {
+            received = readMediaMessage(fd, &message, 1073741824)
+        }
+        const size = usize.From(received) else { return false }
+        const receivedFd = mediaDescriptors(control, message.ControlLength)
+        if size > capacity {
+            closeMediaDescriptor(receivedFd)
+            return false
+        }
+        const buffer = (*vectors.pointer).Data
+        return checkMediaPacket(buffer, size, receivedFd, &out)
+    }
+}
+
+/// Receive and validate one daemon frame and its optional file descriptor.
+/// SAFETY: buffer borrows capacity writable bytes for the whole call.
+extern c fn ReceiveMediaPacket(
+    fd i32,
+    buffer *u8,
+    capacity usize,
+    &out MediaReceived
+) bool as fotone_media_packet_receive {
+    const target = MediaVector { Data = buffer Length = capacity }
+    var vectors [1]MediaVector = [target]
+    var ancillary [8]u64 = [0, 0, 0, 0, 0, 0, 0, 0]
+    receivePreparedMedia(fd, capacity, &vectors, &ancillary, &out)
+}
+
+/// Borrowed path prefix and optional conventional media daemon name.
+struct MediaSocketPath {
+    /// NUL-terminated environment source.
+    Prefix *const u8
+    /// Append the conventional media socket filename.
+    Default bool
+}
+
+fn mediaSocketPath() MediaSocketPath {
+    // SAFETY: the environment remains unchanged throughout this connection.
+    unsafe {
+        const explicit = cacheEnvironment(cString("SINTY_MEDIAD_SOCKET"))
+        if !isNull(explicit) {
+            return MediaSocketPath { Prefix = explicit Default = false }
+        }
+        return MediaSocketPath {
+            Prefix = cacheEnvironment(cString("XDG_RUNTIME_DIR")) Default = true
+        }
+    }
+}
+
+fn connectMediaPath(path MediaSocketPath, &raw [u64]) i32 {
+    if isNull(path.Prefix) { return -1 }
+    const length = cacheStringLength(path.Prefix)
+    const suffix usize = if path.Default { 18 } else { 0 }
+    if length >= 108 - suffix { return -1 }
+    // SAFETY: a zeroed sockaddr_un has 108 writable path bytes.
+    unsafe {
+        const address = pointerCast<*u8>(raw.pointer)
+        *address = 1
+        discard copyHookBytes(address + 2, path.Prefix, length)
+        if path.Default {
+            discard copyHookBytes(address + 2 + length,
+                cString("/sinty-mediad.sock"), suffix)
+        }
+        const fd = mediaSocket(1, 5 | 524288, 0)
+        if fd < 0 { return -1 }
+        if mediaConnect(fd, address, 110) == 0 { return fd }
+        closeProc(fd)
+        return -1
+    }
+}
+
+/// Connect to the per-user SOCK_SEQPACKET media daemon.
+extern c fn ConnectMediaSocket() i32 as fotone_media_socket_connect {
+    var raw [14]u64 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    connectMediaPath(mediaSocketPath(), &raw)
+}

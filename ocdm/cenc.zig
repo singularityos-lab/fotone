@@ -3,7 +3,7 @@ const Aes128 = std.crypto.core.aes.Aes128;
 
 pub const Mode = enum { ctr, cbcs };
 
-pub const Subsample = struct {
+pub const Subsample = extern struct {
     clear: u32,
     encrypted: u32,
 };
@@ -41,61 +41,36 @@ const Ctr = struct {
     }
 };
 
-fn cbcRun(ctx: anytype, iv: *[16]u8, data: []u8, pattern: Pattern) void {
-    const blocks = data.len / 16;
-    var b: usize = 0;
-    const cycle = pattern.crypt + pattern.skip;
-    while (b < blocks) : (b += 1) {
-        if (cycle != 0 and pattern.crypt != 0 and (b % cycle) >= pattern.crypt) continue;
-        const block = data[b * 16 ..][0..16];
-        var saved: [16]u8 = undefined;
-        @memcpy(&saved, block);
-        var out: [16]u8 = undefined;
-        ctx.decrypt(&out, block);
-        for (&out, iv) |*o, v| o.* ^= v;
-        @memcpy(block, &out);
-        iv.* = saved;
-    }
-}
+const Sample = extern struct {
+    key: [*]const u8,
+    iv: [*]const u8,
+    iv_size: usize,
+    data: [*]u8,
+    size: usize,
+    subs: [*]const Subsample,
+    count: usize,
+    crypt: u32,
+    skip: u32,
+};
 
-pub fn decrypt(mode: Mode, key: [16]u8, iv_in: []const u8, data: []u8, subsamples: []const Subsample, pattern: Pattern) !void {
-    var iv: [16]u8 = .{0} ** 16;
-    if (iv_in.len != 8 and iv_in.len != 16) return error.BadIv;
-    @memcpy(iv[0..iv_in.len], iv_in);
-    const whole = [_]Subsample{.{ .clear = 0, .encrypted = @intCast(data.len) }};
-    const list = if (subsamples.len == 0) whole[0..] else subsamples;
-    var total: usize = 0;
-    for (list) |s| total += @as(usize, s.clear) + s.encrypted;
-    if (total > data.len) return error.BadSubsamples;
-    switch (mode) {
-        .ctr => {
-            var s: Ctr = .{ .ctx = Aes128.initEnc(key), .counter = iv };
-            var at: usize = 0;
-            for (list) |sub| {
-                at += sub.clear;
-                s.apply(data[at..][0..sub.encrypted]);
-                at += sub.encrypted;
-            }
-        },
-        .cbcs => {
-            const ctx = Aes128.initDec(key);
-            var at: usize = 0;
-            for (list) |sub| {
-                at += sub.clear;
-                var chain = iv;
-                cbcRun(ctx, &chain, data[at..][0..sub.encrypted], pattern);
-                at += sub.encrypted;
-            }
-        },
+extern fn fotone_ocdm_decrypt_sample(*const Sample, c_int) c_int;
+extern fn fotone_ocdm_parse_subsamples([*]const u8, usize, usize, [*]Subsample, usize) c_int;
+
+pub fn decrypt(mode: Mode, key: [16]u8, iv: []const u8, data: []u8, subs: []const Subsample, pattern: Pattern) !void {
+    const sample: Sample = .{
+        .key = &key, .iv = iv.ptr, .iv_size = iv.len, .data = data.ptr, .size = data.len,
+        .subs = subs.ptr, .count = subs.len, .crypt = pattern.crypt, .skip = pattern.skip,
+    };
+    switch (fotone_ocdm_decrypt_sample(&sample, @intFromEnum(mode))) {
+        0 => {},
+        1 => return error.BadIv,
+        else => return error.BadSubsamples,
     }
 }
 
 pub fn parseSubsamples(raw: []const u8, count: usize, out: []Subsample) ![]Subsample {
-    if (count > out.len or raw.len < count * 6) return error.BadSubsamples;
-    for (0..count) |i| {
-        const p = raw[i * 6 ..][0..6];
-        out[i] = .{ .clear = std.mem.readInt(u16, p[0..2], .big), .encrypted = std.mem.readInt(u32, p[2..6], .big) };
-    }
+    if (fotone_ocdm_parse_subsamples(raw.ptr, raw.len, count, out.ptr, out.len) != 0)
+        return error.BadSubsamples;
     return out[0..count];
 }
 

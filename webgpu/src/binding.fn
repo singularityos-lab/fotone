@@ -1,0 +1,316 @@
+package fotone.webgpu
+
+fn bindingCount(entries *const void, count usize) usize {
+    if isNull(entries) { return 0 }
+    count
+}
+
+fn allocateBindingEntries(count usize, width usize) *void {
+    // SAFETY: the checked allocation size fits the native size type.
+    unsafe {
+        if count > 18446744073709551615 / width { return null<*void>() }
+        return allocateBlock(count * width)
+    }
+}
+
+fn lookupBindingView(nativeView *void, texture *void) *void {
+    // SAFETY: WebKit keeps both handles live through descriptor conversion.
+    unsafe {
+        if !isNull(nativeView) || isNull(texture) { return nativeView }
+        const symbol = requiredBufferSymbol(cString("wgpuTextureCreateView"))
+        const create = pointerCast<extern c fn(*void, *void) *void>(symbol)
+        return create(texture, null<*void>())
+    }
+}
+
+fn releaseBindingView(nativeView *void, created *void) void {
+    // SAFETY: a created view holds one native reference until this release.
+    unsafe {
+        if !isNull(nativeView) || isNull(created) { return }
+        const symbol = requiredBufferSymbol(cString("wgpuTextureViewRelease"))
+        const release = pointerCast<extern c fn(*void) void>(symbol)
+        release(created)
+    }
+}
+
+fn bindingLayoutEntry(
+    value WebKitBindGroupLayoutEntry
+) DawnBindGroupLayoutEntry {
+    // SAFETY: the unchained ABI structs require null chain pointers.
+    unsafe {
+        const chain = null<*void>()
+        return DawnBindGroupLayoutEntry {
+            NextInChain = chain Binding = value.Binding
+            Visibility = u64.From(value.Visibility) BindingArraySize = 0
+            Buffer = DawnBufferBindingLayout {
+                NextInChain = chain
+                Type = convertBufferBindingType(value.Buffer.Type)
+                HasDynamicOffset = value.Buffer.HasDynamicOffset
+                MinBindingSize = value.Buffer.MinBindingSize
+            }
+            Sampler = DawnSamplerBindingLayout {
+                NextInChain = chain
+                Type = convertSamplerBindingType(value.Sampler.Type)
+            }
+            Texture = DawnTextureBindingLayout {
+                NextInChain = chain
+                SampleType = convertTextureSampleType(value.Texture.SampleType)
+
+
+                ViewDimension = convertTextureViewDimension(
+                    value.Texture.ViewDimension
+                )
+                Multisampled = value.Texture.Multisampled
+            }
+            StorageTexture = DawnStorageTextureBindingLayout {
+                NextInChain = chain
+
+
+                Access = convertStorageTextureAccess(
+                    value.StorageTexture.Access
+                )
+                Format = dawnTextureFormat(value.StorageTexture.Format)
+
+
+                ViewDimension = convertTextureViewDimension(
+                    value.StorageTexture.ViewDimension
+                )
+            }
+        }
+    }
+}
+
+/// Convert the WebKit binding layouts and create the native layout.
+/// SAFETY: the device facade and the counted WebKit record are live.
+extern c fn DeviceCreateBindGroupLayout(
+    device *void,
+    desc *WebKitBindGroupLayoutDescriptor
+) *void as wgpuDeviceCreateBindGroupLayout {
+    // SAFETY: converted entries remain live until Dawn finishes reading them.
+    unsafe {
+        const value = *desc
+        const count = bindingCount(value.Entries, value.EntryCount)
+        const storage = allocateBindingEntries(
+            count, sizeOf<DawnBindGroupLayoutEntry>()
+        )
+        if count != 0 && isNull(storage) { return null<*void>() }
+        const entries = pointerCast<*DawnBindGroupLayoutEntry>(storage)
+        const source = pointerCast<*const WebKitBindGroupLayoutEntry>(
+            value.Entries
+        )
+        var index usize = 0
+        while index < count {
+            *(entries + index) = bindingLayoutEntry(*(source + index))
+            index += 1
+        }
+        var native = DawnBindGroupLayoutDescriptor {
+            NextInChain = null<*void>() Label = dawnText(value.Label)
+            EntryCount = count Entries = storage
+        }
+        const name = cString("wgpuDeviceCreateBindGroupLayout")
+        const create = pointerCast<extern c fn(
+            *void, &DawnBindGroupLayoutDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        const result = create(bufferNativeDevice(device), &native)
+        releaseBlock(storage)
+        return result
+    }
+}
+
+/// Convert WebKit resources and create the native bind group.
+/// SAFETY: the device facade and WebKit resource handles are borrowed.
+extern c fn DeviceCreateBindGroup(
+    device *void,
+    desc *WebKitBindGroupDescriptor
+) *void as wgpuDeviceCreateBindGroup {
+    // SAFETY: temporary views and descriptor entries outlive creation.
+    unsafe {
+        const value = *desc
+        const count = bindingCount(value.Entries, value.EntryCount)
+        const storage = allocateBindingEntries(
+            count, sizeOf<DawnBindGroupEntry>()
+        )
+        if count != 0 && isNull(storage) { return null<*void>() }
+        const entries = pointerCast<*DawnBindGroupEntry>(storage)
+        const source = pointerCast<*const WebKitBindGroupEntry>(value.Entries)
+        var index usize = 0
+        while index < count {
+            const item = *(source + index)
+            *(entries + index) = DawnBindGroupEntry {
+                NextInChain = null<*void>() Binding = item.Binding
+                Buffer = NativeBuffer(pointerCast<*GPUBuffer>(item.Buffer))
+                Offset = item.Offset Size = item.Size Sampler = item.Sampler
+                TextureView = lookupBindingView(item.TextureView, item.Texture)
+            }
+            index += 1
+        }
+        var native = DawnBindGroupDescriptor {
+            NextInChain = null<*void>() Label = dawnText(value.Label)
+            Layout = value.Layout EntryCount = count Entries = storage
+        }
+        const name = cString("wgpuDeviceCreateBindGroup")
+        const create = pointerCast<extern c fn(
+            *void, &DawnBindGroupDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        const result = create(bufferNativeDevice(device), &native)
+        index = 0
+        while index < count {
+            const item = *(source + index)
+            const converted = *(entries + index)
+            releaseBindingView(item.TextureView, converted.TextureView)
+            index += 1
+        }
+        releaseBlock(storage)
+        return result
+    }
+}
+
+/// Dawn does not update imported external textures through this hook.
+/// SAFETY: neither argument is dereferenced.
+extern c fn BindGroupUpdateExternalTextures(group *void, texture *void)
+    bool as wgpuBindGroupUpdateExternalTextures {
+    false
+}
+
+/// Importing external textures is unavailable in this backend.
+/// SAFETY: neither argument is dereferenced.
+extern c fn DeviceImportExternalTexture(device *void, desc *void)
+    *void as wgpuDeviceImportExternalTexture {
+    // SAFETY: an unsupported native import returns an empty handle.
+    unsafe { return null<*void>() }
+}
+
+/// External texture handles have no native reference.
+/// SAFETY: the argument is not dereferenced.
+extern c fn ExternalTextureReference(texture *void)
+    void as wgpuExternalTextureReference {}
+
+/// External texture handles have no native reference.
+/// SAFETY: the argument is not dereferenced.
+extern c fn ExternalTextureRelease(texture *void)
+    void as wgpuExternalTextureRelease {}
+
+/// No supported native external texture is available.
+/// SAFETY: the argument is not dereferenced.
+extern c fn ExternalTextureIsValid(
+    texture *void
+) u32 as wgpuExternalTextureIsValid {
+    0
+}
+
+/// External texture destruction has no native operation.
+/// SAFETY: the argument is not dereferenced.
+extern c fn ExternalTextureDestroy(texture *void)
+    void as wgpuExternalTextureDestroy {}
+
+/// External texture restoration has no native operation.
+/// SAFETY: the argument is not dereferenced.
+extern c fn ExternalTextureUndestroy(texture *void)
+    void as wgpuExternalTextureUndestroy {}
+
+/// External texture updates have no native operation.
+/// SAFETY: neither argument is dereferenced.
+extern c fn ExternalTextureUpdate(texture *void, source *void)
+    void as wgpuExternalTextureUpdate {}
+
+/// Optional WebKit WTF vector of dynamic binding offsets.
+@layout(c)
+struct DynamicOffsets {
+    /// Borrowed backing storage.
+    Values *const u32
+    /// Capacity of the native vector.
+    Capacity u32
+    /// Current vector length.
+    Length u32
+    /// Whether a vector was supplied.
+    Engaged bool
+}
+
+fn setDynamicBindings(
+    symbol *const u8,
+    encoder *void,
+    index u32,
+    group *void,
+    offsets *DynamicOffsets
+) void {
+    // SAFETY: the live encoder borrows the vector through the native call.
+    unsafe {
+        var count usize = 0
+        var entries = null<*const u32>()
+        if !isNull(offsets) {
+            const value = *offsets
+            if value.Engaged && value.Length != 0 && !isNull(value.Values) {
+                count = usize.From(value.Length)
+                entries = value.Values
+            }
+        }
+        const set = pointerCast<extern c fn(
+            *void, u32, *void, usize, *const u32
+        ) void>(requiredBufferSymbol(symbol))
+        set(encoder, index, group, count, entries)
+    }
+}
+
+/// Set a compute pass binding group with optional WebKit offsets.
+/// SAFETY: encoder, group and any supplied vector stay live.
+extern c fn ComputePassSetBindGroup(
+    encoder *void,
+    index u32,
+    group *void,
+    offsets *DynamicOffsets
+) void as wgpuComputePassEncoderSetBindGroup {
+    // SAFETY: the symbol names a pinned Dawn function for a compute pass.
+    unsafe {
+        const name = cString("wgpuComputePassEncoderSetBindGroup")
+        setDynamicBindings(name, encoder, index, group, offsets)
+    }
+}
+
+/// Set a render pass binding group with optional WebKit offsets.
+/// SAFETY: encoder, group and any supplied vector stay live.
+extern c fn RenderPassSetBindGroup(
+    encoder *void,
+    index u32,
+    group *void,
+    offsets *DynamicOffsets
+) void as wgpuRenderPassEncoderSetBindGroup {
+    // SAFETY: the symbol names a pinned Dawn function for a render pass.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderSetBindGroup")
+        setDynamicBindings(name, encoder, index, group, offsets)
+    }
+}
+
+/// Set a render bundle binding group with counted native offsets.
+/// SAFETY: encoder, group and any supplied offsets stay live.
+extern c fn RenderBundleSetBindGroup(
+    encoder *void,
+    index u32,
+    group *void,
+    count usize,
+    entries *const u32
+) void as wgpuRenderBundleEncoderSetBindGroup {
+    // SAFETY: the offsets are borrowed until the native call returns.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderSetBindGroup")
+        const set = pointerCast<extern c fn(
+            *void, u32, *void, usize, *const u32
+        ) void>(requiredBufferSymbol(name))
+        set(encoder, index, group, count, entries)
+    }
+}
+
+/// Set a render bundle binding group with optional WebKit offsets.
+/// SAFETY: encoder, group and any supplied vector stay live.
+extern c fn RenderBundleSetDynamicBindGroup(
+    encoder *void,
+    index u32,
+    group *void,
+    offsets *DynamicOffsets
+) void as wgpuRenderBundleEncoderSetBindGroupWithDynamicOffsets {
+    // SAFETY: the symbol names a pinned Dawn function for a render bundle.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderSetBindGroup")
+        setDynamicBindings(name, encoder, index, group, offsets)
+    }
+}

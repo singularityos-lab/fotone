@@ -1,0 +1,310 @@
+package fotone.webview
+
+/// Files and generated worker page served for one installed extension.
+struct ExtensionResource {
+    /// Owned absolute extension directory.
+    Root *const u8
+    /// Optional owned GString holding the worker path.
+    Worker *void
+    /// Whether the worker script uses ES modules.
+    Module bool
+}
+
+extern c fn extensionURI(request *void) *const u8
+as webkit_uri_scheme_request_get_uri
+extern c fn extensionURIPath(uri *void) *const u8 as g_uri_get_path
+extern c fn extensionKind(
+    path *const u8,
+    bytes *const u8,
+    length usize,
+    uncertain *void
+) *u8 as g_content_type_guess
+extern c fn extensionMime(kind *const u8) *u8 as g_content_type_get_mime_type
+extern c fn extensionTakeBytes(bytes *void, length usize)
+*void as g_bytes_new_take
+extern c fn extensionByteStream(bytes *void) *void
+as g_memory_input_stream_new_from_bytes
+
+extern c fn extensionContextType() usize as webkit_web_context_get_type
+extern c fn extensionDefaultContext() *void as webkit_web_context_get_default
+extern c fn extensionSecurity(context *void) *void
+as webkit_web_context_get_security_manager
+extern c fn extensionSecure(security *void, scheme *const u8)
+void as webkit_security_manager_register_uri_scheme_as_secure
+extern c fn extensionCors(security *void, scheme *const u8)
+void as webkit_security_manager_register_uri_scheme_as_cors_enabled
+extern c fn extensionRegisterScheme(
+    context *void,
+    scheme *const u8,
+    callback extern c fn(*void, *void) void,
+    contextData *void,
+    destroy *void
+) void as webkit_web_context_register_uri_scheme
+
+fn extensionSeparator(char u8) bool {
+    char == 47 || char == 92
+}
+
+fn extensionParentSegment(path *const u8, start usize, end usize) bool {
+    // SAFETY: the two segment bytes are read only when both exist.
+    unsafe {
+        if end - start != 2 return false
+        return *(path + start) == 46 && *(path + (start + 1)) == 46
+    }
+}
+
+fn extensionSegmentEnd(path *const u8, start usize, length usize) usize {
+    // SAFETY: the loop only reads bytes within the specified range.
+    unsafe {
+        var index = start
+        while index < length {
+            if extensionSeparator(*(path + index)) return index
+            index += 1
+        }
+        return length
+    }
+}
+
+fn extensionSegmentsSafe(path *const u8, length usize) bool {
+    var start usize = 0
+    while start < length {
+        const end = extensionSegmentEnd(path, start, length)
+        if extensionParentSegment(path, start, end) return false
+        if end == length return true
+        start = end + 1
+    }
+    true
+}
+
+/// Check that a resource path is relative and has no parent segment.
+/// SAFETY: path borrows length readable bytes.
+extern c fn ExtensionPathSafe(path *const u8, length usize)
+bool as fotone_extension_path_safe {
+    // SAFETY: the first byte is only read after the empty check.
+    unsafe {
+        if length == 0 || *path == 47 return false
+        return extensionSegmentsSafe(path, length)
+    }
+}
+
+fn extensionWorkerPage(request *void, resource *ExtensionResource) void {
+    // SAFETY: the worker is an owned GString and serves a generated page.
+    unsafe {
+        const worker = (*resource).Worker
+        if isNull(worker) {
+            devtoolsNotFound(request)
+            return
+        }
+        const page = newRuleBuffer()
+        ruleRaw(page, cString("<!doctype html><meta charset=\"utf-8\">"))
+        ruleRaw(page, cString("<script src=\"/"))
+        ruleCopy(page, worker)
+        ruleByte(page, 34)
+        if (*resource).Module { ruleRaw(page, cString(" type=\"module\"")) }
+        ruleRaw(page, cString("></script>"))
+        const length = (*pointerCast<*RuleBuffer>(page)).Length
+        const signed = i64.From(length) else {
+            ReleaseRuleBuffer(page)
+            devtoolsNotFound(request)
+            return
+        }
+        const bytes = extensionTakeBytes(devtoolsFreeString(page, 0), length)
+        const stream = extensionByteStream(bytes)
+        devtoolsUnrefBytes(bytes)
+        devtoolsFinishAsset(request, stream, signed, cString("text/html"))
+        nativeUnref(stream)
+    }
+}
+
+fn extensionFinishFile(
+    request *void,
+    file *void,
+    stream *void,
+    full *const u8,
+    relative *const u8
+) void {
+    // SAFETY: the file path and stream remain live while WebKit takes them.
+    unsafe {
+        const size = devtoolsFileSize(file)
+        if nativeEndsWith(relative, cString(".js")) != 0 ||
+            nativeEndsWith(relative, cString(".mjs")) != 0 {
+            devtoolsFinishAsset(request, stream, size,
+                cString("text/javascript"))
+            return
+        }
+        const kind = extensionKind(full, null<*const u8>(), 0, null<*void>())
+        const mime = extensionMime(kind)
+        devtoolsFinishAsset(request, stream, size, mime)
+        nativeFree(pointerCast<*void>(mime))
+        nativeFree(pointerCast<*void>(kind))
+    }
+}
+
+fn extensionAsset(
+    request *void,
+    resource *ExtensionResource,
+    path *const u8
+) void {
+    // SAFETY: path and the extension root are borrowed C strings.
+    unsafe {
+        const background = cString("/_generated_background_page.html")
+        if devtoolsCompare(path, background) == 0 {
+            extensionWorkerPage(request, resource)
+            return
+        }
+        var relative = path
+        if *path == 47 { relative = path + 1 }
+        if !ExtensionPathSafe(relative, devtoolsLength(relative)) {
+            devtoolsNotFound(request)
+            return
+        }
+        const full = nativePath((*resource).Root, relative, null<*const u8>())
+        const file = devtoolsFile(full)
+        var failure = DevtoolsError { Error = null<*void>() }
+        const stream = devtoolsOpenFile(file, null<*void>(), &failure)
+        if isNull(stream) {
+            devtoolsNotFound(request)
+        } else {
+            extensionFinishFile(request, file, stream, full, relative)
+            nativeUnref(stream)
+        }
+        if !isNull(failure.Error) { devtoolsFreeError(failure.Error) }
+        nativeUnref(file)
+        nativeFree(full)
+    }
+}
+
+fn extensionResource(table *void, host *const u8) *ExtensionResource {
+    // SAFETY: the table writes only a borrowed entry, if the key exists.
+    unsafe {
+        var found = FrameError { Value = null<*void>() }
+        discard storageLookupValue(table, host, null<*void>(), &found)
+        return pointerCast<*ExtensionResource>(found.Value)
+    }
+}
+
+fn extensionServeURI(request *void, table *void, uri *void) void {
+    const host = permissionHost(uri)
+    const path = extensionURIPath(uri)
+    // SAFETY: the URI owns both borrowed strings through this call.
+    unsafe {
+        if !isNull(host) && !isNull(path) {
+            const resource = extensionResource(table, host)
+            if !isNull(resource) {
+                extensionAsset(request, resource, path)
+                return
+            }
+        }
+        devtoolsNotFound(request)
+    }
+}
+
+/// Finish a request to the extension resource scheme.
+/// SAFETY: data borrows the resource table owned by the default context type.
+extern c fn ServeExtensionResource(request *void, data *void)
+void as fotone_extension_serve_resource {
+    // SAFETY: URI parsing keeps all component pointers live until unref.
+    unsafe {
+        if isNull(request) return
+        const uri = permissionParse(extensionURI(request), 0, null<*void>())
+        if isNull(uri) {
+            devtoolsNotFound(request)
+            return
+        }
+        extensionServeURI(request, data, uri)
+        permissionURIRelease(uri)
+    }
+}
+
+/// Free an extension's resource descriptor after it is unregistered.
+/// SAFETY: data owns the descriptor and its copied paths.
+extern c fn ReleaseExtensionResource(data *void) void
+as fotone_release_extension_resource {
+    // SAFETY: the resource table owns exactly one reference to this data.
+    unsafe {
+        const resource = pointerCast<*ExtensionResource>(data)
+        const worker = (*resource).Worker
+        if !isNull(worker) { ReleaseRuleBuffer(worker) }
+        nativeFree(pointerCast<*void>((*resource).Root))
+        nativeFree(data)
+    }
+}
+
+fn extensionResourceTable(create bool) *void {
+    // SAFETY: all registrations and URI callbacks use the WebKit UI thread.
+    unsafe {
+        const kind = extensionContextType()
+        const key = authnKey(cString("fotone-extension-resources"))
+        var table = permissionData(kind, key)
+        if isNull(table) && create {
+            table = permissionNewTable(permissionHash, nativePathEqual,
+                nativeFree, ReleaseExtensionResource)
+            const context = extensionDefaultContext()
+            const scheme = cString("fotone-extension")
+            extensionRegisterScheme(context, scheme, ServeExtensionResource,
+                table, null<*void>())
+            const security = extensionSecurity(context)
+            extensionSecure(security, scheme)
+            extensionCors(security, scheme)
+            permissionSetData(kind, key, table)
+        }
+        return table
+    }
+}
+
+fn copyExtensionBytes(worker *const u8, length usize) *void {
+    // SAFETY: a non-null worker borrows length bytes from the manifest.
+    unsafe {
+        if isNull(worker) return null<*void>()
+        const count = isize.From(length) else { return null<*void>() }
+        const copy = newRuleBuffer()
+        discard devtoolsAppendBytes(copy, worker, count)
+        return copy
+    }
+}
+
+/// Publish an installed extension's copied resource paths.
+/// SAFETY: id and root are C strings; worker is null or spans length bytes.
+extern c fn RegisterExtensionResources(
+    id *const u8,
+    root *const u8,
+    worker *const u8,
+    length usize,
+    esModule bool
+) void as fotone_extension_resources_register {
+    const table = extensionResourceTable(true)
+    // SAFETY: the table owns the descriptor plus a copy of the lookup key.
+    unsafe {
+        const data = nativeAllocate(sizeOf<ExtensionResource>())
+        *pointerCast<*ExtensionResource>(data) = ExtensionResource {
+            Root = devtoolsCopy(root)
+            Worker = copyExtensionBytes(worker, length)
+            Module = esModule
+        }
+        const key = pointerCast<*void>(devtoolsCopy(id))
+        discard permissionInsert(table, key, data)
+    }
+}
+
+/// Stop serving resources for a removed extension.
+/// SAFETY: id is a NUL-terminated extension identifier.
+extern c fn UnregisterExtensionResources(id *const u8) void
+as fotone_extension_resources_unregister {
+    // SAFETY: steal transfers the original key and descriptor to this call.
+    unsafe {
+        const table = extensionResourceTable(false)
+        if isNull(table) return
+        var key = FrameError { Value = null<*void>() }
+        var value = FrameError { Value = null<*void>() }
+        if ruleSteal(table, id, &key, &value) != 0 {
+            nativeFree(key.Value)
+            ReleaseExtensionResource(value.Value)
+        }
+    }
+}
+
+/// Ensure the default context knows the extension resource scheme.
+/// SAFETY: called on the WebKit UI thread before installing extensions.
+extern c fn PrepareExtensionScheme() void as fotone_extension_scheme_prepare {
+    discard extensionResourceTable(true)
+}

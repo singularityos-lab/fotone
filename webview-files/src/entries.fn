@@ -1,0 +1,299 @@
+package fotone.files
+
+import std.format as format
+
+extern c fn queryType(file *void, flags i32, cancel *void) i32
+    as g_file_query_file_type
+extern c fn makeDirectories(path *const u8, mode i32)
+    i32 as g_mkdir_with_parents
+extern c fn enumerate(
+    file *void,
+    attributes *const u8,
+    flags i32,
+    cancel *void,
+    errorOut *void
+) *void as g_file_enumerate_children
+extern c fn nextEntry(iterator *void, cancel *void, errorOut *void)
+    *void as g_file_enumerator_next_file
+extern c fn entryType(info *void) i32 as g_file_info_get_file_type
+extern c fn entryName(info *void) *const u8 as g_file_info_get_name
+extern c fn entryChild(file *void, name *const u8) *void as g_file_get_child
+extern c fn deleteFile(file *void, cancel *void, errorOut *void)
+    i32 as g_file_delete
+/// Terminated GLib filename component vector.
+struct FilePathParts {
+    /// Parent directory.
+    Parent *const u8
+    /// Single child path component.
+    Name *const u8
+    /// Null terminator required by GLib.
+    End *const u8
+}
+
+extern c fn joinPath(&parts FilePathParts) *u8 as g_build_filenamev
+
+fn joinName(parent *const u8, name *const u8) *u8 {
+    // SAFETY: both components are borrowed terminated strings.
+    unsafe {
+        var path = FilePathParts { Parent = parent Name = name
+            End = null<*const u8>() }
+        return joinPath(&path)
+    }
+}
+extern c fn hasPrefix(value *const u8, prefix *const u8)
+    i32 as g_str_has_prefix
+
+fn appendEntry(
+    builder *void,
+    id usize,
+    name *const u8,
+    size isize,
+    directory bool
+) void {
+    // SAFETY: the live buffer copies the name and JSON fragments.
+    unsafe {
+        appendC(builder, cString("{\"id\":"))
+        appendText(builder, format.U64(u64.From(id)))
+        if directory {
+            appendC(builder, cString(",\"kind\":\"directory\",\"name\":"))
+        } else {
+            appendC(builder, cString(",\"kind\":\"file\",\"name\":"))
+        }
+        appendJsonString(builder, name, size)
+        appendC(builder, cString("}"))
+    }
+}
+
+fn appendChild(builder *void, info *void, &grant Grant, first bool) bool {
+    // SAFETY: the live info owns the name until the caller releases it.
+    unsafe {
+        const kind = entryType(info)
+        if kind != 1 && kind != 2 return first
+        const name = entryName(info)
+        const path = joinName(grant.Path, name)
+        const directory = kind == 2
+        const id = Register(grant.Owner, path, directory, grant.Write)
+        freePath(path)
+        if !first { appendByte(builder, 44) }
+        appendEntry(builder, id, name, -1, directory)
+    }
+    false
+}
+
+fn appendChildren(iterator *void, builder *void, &grant Grant) void {
+    var first = true
+    // SAFETY: each entry owns its name until released below.
+    unsafe {
+        while true {
+            const info = nextEntry(iterator, null<*void>(), null<*void>())
+            if isNull(info) break
+            first = appendChild(builder, info, &grant, first)
+            releaseObject(info)
+        }
+    }
+}
+
+/// List regular children and subdirectories of the granted directory.
+/// SAFETY: grant holds a live, NUL-terminated path; caller frees the reply.
+extern c fn List(&grant Grant) *u8 as fotone_files_list {
+    if !grant.Directory return mismatch()
+    // SAFETY: the GIO handles are owned and all borrowed data is live.
+    unsafe {
+        const file = createFile(grant.Path)
+        const attrs = cString("standard::name,standard::type")
+        const iterator = enumerate(file, attrs, 1, null<*void>(), null<*void>())
+        releaseObject(file)
+        if isNull(iterator) return notFound()
+        const builder = startBuffer(cString("{\"entries\":["))
+        appendChildren(iterator, builder, &grant)
+        releaseObject(iterator)
+        appendC(builder, cString("]}"))
+        return finishBuffer(builder, 0)
+    }
+}
+
+fn badName() *u8 {
+    reply("{\"error\":\"TypeError\",\"message\":\"Name is not allowed.\"}")
+}
+
+fn unavailableEntry() *u8 {
+    reply("{\"error\":\"NoModificationAllowedError\",\"message\":" +
+        "\"The entry could not be created.\"}")
+}
+
+fn openChild(&grant Grant, path *const u8, directory bool, create bool) *u8 {
+    // SAFETY: path is a terminated local filename.
+    unsafe {
+        const file = createFile(path)
+        const kind = queryType(file, 1, null<*void>())
+        releaseObject(file)
+        if kind != 0 {
+            if directory && kind != 2 return mismatch()
+            if !directory && kind != 1 return mismatch()
+            return null<*u8>()
+        }
+        if !create return notFound()
+        return createChild(&grant, path, directory)
+    }
+}
+
+fn createChild(&grant Grant, path *const u8, directory bool) *u8 {
+    if !grant.Write return denied()
+    // SAFETY: path is terminated and the new file contents are empty.
+    unsafe {
+        const created = if directory {
+            makeDirectories(path, 493) == 0
+        } else {
+            saveFile(path, cString(""), 0, 0, 420, null<*void>()) != 0
+        }
+        if created return null<*u8>()
+        return unavailableEntry()
+    }
+}
+
+/// Open or create a named child under a live directory permission.
+/// SAFETY: name is readable for size bytes; caller frees the reply.
+extern c fn Child(
+    &grant Grant,
+    name *const u8,
+    size usize,
+    directory bool,
+    create bool
+) *u8 as fotone_files_child {
+    if !grant.Directory return mismatch()
+    // SAFETY: the borrowed name spans size bytes; joined paths are owned.
+    unsafe {
+        if !ValidName(name, size) return badName()
+        const length = isize.From(size) else { return badName() }
+        const component = duplicateBytes(name, size)
+        const path = joinName(grant.Path, component)
+        freePath(component)
+        const error = openChild(&grant, path, directory, create)
+        if !isNull(error) {
+            freePath(path)
+            return error
+        }
+        const id = Register(grant.Owner, path, directory, grant.Write)
+        freePath(path)
+        const builder = startBuffer(null<*const u8>())
+        appendEntry(builder, id, name, length, directory)
+        return finishBuffer(builder, 0)
+    }
+}
+
+fn wipeChildren(file *void) bool {
+    // SAFETY: each child and iterator is held until its use ends.
+    unsafe {
+        const it = enumerate(file, cString("standard::name"), 1,
+            null<*void>(), null<*void>())
+        if isNull(it) return false
+        while true {
+            const info = nextEntry(it, null<*void>(), null<*void>())
+            if isNull(info) break
+            const child = entryChild(file, entryName(info))
+            const ok = wipe(child)
+            releaseObject(child)
+            releaseObject(info)
+            if !ok {
+                releaseObject(it)
+                return false
+            }
+        }
+        releaseObject(it)
+        return true
+    }
+}
+
+fn wipe(file *void) bool {
+    // SAFETY: file is live and lookup does not follow symbolic links.
+    unsafe {
+        if queryType(file, 1, null<*void>()) == 2 && !wipeChildren(file) {
+            return false
+        }
+        return deleteFile(file, null<*void>(), null<*void>()) != 0
+    }
+}
+
+fn removeFile(file *void, recursive bool) *u8 {
+    // SAFETY: file is the child resolved without following symbolic links.
+    unsafe {
+        const kind = queryType(file, 1, null<*void>())
+        if kind == 0 return notFound()
+        if kind == 2 && !recursive {
+            if deleteFile(file, null<*void>(), null<*void>()) != 0 {
+                return reply("{}")
+            }
+            return reply("{\"error\":\"InvalidModificationError\"," +
+                "\"message\":" +
+                "\"The directory is not empty.\"}")
+        }
+        if wipe(file) return reply("{}")
+        return reply("{\"error\":\"NoModificationAllowedError\",\"message\":" +
+            "\"The entry could not be removed.\"}")
+    }
+}
+
+/// Remove a named child of a writable directory permission.
+/// SAFETY: name is readable for size bytes; caller frees the reply.
+extern c fn Remove(&grant Grant, name *const u8, size usize, recursive bool)
+    *u8 as fotone_files_remove {
+    if !grant.Directory return mismatch()
+    if !grant.Write return denied()
+    // SAFETY: name spans size bytes; temporary paths and file are owned.
+    unsafe {
+        if !ValidName(name, size) return badName()
+        const component = duplicateBytes(name, size)
+        const path = joinName(grant.Path, component)
+        freePath(component)
+        const file = createFile(path)
+        freePath(path)
+        const result = removeFile(file, recursive)
+        releaseObject(file)
+        return result
+    }
+}
+
+fn partLength(path *const u8) usize {
+    // SAFETY: path is NUL terminated.
+    unsafe {
+        var size usize = 0
+        while *(path + size) != 0 && *(path + size) != 47 { size += 1 }
+        return size
+    }
+}
+
+fn appendParts(builder *void, path *const u8) void {
+    // SAFETY: each cursor points to a suffix within a terminated path.
+    unsafe {
+        var part = path
+        while true {
+            const count = partLength(part)
+            const size = isize.From(count) else { return }
+            appendJsonString(builder, part, size)
+            if *(part + count) == 0 return
+            appendByte(builder, 44)
+            part = part + count + 1
+        }
+    }
+}
+
+/// Resolve two granted paths to a relative component list.
+/// SAFETY: both snapshots hold terminated paths; caller frees the reply.
+extern c fn Resolve(&base Grant, &target Grant) *u8 as fotone_files_resolve {
+    // SAFETY: after a prefix match the target contains every prefix byte.
+    unsafe {
+        if nameEquals(base.Path, target.Path) == 0 {
+            return reply("{\"path\":[]}")
+        }
+        if hasPrefix(target.Path, base.Path) == 0 {
+            return reply("{\"path\":null}")
+        }
+        var size usize = 0
+        while *(base.Path + size) != 0 { size += 1 }
+        if *(target.Path + size) != 47 { return reply("{\"path\":null}") }
+        const builder = startBuffer(cString("{\"path\":["))
+        appendParts(builder, target.Path + size + 1)
+        appendC(builder, cString("]}"))
+        return finishBuffer(builder, 0)
+    }
+}

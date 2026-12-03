@@ -1,0 +1,376 @@
+package fotone.webview
+
+/// Borrowed storage for a GTK instance's native object pointer.
+@layout(c)
+struct WidgetSlot {
+    /// Object associated with the widget, or null after disposal.
+    Value *void
+}
+
+/// Instance storage appended to the native GtkWidget.
+@layout(c)
+struct SitState {
+    /// Owned WebKit page.
+    Web WidgetSlot
+    /// WPE view borrowed through the page.
+    ViewTarget WidgetSlot
+    /// Owned WPE toplevel.
+    Toplevel WidgetSlot
+    /// Frame and texture state.
+    Frames WebFrames
+    /// GTK surface and WPE output state.
+    Output DisplayWindow
+    /// Native input state.
+    Input InputState
+    /// Page lifecycle state.
+    Life Lifecycle
+    /// Current transparent property.
+    Transparent i32
+    /// Current passwords property.
+    Passwords i32
+}
+
+/// Native addresses paired with the lifetime of the GtkWidget.
+struct SitParts {
+    /// Owned page slot.
+    Web *WidgetSlot
+    /// Borrowed WPE view slot.
+    ViewTarget *WidgetSlot
+    /// Toplevel slot.
+    Toplevel *WidgetSlot
+    /// Retained frame state.
+    Frames *WebFrames
+    /// Surface bindings.
+    Output *DisplayWindow
+    /// Input state.
+    Input *InputState
+    /// Page lifecycle.
+    Life *Lifecycle
+    /// Transparency property slot.
+    Transparent *i32
+    /// Password property slot.
+    Passwords *i32
+}
+
+/// Process-wide type and display data.
+@layout(c)
+struct SitShared {
+    /// GOnce type slot.
+    Type WidgetType
+    /// Display initialized on the GTK thread.
+    Display DisplaySetup
+}
+
+/// One GObject dispose or GtkWidget map callback.
+struct SitObjectHook {
+    /// Native callback at the checked class offset.
+    Call extern c fn(*void) void
+}
+
+/// One GObject set-property callback.
+struct SitSetHook {
+    /// Native setter at the checked class offset.
+    Call extern c fn(*void, u32, *const void, *void) void
+}
+
+/// One GObject get-property callback.
+struct SitGetHook {
+    /// Native getter at the checked class offset.
+    Call extern c fn(*void, u32, *void, *void) void
+}
+
+/// GtkWidget snapshot class member.
+struct SitSnapshotHook {
+    /// Snapshot callback.
+    Call extern c fn(*void, *void) void
+}
+
+/// GtkWidget size allocation class member.
+struct SitSizeHook {
+    /// Allocation callback.
+    Call extern c fn(*void, i32, i32, i32) void
+}
+
+extern c fn sitProcessOwner() *void as g_vfs_get_local
+extern c fn sitPublish(
+    object *void,
+    key *const u8,
+    previous *void,
+    value *void,
+    destroy *void,
+    previousDestroy *void
+) i32 as g_object_replace_data
+extern c fn sitClass(kind usize) *void as g_type_class_peek
+extern c fn sitCSS(nativeClass *void, name *const u8)
+void as gtk_widget_class_set_css_name
+extern c fn sitObjectProperty(
+    name *const u8,
+    label *const u8,
+    description *const u8,
+    kind usize,
+    flags u32
+) *void as g_param_spec_object
+extern c fn sitBooleanProperty(
+    name *const u8,
+    label *const u8,
+    description *const u8,
+    enabled i32,
+    flags u32
+) *void as g_param_spec_boolean
+extern c fn sitInstallProperty(nativeClass *void, id u32, spec *void)
+void as g_object_class_install_property
+extern c fn sitPrintAsset() *const u8 as fotone_embedded_print
+extern c fn sitMaterialAsset() *const u8 as fotone_embedded_material
+extern c fn sitWidevine() *const u8 as fotone_embedded_widevine
+extern c fn sitFiles() *const u8 as fotone_embedded_files
+extern c fn sitExtension() *const u8 as fotone_embedded_extension
+
+fn sitShared() *SitShared {
+    // SAFETY: the process-owned GObject keeps this allocation for its life.
+    unsafe {
+        const owner = sitProcessOwner()
+        const key = cString("fotone-widget-shared")
+        const existing = nativeObjectData(owner, key)
+        if !isNull(existing) return pointerCast<*SitShared>(existing)
+        const fresh = nativeAllocate(sizeOf<SitShared>())
+        const none = null<*void>()
+        if sitPublish(owner, key, none, fresh, none, none) != 0 {
+            return pointerCast<*SitShared>(fresh)
+        }
+        nativeFree(fresh)
+        return pointerCast<*SitShared>(nativeObjectData(owner, key))
+    }
+}
+
+fn sitDisplayState() *DisplaySetup {
+    // SAFETY: this member is aligned in the process-wide native storage.
+    unsafe {
+        const data = pointerCast<*u8>(sitShared())
+        return pointerCast<*DisplaySetup>(data +
+            offsetOf<SitShared>("Display"))
+    }
+}
+
+fn sitParts(widget *void) SitParts {
+    // SAFETY: the native layout check verifies the 32-byte GtkWidget prefix.
+    unsafe {
+        const data = pointerCast<*u8>(widget) + 32
+        return SitParts {
+            Web = pointerCast<*WidgetSlot>(data + offsetOf<SitState>("Web"))
+            ViewTarget = pointerCast<*WidgetSlot>(data +
+                offsetOf<SitState>("ViewTarget"))
+            Toplevel = pointerCast<*WidgetSlot>(data +
+                offsetOf<SitState>("Toplevel"))
+            Frames = pointerCast<*WebFrames>(data +
+                offsetOf<SitState>("Frames"))
+            Output = pointerCast<*DisplayWindow>(data +
+                offsetOf<SitState>("Output"))
+            Input = pointerCast<*InputState>(data + offsetOf<SitState>("Input"))
+            Life = pointerCast<*Lifecycle>(data + offsetOf<SitState>("Life"))
+            Transparent = pointerCast<*i32>(data +
+                offsetOf<SitState>("Transparent"))
+            Passwords = pointerCast<*i32>(data +
+                offsetOf<SitState>("Passwords"))
+        }
+    }
+}
+
+fn sitParentCall(widget *void, offset usize) void {
+    // SAFETY: the live subclass keeps the inherited GtkWidget class in use.
+    unsafe {
+        const parent = pointerCast<*u8>(sitClass(widgetParentType()))
+        const hook = pointerCast<*SitObjectHook>(parent + offset)
+        const call = (*hook).Call
+        call(widget)
+    }
+}
+
+/// Return the GtkWidget subclass GType.
+extern c fn SitType() usize as sit_web_view_get_type {
+    // SAFETY: RegisterWidget publishes this process-owned type slot once.
+    unsafe {
+        const size = u32.From(sizeOf<SitState>()) else {
+            panic("invalid SitWebView state size")
+        }
+        return RegisterWidget(pointerCast<*WidgetType>(sitShared()),
+            size, SitClassInit, SitInit)
+    }
+}
+
+/// SAFETY: GLib supplies writable subclass class storage.
+extern c fn SitClassInit(nativeClass *void, data *void)
+void as fotone_sit_class_init {
+    // SAFETY: native-layout.c checks every GTK class slot used here.
+    unsafe {
+        const base = pointerCast<*u8>(nativeClass)
+        const set = pointerCast<*SitSetHook>(base + 24)
+        const get = pointerCast<*SitGetHook>(base + 32)
+        const dispose = pointerCast<*SitObjectHook>(base + 40)
+        const construct = pointerCast<*SitObjectHook>(base + 72)
+        *set = SitSetHook { Call = SitSetProperty }
+        *get = SitGetHook { Call = SitGetProperty }
+        *dispose = SitObjectHook { Call = SitDispose }
+        *construct = SitObjectHook { Call = SitConstruct }
+        const map = pointerCast<*SitObjectHook>(base + 152)
+        const unmap = pointerCast<*SitObjectHook>(base + 160)
+        const size = pointerCast<*SitSizeHook>(base + 200)
+        const snapshot = pointerCast<*SitSnapshotHook>(base + 320)
+        *map = SitObjectHook { Call = SitMap }
+        *unmap = SitObjectHook { Call = SitUnmap }
+        *size = SitSizeHook { Call = SitAllocate }
+        *snapshot = SitSnapshotHook { Call = SitSnapshot }
+        sitClassProperties(nativeClass)
+        RegisterPrint(*pointerCast<*usize>(nativeClass))
+        sitCSS(nativeClass, cString("webview"))
+    }
+}
+
+fn sitClassProperties(nativeClass *void) void {
+    // SAFETY: each ParamSpec matches its switch id, flags and GValue type.
+    unsafe {
+        const none = null<*const u8>()
+        sitInstallProperty(nativeClass, 1, sitObjectProperty(
+            cString("web-view"), none, none, permissionViewType(), 235))
+        const flags u32 = 1073742051
+        sitInstallProperty(nativeClass, 3, sitBooleanProperty(
+            cString("passwords"), none, none, 1, flags))
+        sitInstallProperty(nativeClass, 2, sitBooleanProperty(
+            cString("transparent"), none, none, 0, flags))
+    }
+}
+
+/// SAFETY: GLib supplies the instance before its property setters run.
+extern c fn SitInit(widget *void, nativeClass *void) void as fotone_sit_init {
+    // SAFETY: these callbacks match the newly installed GTK controllers.
+    unsafe {
+        const event extern c fn(*void, *void, *void) i32 = SitInput
+        const enter extern c fn(*void, *void) void = SitFocusIn
+        const leave extern c fn(*void, *void) void = SitFocusOut
+        InitWidget(widget, sitParts(widget).Passwords,
+            pointerCast<extern c fn() void>(event),
+            pointerCast<extern c fn() void>(enter),
+            pointerCast<extern c fn() void>(leave))
+    }
+}
+
+/// SAFETY: the callback borrows a fully initialized GTK instance.
+extern c fn SitConstruct(widget *void) void as fotone_sit_construct {
+    sitParentCall(widget, 72)
+    // SAFETY: attaching retains the page and the widget's state.
+    unsafe {
+        const state = sitParts(widget)
+        const shared = sitDisplayState()
+        const display = WidgetDisplay(shared)
+        const load extern c fn(*void, u32, *void) void = SitLoad
+        const menu extern c fn(*void, *void, *void, *void) i32 = SitMenu
+        AttachWidget(widget, display, state.Web, state.ViewTarget,
+            state.Toplevel, state.Output, state.Frames, state.Life,
+            *state.Transparent, !isNull((*shared).Inspector),
+            pointerCast<extern c fn() void>(load),
+            pointerCast<extern c fn() void>(menu), sitPrintAsset(),
+            sitWidevine(), sitFiles())
+    }
+}
+
+/// SAFETY: GTK supplies a correctly typed value for the registered property.
+extern c fn SitSetProperty(
+    widget *void,
+    id u32,
+    value *const void,
+    spec *void
+) void as fotone_sit_set_property {
+    const state = sitParts(widget)
+    SetWidgetProperty(widget, state.Web, state.Transparent, state.Passwords,
+        id, value)
+}
+
+/// SAFETY: GTK supplies an initialized value for the registered property.
+extern c fn SitGetProperty(widget *void, id u32, value *void, spec *void)
+void as fotone_sit_get_property {
+    const state = sitParts(widget)
+    // SAFETY: the widget owns all of these slots through the callback.
+    unsafe {
+        GetWidgetProperty((*state.Web).Value, *state.Transparent,
+            *state.Passwords, id, value)
+    }
+}
+
+/// SAFETY: GTK has started disposal and still owns the instance.
+extern c fn SitDispose(widget *void) void as fotone_sit_dispose {
+    const state = sitParts(widget)
+    DisposeWidget(widget, state.Web, state.ViewTarget, state.Toplevel,
+        state.Frames, state.Life)
+    sitParentCall(widget, 40)
+}
+
+/// SAFETY: GTK supplies the live snapshot and widget.
+extern c fn SitSnapshot(widget *void, snapshot *void)
+void as fotone_sit_snapshot {
+    SnapshotWidget(widget, snapshot, sitParts(widget).Frames)
+}
+
+/// SAFETY: GTK supplies the live widget and allocated dimensions.
+extern c fn SitAllocate(widget *void, width i32, height i32, baseline i32)
+void as fotone_sit_allocate {
+    AllocateDisplay(sitParts(widget).Output, width, height)
+}
+
+/// SAFETY: GTK owns the widget during the map transition.
+extern c fn SitMap(widget *void) void as fotone_sit_map {
+    sitParentCall(widget, 152)
+    const state = sitParts(widget)
+    MapWidget(state.Output, state.Frames, state.Life)
+}
+
+/// SAFETY: GTK owns the widget during the unmap transition.
+extern c fn SitUnmap(widget *void) void as fotone_sit_unmap {
+    const state = sitParts(widget)
+    UnmapWidget(state.Output, state.Life)
+    sitParentCall(widget, 160)
+}
+
+/// SAFETY: WebKit supplies the live page and its widget.
+extern c fn SitLoad(web *void, event u32, widget *void)
+void as fotone_sit_load {
+    // SAFETY: the constant script remains live through evaluation.
+    unsafe {
+        WidgetLoaded(web, event, widget, sitParts(widget).Life,
+            sitMaterialAsset())
+    }
+}
+
+/// SAFETY: WebKit supplies the live context menu, page and hit result.
+extern c fn SitMenu(web *void, menu *void, hit *void, widget *void)
+i32 as fotone_sit_menu {
+    // SAFETY: the inspector configuration belongs to the GTK thread.
+    unsafe {
+        const inspector = (*sitDisplayState()).Inspector
+        return WidgetMenu(web, menu, hit, widget, sitParts(widget).Input,
+            inspector, 26)
+    }
+}
+
+/// SAFETY: GTK supplies the live widget and borrowed event.
+extern c fn SitInput(controller *void, event *void, widget *void)
+i32 as fotone_sit_input {
+    const state = sitParts(widget)
+    // SAFETY: the event and both widget-owned views are borrowed.
+    unsafe {
+        return InputHandle(widget, (*state.ViewTarget).Value,
+            (*state.Web).Value, event, state.Input)
+    }
+}
+
+/// SAFETY: the controller borrows the GTK widget through the callback.
+extern c fn SitFocusIn(controller *void, widget *void)
+void as fotone_sit_focus_in {
+    // SAFETY: the WPE view remains borrowed through the widget.
+    unsafe { InputFocus((*sitParts(widget).ViewTarget).Value, true) }
+}
+
+/// SAFETY: the controller borrows the GTK widget through the callback.
+extern c fn SitFocusOut(controller *void, widget *void)
+void as fotone_sit_focus_out {
+    // SAFETY: the WPE view remains borrowed through the widget.
+    unsafe { InputFocus((*sitParts(widget).ViewTarget).Value, false) }
+}

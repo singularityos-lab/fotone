@@ -1,0 +1,261 @@
+package fotone.files
+
+import std.bytes as bytes
+import std.json as json
+import std.parse as parse
+import std.text as text
+
+fn takeText(&object json.Object, key String) String {
+    match object.Take(key) {
+        Some(value): match value {
+            Text(raw): raw
+            _: ""
+        }
+        None: ""
+    }
+}
+
+fn takeFlag(&object json.Object, key String) bool {
+    match object.Take(key) {
+        Some(value): match value {
+            Bool(flag): flag
+            _: false
+        }
+        None: false
+    }
+}
+
+fn positiveID(raw String) usize {
+    const number = parse.I64(raw) else { return 0 }
+    if number <= 0 return 0
+    const id = usize.From(number) else { return 0 }
+    id
+}
+
+fn takeID(&object json.Object, key String) usize {
+    match object.Take(key) {
+        Some(value): match value {
+            Number(raw): positiveID(raw)
+            _: 0
+        }
+        None: 0
+    }
+}
+
+fn dispatchObject(owner usize, $object own json.Object) *u8 {
+    var fields = object
+    const op = takeText(&fields, "op")
+    const name = takeText(&fields, "name")
+    const data = takeText(&fields, "data")
+    const kind = takeText(&fields, "kind")
+    // SAFETY: Dispatch borrows the buffers until the reply is ready.
+    unsafe {
+        const nameBytes = copyFileText(name)
+        const dataBytes = copyFileText(data)
+        var request = Request {
+            ID = takeID(&fields, "id")
+            Target = takeID(&fields, "target")
+            Left = takeID(&fields, "a")
+            Right = takeID(&fields, "b")
+            Name = nameBytes
+            NameSize = usize.From(text.ByteLen(name))
+            Data = dataBytes
+            DataSize = usize.From(text.ByteLen(data))
+            Directory = text.Equal(kind, "directory")
+            Create = takeFlag(&fields, "create")
+            Recursive = takeFlag(&fields, "recursive")
+            Write = takeFlag(&fields, "write")
+            Required = takeFlag(&fields, "need")
+        }
+        const result = Dispatch(owner, op, &request)
+        freePath(dataBytes)
+        freePath(nameBytes)
+        return result
+    }
+}
+
+fn invalidRequest() *u8 {
+    reply("{\"error\":\"TypeError\",\"message\":\"Bad request.\"}")
+}
+
+fn appendExtensions(filter *void, $items own json.Array) void {
+    var extensions = items
+    while extensions.Len() != 0 {
+        match extensions.PopFront() {
+            Some(value): match value {
+                Text(extension): {
+                    // SAFETY: the string stays live through the GTK copy.
+                    unsafe {
+                        const value = copyFileText(extension)
+                        const length = usize.From(text.ByteLen(extension))
+                        AddSuffix(filter, value, length)
+                        freePath(value)
+                    }
+                }
+                _: {}
+            }
+            None: {}
+        }
+    }
+}
+
+fn appendPair(filter *void, $parts own json.Array) void {
+    var pair = parts
+    if pair.Len() != 2 return
+    match pair.PopFront() {
+        Some(value): match value {
+            Text(mime): {
+                // SAFETY: GTK copies the MIME type while mime is live.
+                unsafe {
+                    const value = copyFileText(mime)
+                    AddMime(filter, value, usize.From(text.ByteLen(mime)))
+                    freePath(value)
+                }
+            }
+            _: {}
+        }
+        None: {}
+    }
+    match pair.PopFront() {
+        Some(value): match value {
+            Array(items): appendExtensions(filter, $items)
+            _: {}
+        }
+        None: {}
+    }
+}
+
+fn appendDescription(store *void, $object own json.Object) void {
+    var fields = object
+    match fields.Take("accept") {
+        Some(value): match value {
+            Array(items): {
+                var accepted = items
+                const label = takeText(&fields, "description")
+                // SAFETY: GTK copies the label and the store owns the filter.
+                unsafe {
+                    const value = copyFileText(label)
+                    const filter = AppendFilter(store, value,
+                        usize.From(text.ByteLen(label)))
+                    freePath(value)
+                    while accepted.Len() != 0 {
+                        match accepted.PopFront() {
+                            Some(pair): match pair {
+                                Array(parts): appendPair(filter, $parts)
+                                _: {}
+                            }
+                            None: {}
+                        }
+                    }
+                }
+            }
+            _: {}
+        }
+        None: {}
+    }
+}
+
+fn filterItems($value own json.Array, all bool) *void {
+    // SAFETY: the returned store remains owned until passed to GTK.
+    unsafe {
+        var items = value
+        const store = NewFilters(usize.From(items.Len()))
+        if isNull(store) return store
+        while items.Len() != 0 {
+            match items.PopFront() {
+                Some(item): match item {
+                    Object(description): appendDescription(store, $description)
+                    _: {}
+                }
+                None: {}
+            }
+        }
+        FinishFilters(store, all)
+        return store
+    }
+}
+
+fn noFilters() *void {
+    // SAFETY: a null pointer indicates no model for the caller to own.
+    unsafe { return null<*void>() }
+}
+
+fn filtersFor(&object json.Object, all bool) *void {
+    match object.Take("types") {
+        Some(value): match value {
+            Array(items): filterItems($items, all)
+            _: noFilters()
+        }
+        None: noFilters()
+    }
+}
+
+fn prepareObject(web *void, call *Call, $object own json.Object) void {
+    var fields = object
+    const op = takeText(&fields, "op")
+    const mode = PickerMode(op)
+    const write = takeFlag(&fields, "write")
+    if mode != 0 {
+        const name = takeText(&fields, "name")
+        const all = takeFlag(&fields, "all")
+        const filters = filtersFor(&fields, all)
+        const multiple = takeFlag(&fields, "multiple")
+        // SAFETY: GTK borrows the name and takes the call and filter store.
+        unsafe {
+            const value = copyFileText(name)
+            StartPicker(call, WindowOf(web), filters, mode, multiple, write,
+                value, usize.From(text.ByteLen(name)))
+            freePath(value)
+        }
+        return
+    }
+    const id = takeID(&fields, "id")
+    // SAFETY: the prompt or worker takes ownership of the live call.
+    unsafe {
+        if MaybePrompt(call, op, write, id) return
+        StartTask(call)
+    }
+}
+
+fn parseNative(raw *const u8) Option<json.Value> {
+    if isNull(raw) return .None
+    // SAFETY: the request owns a NUL-terminated native string.
+    unsafe {
+        var length usize = 0
+        while *(raw + length) != 0 { length += 1 }
+        const input = bytes.CopyFromRaw(raw, u64.From(length))
+            else { return .None }
+        const source = input.Text() else { return .None }
+        const options = json.ParseOptions { MaxDepth = text.ByteLen(source) }
+        const value = json.ParseWithOptions(source, options)
+            else { return .None }
+        return .Some(value)
+    }
+}
+
+fn prepareRequest(web *void, call *Call) void {
+    // SAFETY: the live call owns the request until a reply or task takes it.
+    unsafe {
+        const raw = CallText(call)
+        match parseNative(raw) {
+            Some(value): match value {
+                Object(object): prepareObject(web, call, $object)
+                _: StartTask(call)
+            }
+            None: BadRequest(call)
+        }
+    }
+}
+
+/// Decode a worker request and return its GLib-owned reply.
+/// SAFETY: raw is a live NUL-terminated string. Free the reply with g_free.
+extern c fn HandleRequest(owner usize, raw *const u8)
+    *u8 as fotone_files_handle_request {
+    match parseNative(raw) {
+        Some(value): match value {
+            Object(object): dispatchObject(owner, $object)
+            _: notFound()
+        }
+        None: invalidRequest()
+    }
+}

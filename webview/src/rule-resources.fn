@@ -1,0 +1,77 @@
+package fotone.webview
+
+import std.json as json
+import std.text as text
+
+fn ruleResource(name String) u32 {
+    const names [15]String = ["main_frame", "sub_frame", "stylesheet",
+        "script", "image", "font", "xmlhttprequest", "websocket", "object",
+        "media", "ping", "csp_report", "webtransport", "webbundle", "other"]
+    const masks [15]u32 = [1, 2, 4, 8, 16, 32, 192, 256, 512, 512, 512,
+        512, 512, 512, 512]
+    var index usize = 0
+    while index < 15 {
+        if text.Equal(name, names[index]) return masks[index]
+        index += 1
+    }
+    0
+}
+
+fn readRuleResources($entries own json.Array) Result<u32, bool> {
+    var remaining = $entries
+    var mask u32 = 0
+    while remaining.Len() > 0 {
+        match remaining.PopFront() {
+            Some(entry): match entry {
+                Text(name): {
+                    const bits = ruleResource(name)
+                    if bits == 0 return .Err(false)
+                    mask = mask | bits
+                }
+                _: { return .Err(false) }
+            }
+            None: { break }
+        }
+    }
+    .Ok(mask)
+}
+
+fn ruleResourceList(out *void, mask u32) void {
+    const names [11]String = ["top-document", "child-document",
+        "style-sheet", "script", "image", "font", "fetch", "raw",
+        "websocket", "other", "svg-document"]
+    ruleByte(out, 44)
+    ruleField(out, "resource-type")
+    ruleByte(out, 91)
+    var first = true
+    var bit u32 = 1
+    for name in names {
+        if (mask & bit) != 0 {
+            if !first { ruleByte(out, 44) }
+            ruleText(out, name)
+            first = false
+        }
+        bit = bit << 1
+    }
+    ruleByte(out, 93)
+}
+
+fn writeRuleResources(out *void, &condition json.Object) bool {
+    match arrayField(&condition, "resourceTypes") {
+        Some(entries): {
+            const mask = readRuleResources($entries) else { return false }
+            if mask == 0 return false
+            ruleResourceList(out, mask)
+            return true
+        }
+        None: {}
+    }
+    match arrayField(&condition, "excludedResourceTypes") {
+        Some(entries): {
+            const mask = readRuleResources($entries) else { return false }
+            ruleResourceList(out, 2047 ^ mask)
+        }
+        None: {}
+    }
+    true
+}

@@ -148,3 +148,25 @@ extern c fn BuildFilter(
     filterEnd(&filter, clone, ioctl)
     filter.Count
 }
+
+fn installFilter() i32 {
+    var words [90]u64 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    installFilterFrom(&words)
+}
+
+fn installFilterFrom(&words [u64]) i32 {
+    // SAFETY: the live aligned buffer holds every instruction.
+    unsafe {
+        const count = u16.From(BuildFilter(auditArch(), words.pointer,
+            len(words))) else { return -1 }
+        if count == 0 return -1
+        return applyFilter(words.pointer, count)
+    }
+}

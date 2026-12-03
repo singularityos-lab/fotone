@@ -1,0 +1,274 @@
+package fotone.webgpu
+
+/// A retained WebKit wrapper around one Dawn shader handle.
+@layout(c)
+struct GPUShader {
+    /// Facade references.
+    Refs i32
+    /// Retained Dawn handle.
+    Native *void
+    /// Owning event instance.
+    Instance *void
+}
+
+/// Shader compilation request and eventual queued response.
+@layout(c)
+struct ShaderRequest {
+    /// Event instance kept alive while Dawn handles the request.
+    Instance *void
+    /// WebKit completion function.
+    Callback *void
+    /// WebKit callback context.
+    Data *void
+    /// Mapped completion status.
+    Status u32
+    /// Completed message count and owned message array.
+    Info WebKitCompilationInfo
+}
+
+extern c fn shaderNativeCompile(proc *void, shader *void, request *void)
+    void as fotone_webgpu_shader_native_compile
+
+
+/// Borrow the Dawn shader from a retained WebKit wrapper.
+/// SAFETY: any non-null facade remains live through the borrowed use.
+extern c fn NativeShader(shader *void) *void as fotone_webgpu_native_shader {
+    // SAFETY: a non-null facade owns the live Dawn shader.
+    unsafe {
+        if isNull(shader) { return null<*void>() }
+        return (*pointerCast<*GPUShader>(shader)).Native
+    }
+}
+
+fn releaseShader(shader *void) void {
+    // SAFETY: the live shader holds one native reference to release.
+    unsafe { callDawnObject(shader, cString("wgpuShaderModuleRelease")) }
+}
+
+/// Create a Dawn WGSL shader and wrap it for WebKit ownership.
+/// SAFETY: the live device and WebKit WGSL source outlive the native call.
+extern c fn DeviceCreateShader(
+    device *void,
+    desc *WebKitShaderModuleDescriptor
+) *void as wgpuDeviceCreateShaderModule {
+    // SAFETY: converted WGSL and chained records are borrowed until creation.
+    unsafe {
+        const value = *desc
+        const code = copyNativeLabel(value.WgslDescriptor)
+        var source = DawnShaderSourceWGSL {
+            Chain = DawnChainedStruct { Next = null<*void>() SType = 2 }
+            Code = countedNativeLabel(value.WgslDescriptor, code)
+        }
+        var native = DawnShaderModuleDescriptor {
+            NextInChain = pointerCast<*void>(&source)
+            Label = dawnText(value.Label)
+        }
+        const name = cString("wgpuDeviceCreateShaderModule")
+        const create = pointerCast<extern c fn(
+            *void, &DawnShaderModuleDescriptor
+        ) *void>(requiredBufferSymbol(name))
+        const shader = create(bufferNativeDevice(device), &native)
+        releaseBlock(code)
+        if isNull(shader) { return shader }
+        const facade = allocateBlock(sizeOf<GPUShader>())
+        if isNull(facade) {
+            releaseShader(shader)
+            return facade
+        }
+        const instance = bufferInstance(device)
+        *pointerCast<*GPUShader>(facade) = GPUShader {
+            Refs = 1 Native = shader Instance = instance
+        }
+        InstanceRef(instance)
+        return facade
+    }
+}
+
+/// Retain the WebKit shader wrapper.
+/// SAFETY: shader is a live facade reference.
+extern c fn ShaderReference(
+    shader *GPUShader
+) void as wgpuShaderModuleReference {
+    // SAFETY: the reference count is atomic while the facade is live.
+    unsafe { discard addBufferRef(&(*shader).Refs, 1) }
+}
+
+/// Release the WebKit shader wrapper and eventually its native reference.
+/// SAFETY: shader is a live facade reference.
+extern c fn ShaderRelease(shader *GPUShader) void as wgpuShaderModuleRelease {
+    // SAFETY: the last facade reference owns destruction.
+    unsafe {
+        if addBufferRef(&(*shader).Refs, -1) != 1 { return }
+        const value = *shader
+        releaseShader(value.Native)
+        InstanceRelease(pointerCast<*GPUInstance>(value.Instance))
+        releaseBlock(shader)
+    }
+}
+
+/// Check whether WebKit received a shader wrapper.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn ShaderValid(shader *GPUShader) u32 as wgpuShaderModuleIsValid {
+    if isNull(shader) { 0 } else { 1 }
+}
+
+/// Set a live shader's Dawn diagnostic label.
+/// SAFETY: shader and null-terminated label are live through the native call.
+extern c fn ShaderSetLabel(shader *GPUShader, label *const u8) void
+    as wgpuShaderModuleSetLabel {
+    // SAFETY: the facade owns the live Dawn shader.
+    unsafe {
+        const name = cString("wgpuShaderModuleSetLabel")
+        labelDawnObject((*shader).Native, name, label)
+    }
+}
+
+fn nativeMessageLength(data *const u8, length usize) usize {
+    // SAFETY: a sentinel length indicates a live null-terminated string.
+    unsafe {
+        if isNull(data) { return 0 }
+        if length != 18446744073709551615 { return length }
+        var size usize = 0
+        while *(data + size) != 0 { size += 1 }
+        return size
+    }
+}
+
+fn copyCompilationMessage(value DawnCompilationMessage)
+    WebKitCompilationMessage {
+    // SAFETY: Dawn keeps its message alive through callback conversion.
+    unsafe {
+        var converted = WTString { Impl = null<*void>() }
+        const source = value.Message
+        const length = nativeMessageLength(source.Data, source.Length)
+        WTFFromUTF8(&converted, source.Data, length)
+        var kind u32 = 0
+        if value.Type == 2 { kind = 1 }
+        if value.Type == 3 { kind = 2 }
+        return WebKitCompilationMessage {
+            Message = converted Type = kind LineNum = value.LineNum
+            LinePos = value.LinePos Offset = value.Offset Length = value.Length
+            Utf16LinePos = value.LinePos Utf16Offset = value.Offset
+            Utf16Length = value.Length
+        }
+    }
+}
+
+extern c fn deliverShaderInfo(
+    raw *void
+) void
+    as fotone_webgpu_deliver_shader_info {
+    // SAFETY: the live completion payload owns all WebKit compilation messages.
+    unsafe {
+        const request = pointerCast<*ShaderRequest>(raw)
+        const value = *request
+        if isNull(value.Callback) { return }
+        const callback = pointerCast<extern c fn(
+            u32, &WebKitCompilationInfo, *void
+        ) void>(value.Callback)
+        var info = value.Info
+        callback(value.Status, &info, value.Data)
+    }
+}
+
+extern c fn disposeShaderInfo(
+    raw *void
+) void
+    as fotone_webgpu_dispose_shader_info {
+    // SAFETY: disposal owns all retained message strings and allocations.
+    unsafe {
+        const value = *pointerCast<*ShaderRequest>(raw)
+        const messages = pointerCast<*WebKitCompilationMessage>(
+            value.Info.Messages
+        )
+        var index usize = 0
+        while index < value.Info.MessageCount {
+            var message = (*(messages + index)).Message
+            WTFDrop(&message)
+            index += 1
+        }
+        releaseBlock(messages)
+        releaseBlock(raw)
+    }
+}
+
+fn shaderInfo(value DawnCompilationInfo) WebKitCompilationInfo {
+    // SAFETY: the Dawn message vector can be read until its callback returns.
+    unsafe {
+        const count = bindingCount(value.Messages, value.MessageCount)
+        const storage = allocateBindingEntries(
+            count, sizeOf<WebKitCompilationMessage>()
+        )
+        if isNull(storage) {
+            return WebKitCompilationInfo { MessageCount = 0 Messages = storage }
+        }
+        const dest = pointerCast<*WebKitCompilationMessage>(storage)
+        const source = pointerCast<*const DawnCompilationMessage>(
+            value.Messages
+        )
+        var index usize = 0
+        while index < count {
+            *(dest + index) = copyCompilationMessage(*(source + index))
+            index += 1
+        }
+        return WebKitCompilationInfo {
+            MessageCount = count Messages = storage
+        }
+    }
+}
+
+fn setShaderInfo(
+    &request ShaderRequest,
+    status u32,
+    info *DawnCompilationInfo
+) void {
+    // SAFETY: any native info is still owned by the active Dawn callback.
+    unsafe {
+        if status != 1 || isNull(info) { return }
+        request.Info = shaderInfo(*info)
+        request.Status = 0
+    }
+}
+
+/// Convert the single native compilation response and send it to WebKit.
+/// SAFETY: raw is the retained request supplied to the callback registration.
+extern c fn ShaderInfoReady(status u32, info *DawnCompilationInfo, raw *void)
+    void as fotone_webgpu_shader_info_ready {
+    // SAFETY: completion keeps the instance live through scheduling and end.
+    unsafe {
+        const request = pointerCast<*ShaderRequest>(raw)
+        const instance = pointerCast<*GPUInstance>((*request).Instance)
+        setShaderInfo(&(*request), status, info)
+        deliverGPU(InstanceSchedule(instance), raw,
+            deliverShaderInfo, disposeShaderInfo)
+        InstanceEnd(instance)
+        InstanceRelease(instance)
+    }
+}
+
+/// Register a WebKit callback for Dawn compilation diagnostics.
+/// SAFETY: the shader is retained while its native request is registered.
+extern c fn ShaderGetCompilationInfo(
+    shader *GPUShader,
+    callback *void,
+    data *void
+)
+    void as wgpuShaderModuleGetCompilationInfo {
+    // SAFETY: Dawn owns the request until the single completion callback.
+    unsafe {
+        const raw = allocateBlock(sizeOf<ShaderRequest>())
+        if isNull(raw) { return }
+        const value = *shader
+        const instance = pointerCast<*GPUInstance>(value.Instance)
+        *pointerCast<*ShaderRequest>(raw) = ShaderRequest {
+            Instance = instance Callback = callback Data = data Status = 3
+            Info = WebKitCompilationInfo {
+                MessageCount = 0 Messages = null<*void>()
+            }
+        }
+        InstanceRef(instance)
+        InstanceBegin(instance)
+        const name = cString("wgpuShaderModuleGetCompilationInfo")
+        shaderNativeCompile(requiredBufferSymbol(name), value.Native, raw)
+    }
+}

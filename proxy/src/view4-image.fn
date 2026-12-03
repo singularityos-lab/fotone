@@ -1,0 +1,204 @@
+package fotone.proxy
+
+/// Layout of WPE's double-precision WebKitColor.
+@layout(c)
+struct ProxyEngineColor {
+    /// Red component.
+    Red f64
+    /// Green component.
+    Green f64
+    /// Blue component.
+    Blue f64
+    /// Alpha component.
+    Alpha f64
+}
+
+/// GTK4's single-precision GdkRGBA.
+@layout(c)
+struct ProxyView4Color {
+    /// Red component.
+    Red f32
+    /// Green component.
+    Green f32
+    /// Blue component.
+    Blue f32
+    /// Alpha component.
+    Alpha f32
+}
+
+extern c fn proxyValuePutDouble(value *PropertyValue, number f64)
+void as g_value_set_double
+extern c fn proxyValueFloat(value *const PropertyValue) f32 as g_value_get_float
+extern c fn proxyTransform(source *const PropertyValue, value *PropertyValue)
+i32 as g_value_transform
+
+fn convertProxyFloat(number f64) f32 {
+    const exact = f32.From(number) else { return roundProxyFloat(number) }
+    exact
+}
+
+fn roundProxyFloat(number f64) f32 {
+    const zero = PropertyValue { TypeID = 0 First = 0 Second = 0 }
+    var backing [2]PropertyValue = [zero, zero]
+    roundProxyFloatWith(number, &backing)
+}
+
+fn roundProxyFloatWith(number f64, &backing [PropertyValue]) f32 {
+    // SAFETY: GLib transforms between its native double and float GValues.
+    unsafe {
+        const source = backing.pointer
+        const destination = source + 1
+        discard propertyInit(source, 60)
+        discard propertyInit(destination, 56)
+        proxyValuePutDouble(source, number)
+        discard proxyTransform(source, destination)
+        const value = proxyValueFloat(destination)
+        propertyUnset(destination)
+        propertyUnset(source)
+        return value
+    }
+}
+
+fn exportProxy4Color(input ProxyEngineColor, output *ProxyView4Color) void {
+    // SAFETY: caller provides a writable native GdkRGBA.
+    unsafe {
+        *output = ProxyView4Color {
+            Red = convertProxyFloat(input.Red)
+            Green = convertProxyFloat(input.Green)
+            Blue = convertProxyFloat(input.Blue)
+            Alpha = convertProxyFloat(input.Alpha)
+        }
+    }
+}
+
+fn proxy4ImageTexture(image *void) *void {
+    if isNull(image) { return image }
+    const bytes = proxyImageBytes(image)
+    if isNull(bytes) { return bytes }
+    proxyTexture(imageWidth(image), proxyImageHeight(image), 0, bytes,
+        usize.From(proxyImageStride(image)))
+}
+
+/// Borrow the GTK4 view's icon texture.
+/// SAFETY: object is a live GTK4 proxy instance.
+extern c fn ProxyView4Icon(object *void) *void as fotone_proxy4_icon {
+    // SAFETY: the proxy retains the texture until its engine icon list changes.
+    unsafe {
+        const data = view4Data(object)
+        if !isNull((*data).Icon) { return (*data).Icon }
+        const web = (*data).Web
+        if isNull(web) { return null<*void>() }
+        const address = engineSymbol(cString("webkit_web_view_get_page_icons"))
+        const pageIcons = pointerCast<extern c fn(*void) *void>(address)
+        const list = pageIcons(web)
+        if isNull(list) { return list }
+        const icon = proxy4ImageTexture(BestPageIcon(list))
+        (*data).Icon = icon
+        return icon
+    }
+}
+
+extern c fn view4DropIcon(object *void) void as fotone_proxy4_drop_icon {
+    // SAFETY: the private state owns the cached texture and clears it.
+    unsafe {
+        const data = view4Data(object)
+        const icon = (*data).Icon
+        if !isNull(icon) { engineUnref(icon) }
+        (*data).Icon = null<*void>()
+    }
+}
+
+fn proxy4ReadColor(object *void, target *ProxyView4Color, theme bool) i32 {
+    // SAFETY: WPE borrows its output for the type-checked call.
+    unsafe {
+        var color = ProxyEngineColor {
+            Red = 0.0 Green = 0.0 Blue = 0.0 Alpha = 0.0
+        }
+        const web = (*view4Data(object)).Web
+        if theme {
+            const address = engineSymbol(cString(
+                "webkit_web_view_get_theme_color"))
+            const call = pointerCast<extern c fn(
+                *void, &ProxyEngineColor
+            ) i32>(address)
+            if call(web, &color) == 0 { return 0 }
+        } else {
+            const address = engineSymbol(cString(
+                "webkit_web_view_get_background_color"))
+            const call = pointerCast<extern c fn(
+                *void, &ProxyEngineColor
+            ) void>(address)
+            call(web, &color)
+        }
+        exportProxy4Color(color, target)
+        return 1
+    }
+}
+
+extern c fn view4ReadTheme(object *void, value *void) void
+    as fotone_proxy4_read_theme {
+    // SAFETY: GObject copies the temporary boxed color before it is freed.
+    unsafe {
+        const raw = engineAllocate(sizeOf<ProxyView4Color>())
+        const output = pointerCast<*ProxyView4Color>(raw)
+        const set = proxy4ReadColor(object, output, true) != 0
+        const boxed = if set { raw } else { null<*void>() }
+        signalSetBoxed(pointerCast<*PropertyValue>(value), boxed)
+        engineFree(raw)
+    }
+}
+
+/// Read the GTK4 proxy's background color.
+/// SAFETY: object is a live GTK4 proxy and the native result is writable.
+extern c fn ProxyView4Background(object *void, target *ProxyView4Color) void
+    as fotone_proxy4_background {
+    discard proxy4ReadColor(object, target, false)
+}
+
+/// Read the GTK4 proxy's optional theme color.
+/// SAFETY: object is a live GTK4 proxy and the native result is writable.
+extern c fn ProxyView4Theme(object *void, target *ProxyView4Color) i32
+    as fotone_proxy4_theme {
+    proxy4ReadColor(object, target, true)
+}
+
+/// Set the GTK4 proxy's background color through the native engine.
+/// SAFETY: object is a live proxy and rgba points to a native GdkRGBA.
+extern c fn ProxyView4SetBackground(
+    object *void,
+    rgba *const ProxyView4Color
+) void as fotone_proxy4_set_background {
+    // SAFETY: the engine borrows only the translated stack color.
+    unsafe {
+        const native = *rgba
+        var color = ProxyEngineColor {
+            Red = f64.From(native.Red) Green = f64.From(native.Green)
+            Blue = f64.From(native.Blue) Alpha = f64.From(native.Alpha)
+        }
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_background_color"))
+        const call = pointerCast<extern c fn(
+            *void, &ProxyEngineColor
+        ) void>(address)
+        call((*view4Data(object)).Web, &color)
+    }
+}
+
+/// Complete the snapshot and return the GTK4 caller's texture.
+/// SAFETY: result and errorOut follow the native WebKit async ABI.
+extern c fn ProxyView4Snapshot(object *void, result *void, errorOut *void)
+*void as fotone_proxy4_snapshot {
+    // SAFETY: the engine returns one owned image reference.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_snapshot_finish"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *void
+        ) *void>(address)
+        const image = call((*view4Data(object)).Web, result, errorOut)
+        if isNull(image) { return image }
+        const texture = proxy4ImageTexture(image)
+        engineUnref(image)
+        return texture
+    }
+}

@@ -1,0 +1,323 @@
+package fotone.proxy
+
+extern c fn fillStockActions(items *ProxyEnumValue) void
+    as fotone_proxy_fill_context_menu_action {
+    // SAFETY: GLib keeps the static names and the process owns the vector.
+    unsafe {
+        setProxyEnum(items, 0, 0,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_NO_ACTION"),
+            cString("no-action"))
+        setProxyEnum(items, 1, 1,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_OPEN_LINK"),
+            cString("open-link"))
+        setProxyEnum(items, 2, 2,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_OPEN_LINK_IN_NEW_WINDOW"),
+            cString("open-link-in-new-window"))
+        setProxyEnum(items, 3, 3,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_LINK_TO_DISK"),
+            cString("download-link-to-disk"))
+        setProxyEnum(items, 4, 4,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_COPY_LINK_TO_CLIPBOARD"),
+            cString("copy-link-to-clipboard"))
+        setProxyEnum(items, 5, 5,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_OPEN_IMAGE_IN_NEW_WINDOW"),
+            cString("open-image-in-new-window"))
+        setProxyEnum(items, 6, 6,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_IMAGE_TO_DISK"),
+            cString("download-image-to-disk"))
+        setProxyEnum(items, 7, 7,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_COPY_IMAGE_TO_CLIPBOARD"),
+            cString("copy-image-to-clipboard"))
+        setProxyEnum(items, 8, 8,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_COPY_IMAGE_URL_TO_CLIPBOARD"),
+            cString("copy-image-url-to-clipboard"))
+        setProxyEnum(items, 9, 9,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_OPEN_FRAME_IN_NEW_WINDOW"),
+            cString("open-frame-in-new-window"))
+        setProxyEnum(items, 10, 10,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_GO_BACK"),
+            cString("go-back"))
+        setProxyEnum(items, 11, 11,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_GO_FORWARD"),
+            cString("go-forward"))
+        setProxyEnum(items, 12, 12,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_STOP"),
+            cString("stop"))
+        setProxyEnum(items, 13, 13,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_RELOAD"),
+            cString("reload"))
+        setProxyEnum(items, 14, 14,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_COPY"),
+            cString("copy"))
+        setProxyEnum(items, 15, 15,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_CUT"),
+            cString("cut"))
+        setProxyEnum(items, 16, 16,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_PASTE"),
+            cString("paste"))
+        setProxyEnum(items, 17, 17,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_DELETE"),
+            cString("delete"))
+        setProxyEnum(items, 18, 18,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_SELECT_ALL"),
+            cString("select-all"))
+        setProxyEnum(items, 19, 19,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_INPUT_METHODS"),
+            cString("input-methods"))
+        setProxyEnum(items, 20, 20,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_UNICODE"),
+            cString("unicode"))
+        setProxyEnum(items, 21, 21,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_SPELLING_GUESS"),
+            cString("spelling-guess"))
+        setProxyEnum(items, 22, 22,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_NO_GUESSES_FOUND"),
+            cString("no-guesses-found"))
+        setProxyEnum(items, 23, 23,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_IGNORE_SPELLING"),
+            cString("ignore-spelling"))
+        setProxyEnum(items, 24, 24,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_LEARN_SPELLING"),
+            cString("learn-spelling"))
+        setProxyEnum(items, 25, 25,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_IGNORE_GRAMMAR"),
+            cString("ignore-grammar"))
+        setProxyEnum(items, 26, 26,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_FONT_MENU"),
+            cString("font-menu"))
+        setProxyEnum(items, 27, 27,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_BOLD"),
+            cString("bold"))
+        setProxyEnum(items, 28, 28,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_ITALIC"),
+            cString("italic"))
+        setProxyEnum(items, 29, 29,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_UNDERLINE"),
+            cString("underline"))
+        setProxyEnum(items, 30, 30,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_OUTLINE"),
+            cString("outline"))
+        setProxyEnum(items, 31, 31,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_INSPECT_ELEMENT"),
+            cString("inspect-element"))
+        setProxyEnum(items, 32, 32,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_OPEN_VIDEO_IN_NEW_WINDOW"),
+            cString("open-video-in-new-window"))
+        setProxyEnum(items, 33, 33,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_OPEN_AUDIO_IN_NEW_WINDOW"),
+            cString("open-audio-in-new-window"))
+        setProxyEnum(items, 34, 34,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_COPY_VIDEO_LINK_TO_CLIPBOARD"),
+            cString("copy-video-link-to-clipboard"))
+        setProxyEnum(items, 35, 35,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_COPY_AUDIO_LINK_TO_CLIPBOARD"),
+            cString("copy-audio-link-to-clipboard"))
+        setProxyEnum(items, 36, 36,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_TOGGLE_MEDIA_CONTROLS"),
+            cString("toggle-media-controls"))
+        setProxyEnum(items, 37, 37,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_TOGGLE_MEDIA_LOOP"),
+            cString("toggle-media-loop"))
+        setProxyEnum(items, 38, 38,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_ENTER_VIDEO_FULLSCREEN"),
+            cString("enter-video-fullscreen"))
+        setProxyEnum(items, 39, 39,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_MEDIA_PLAY"),
+            cString("media-play"))
+        setProxyEnum(items, 40, 40,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_MEDIA_PAUSE"),
+            cString("media-pause"))
+        setProxyEnum(items, 41, 41,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_MEDIA_MUTE"),
+            cString("media-mute"))
+        setProxyEnum(items, 42, 42,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_VIDEO_TO_DISK"),
+            cString("download-video-to-disk"))
+        setProxyEnum(items, 43, 43,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_AUDIO_TO_DISK"),
+            cString("download-audio-to-disk"))
+        setProxyEnum(items, 44, 44,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_INSERT_EMOJI"),
+            cString("insert-emoji"))
+        setProxyEnum(items, 45, 45,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_PASTE_AS_PLAIN_TEXT"),
+            cString("paste-as-plain-text"))
+        setProxyEnum(items, 46, 10000,
+            cString("WEBKIT_CONTEXT_MENU_ACTION_CUSTOM"),
+            cString("custom"))
+    }
+}
+
+/// Register the public WebKitContextMenuAction enum.
+extern c fn StockActionsType() usize as webkit_context_menu_action_get_type {
+    // SAFETY: registration retains the vector allocated by the type slot.
+    unsafe {
+        return registerProxyEnum(cString("WebKitContextMenuAction"),
+            cString("fotone-proxy-stockactions"), 47, fillStockActions)
+    }
+}
+
+extern c fn fillPrintError(items *ProxyEnumValue) void
+    as fotone_proxy_fill_print_error {
+    // SAFETY: GLib keeps the static names and the process owns the vector.
+    unsafe {
+        setProxyEnum(items, 0, 599,
+            cString("WEBKIT_PRINT_ERROR_GENERAL"),
+            cString("general"))
+        setProxyEnum(items, 1, 500,
+            cString("WEBKIT_PRINT_ERROR_PRINTER_NOT_FOUND"),
+            cString("printer-not-found"))
+        setProxyEnum(items, 2, 501,
+            cString("WEBKIT_PRINT_ERROR_INVALID_PAGE_RANGE"),
+            cString("invalid-page-range"))
+    }
+}
+
+/// Register the public WebKitPrintError enum.
+extern c fn PrintErrorType() usize as webkit_print_error_get_type {
+    // SAFETY: registration retains the vector allocated by the type slot.
+    unsafe {
+        return registerProxyEnum(cString("WebKitPrintError"),
+            cString("fotone-proxy-printerror"), 3, fillPrintError)
+    }
+}
+
+extern c fn fillPrintResponse(items *ProxyEnumValue) void
+    as fotone_proxy_fill_print_operation_response {
+    // SAFETY: GLib keeps the static names and the process owns the vector.
+    unsafe {
+        setProxyEnum(items, 0, 0,
+            cString("WEBKIT_PRINT_OPERATION_RESPONSE_PRINT"),
+            cString("print"))
+        setProxyEnum(items, 1, 1,
+            cString("WEBKIT_PRINT_OPERATION_RESPONSE_CANCEL"),
+            cString("cancel"))
+    }
+}
+
+/// Register the public WebKitPrintOperationResponse enum.
+extern c fn PrintResponseType() usize
+    as webkit_print_operation_response_get_type {
+    // SAFETY: registration retains the vector allocated by the type slot.
+    unsafe {
+        return registerProxyEnum(cString("WebKitPrintOperationResponse"),
+            cString("fotone-proxy-printresponse"), 2, fillPrintResponse)
+    }
+}
+
+extern c fn fillAcceleration(items *ProxyEnumValue) void
+    as fotone_proxy_fill_acceleration {
+    // SAFETY: the type slot owns three value positions and a sentinel.
+    unsafe {
+        var index usize = 0
+        if proxyFormat() {
+            setProxyEnum(items, 0, 0,
+                cString("WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND"),
+                cString("on-demand"))
+            index = 1
+        }
+        const offset = i32.From(index) else { return }
+        setProxyEnum(items, index, offset,
+            cString("WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS"),
+            cString("always"))
+        setProxyEnum(items, index + 1, offset + 1,
+            cString("WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER"),
+            cString("never"))
+    }
+}
+
+/// Register the acceleration enum with the active GTK toolkit's numbering.
+extern c fn AccelerationType() usize
+    as webkit_hardware_acceleration_policy_get_type {
+    // SAFETY: enum registration borrows only process-owned native strings.
+    unsafe {
+        return registerProxyEnum(cString("WebKitHardwareAccelerationPolicy"),
+            cString("fotone-proxy-acceleration"), 3, fillAcceleration)
+    }
+}
+
+/// Return WebKitGTK's print error domain.
+extern c fn PrintErrorQuark() u32 as webkit_print_error_quark {
+    // SAFETY: the quark table retains the static domain name.
+    unsafe { return proxyQuark(cString("WebKitPrintError")) }
+}
+
+fn actionClass() *void {
+    // SAFETY: the pinned WebKit symbol is a no-argument GType getter.
+    unsafe {
+        const kind = engineGetType(cString(
+            "webkit_context_menu_action_get_type"))
+        return proxyTypeClassRef(kind)
+    }
+}
+
+fn actionToEngine(stock i32) i32 {
+    // SAFETY: hold both enum classes while resolving the value by name.
+    unsafe {
+        const klass = actionClass()
+        if isNull(klass) { return stock }
+        const gtk = proxyTypeClassRef(StockActionsType())
+        const item = proxyEnumFindNumber(gtk, stock)
+        const translated i32 = if isNull(item) { 0 } else {
+            proxyEnumNumber(klass, (*item).Name)
+        }
+        proxyTypeClassUnref(gtk)
+        proxyTypeClassUnref(klass)
+        return translated
+    }
+}
+
+fn actionToGtk(stock i32) i32 {
+    // SAFETY: hold both enum classes while resolving the value by name.
+    unsafe {
+        const klass = actionClass()
+        if isNull(klass) { return stock }
+        const gtk = proxyTypeClassRef(StockActionsType())
+        const item = proxyEnumFindNumber(klass, stock)
+        const translated i32 = if isNull(item) { 0 } else {
+            proxyEnumNumber(gtk, (*item).Name)
+        }
+        proxyTypeClassUnref(gtk)
+        proxyTypeClassUnref(klass)
+        return translated
+    }
+}
+
+/// Create an engine menu item using the GTK stock-action numbering.
+/// SAFETY: the engine returns the newly owned native menu item.
+extern c fn NewStockItem(stock i32) *void
+    as webkit_context_menu_item_new_from_stock_action {
+    // SAFETY: the resolved symbol takes exactly one native enum.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_context_menu_item_new_from_stock_action"))
+        const call = pointerCast<extern c fn(i32) *void>(address)
+        return call(actionToEngine(stock))
+    }
+}
+
+/// Create an engine item with a caller-provided stock-action label.
+/// SAFETY: label is a readable C string owned by the caller.
+extern c fn NewLabeledStockItem(stock i32, label *const u8) *void
+    as webkit_context_menu_item_new_from_stock_action_with_label {
+    // SAFETY: the symbol is resolved in the pinned WPE ABI.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_context_menu_item_new_from_stock_action_with_label"))
+        const call = pointerCast<extern c fn(i32, *const u8) *void>(address)
+        return call(actionToEngine(stock), label)
+    }
+}
+
+/// Return an engine item's action in the public GTK numbering.
+/// SAFETY: item is a live native context menu item.
+extern c fn StockOfItem(item *void) i32
+    as webkit_context_menu_item_get_stock_action {
+    // SAFETY: the symbol borrows the native menu item for the call.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_context_menu_item_get_stock_action"))
+        const call = pointerCast<extern c fn(*void) i32>(address)
+        return actionToGtk(call(item))
+    }
+}

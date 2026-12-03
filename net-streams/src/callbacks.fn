@@ -1,6 +1,7 @@
 package fotone.streams
 
 /// Native nghttp3 byte vector returned for a header name or value.
+@layout(c)
 struct HeaderVector {
     /// Borrowed start of the bytes.
     Bytes *const u8
@@ -8,25 +9,13 @@ struct HeaderVector {
     Length usize
 }
 
-extern c fn headerVector(buffer *const void, &out HeaderVector) void
-    as fotone_h3_header_vector
-extern c fn sinkHeader(
-    request *void,
-    name *const u8,
-    nameLength usize,
-    value *const u8,
-    valueLength usize
-) void as fotone_h3_sink_header
-extern c fn sinkData(request *void, data *const u8, size usize) void
-    as fotone_h3_sink_data
-extern c fn sinkFinish(conn *void, request *void, ok bool) void
-    as fotone_h3_sink_finish
+extern c fn headerVector(buffer *const void) HeaderVector
+as nghttp3_rcbuf_get_buf
+/// Restore receive credit for the stream and its QUIC connection.
+/// SAFETY: conn is a live connection owned by this callback's worker.
 extern c fn consumeCredit(conn *void, stream i64, size usize) void
-    as fotone_h3_consume_credit
-
-fn headerBuffer() HeaderVector {
-    // SAFETY: the native adapter initializes the vector before it is read.
-    unsafe { return HeaderVector { Bytes = null<*const u8>() Length = 0 } }
+as fotone_h3_consume_credit {
+    growCredit(transportHandle(conn), stream, u64.From(size))
 }
 
 /// Forward a received header while the native buffers are still live.
@@ -42,10 +31,8 @@ extern c fn ReceiveHeader(
     request *void
 ) i32 as fotone_h3_callback_header {
     if isNull(request) { return 0 }
-    var key = headerBuffer()
-    var field = headerBuffer()
-    headerVector(name, &key)
-    headerVector(value, &field)
+    const key = headerVector(name)
+    const field = headerVector(value)
     sinkHeader(request, key.Bytes, key.Length, field.Bytes, field.Length)
     0
 }

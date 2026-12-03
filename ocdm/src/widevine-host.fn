@@ -1,0 +1,241 @@
+package fotone.ocdm
+
+/// Virtual method slots for Host_10.
+@layout(c)
+struct CDMHostMethods {
+    /// Allocate a native writable buffer.
+    Allocate extern c fn(*void, u32) *void
+    /// Schedule a timer on the CDM worker.
+    Timer extern c fn(*void, i64, *void) void
+    /// Read wall time in seconds.
+    Time extern c fn(*void) f64
+    /// Report module initialization.
+    Initialized extern c fn(*void, bool) void
+    /// Retire a key-status promise.
+    KeyPromise extern c fn(*void, u32, u32) void
+    /// Assign a session identifier.
+    NewSession extern c fn(*void, u32, *const u8, u32) void
+    /// Resolve a promise.
+    Resolve extern c fn(*void, u32) void
+    /// Reject a promise.
+    Reject extern c fn(*void, u32, u32, u32, *const u8, u32) void
+    /// Deliver a module message.
+    Message extern c fn(*void, *const u8, u32, u32, *const u8, u32) void
+    /// Deliver the CDM's key batch.
+    Keys extern c fn(*void, *const u8, u32, bool, *const CDMKeyInformation, u32)
+    void
+    /// Receive the session expiration time.
+    Expiration extern c fn(*void, *const u8, u32, f64) void
+    /// Report session closure.
+    SessionClosed extern c fn(*void, *const u8, u32) void
+    /// Queue the platform challenge response.
+    Challenge extern c fn(*void, *const u8, u32, *const u8, u32) void
+    /// Request platform output protection.
+    EnableProtection extern c fn(*void, u32) void
+    /// Queue the output protection status.
+    QueryProtection extern c fn(*void) void
+    /// Receive deferred decoder initialization status.
+    Deferred extern c fn(*void, u32, u32) void
+    /// Allocate a FileIO interface.
+    File extern c fn(*void, *void) *void
+    /// Queue the profile's storage identifier.
+    StorageID extern c fn(*void, u32) void
+    /// Native base destructor.
+    Destructor extern c fn(*void) void
+    /// Native deleting destructor.
+    Delete extern c fn(*void) void
+}
+
+/// Process-owned host instance and its fixed vtable.
+@layout(c)
+struct CDMHost {
+    /// Native vtable address point.
+    Table *void
+    /// Table retained while the CDM can make calls.
+    Methods CDMHostMethods
+}
+
+/// Empty reply to an unsupported platform challenge.
+@layout(c)
+struct CDMPlatformReply {
+    /// Signed data.
+    Data *const u8
+    /// Signed data length.
+    DataSize u32
+    /// Signature bytes.
+    Signature *const u8
+    /// Signature length.
+    SignatureSize u32
+    /// Certificate bytes.
+    Certificate *const u8
+    /// Certificate length.
+    CertificateSize u32
+}
+
+extern c fn cdmRealTime() i64 as g_get_real_time
+
+fn initCDMHost(raw *void) void {
+    // SAFETY: this allocation is private until published.
+    unsafe {
+        const table = pointerCast<*u8>(raw) + offsetOf<CDMHost>("Methods")
+        *pointerCast<*CDMHost>(raw) = CDMHost {
+            Table = table
+            Methods = CDMHostMethods {
+                Allocate = hostAllocate Timer = hostSetTimer Time = hostTime
+                Initialized = hostInitialized KeyPromise = cdmKeyPromise
+                NewSession = cdmNewSession Resolve = cdmResolve
+                Reject = cdmReject Message = cdmMessage Keys = cdmKeysChanged
+                Expiration = hostExpiration SessionClosed = cdmSessionClosed
+                Challenge = hostChallenge EnableProtection = hostProtection
+                QueryProtection = hostQueryProtection Deferred = hostDeferred
+                File = createCDMFile StorageID = hostStorageID
+                Destructor = destroyCDMHandle Delete = destroyCDMHandle
+            }
+        }
+    }
+}
+
+/// Return the stable host for native interface 10.
+/// SAFETY: the module may use the vtable only with the interface-10 ABI.
+extern c fn CDMGetHost(version i32, context *void) *void
+    as fotone_ocdm_cdm_host {
+    // SAFETY: GLib owns the host instance after successful publication.
+    unsafe {
+        if version != 10 { return null<*void>() }
+        const owner = registryOwner()
+        const key = cString("fotone-ocdm-cdm-host")
+        const existing = registryData(owner, key)
+        if !isNull(existing) { return existing }
+        const raw = allocateWorker(sizeOf<CDMHost>())
+        initCDMHost(raw)
+        const none = null<*void>()
+        if publishRegistry(owner, key, none, raw, none, none) != 0 {
+            return raw
+        }
+        ocdmFree(raw)
+        return registryData(owner, key)
+    }
+}
+
+extern c fn hostAllocate(host *void, size u32) *void
+    as fotone_ocdm_cdm_host_allocate {
+    NewCDMBuffer(size)
+}
+
+extern c fn hostSetTimer(host *void, delay i64, context *void) void
+    as fotone_ocdm_cdm_host_timer {
+    ScheduleWidevineTimer(delay, context)
+}
+
+extern c fn hostTime(host *void) f64 as fotone_ocdm_cdm_host_time {
+    const micros = cdmRealTime()
+    const high = i32.From(micros / 2147483648) else { return 0.0 }
+    const low = i32.From(micros % 2147483648) else { return 0.0 }
+    (f64.From(high) * 2147483648.0 + f64.From(low)) / 1000000.0
+}
+
+extern c fn hostInitialized(host *void, ok bool) void
+    as fotone_ocdm_cdm_host_initialized {
+    WidevineInitialized(ok)
+}
+
+extern c fn hostExpiration(host *void, name *const u8, size u32, time f64) void
+    as fotone_ocdm_cdm_host_expiration {}
+
+extern c fn hostChallenge(
+    host *void,
+    serviceID *const u8,
+    serviceSize u32,
+    challenge *const u8,
+    challengeSize u32
+) void as fotone_ocdm_cdm_host_challenge {
+    // SAFETY: the asynchronous reply needs none of the borrowed input.
+    unsafe {
+        discard postCDMTask(answerCDMChallenge, null<*void>(), null<*u8>(), 0)
+    }
+}
+
+extern c fn answerCDMChallenge(work *void) void
+    as fotone_ocdm_cdm_challenge_reply {
+    ocdmFree(work)
+    const cdm = WidevineInstance()
+    if isNull(cdm) { return }
+    // SAFETY: slot sixteen borrows the reply for the duration of the call.
+    unsafe {
+        var reply = CDMPlatformReply {
+            Data = null<*const u8>() DataSize = 0
+            Signature = null<*const u8>() SignatureSize = 0
+            Certificate = null<*const u8>() CertificateSize = 0
+        }
+        const method = cdmMethod(cdm, 16)
+        const answer = pointerCast<extern c fn(*void, &CDMPlatformReply) void>(
+            method
+        )
+        answer(cdm, &reply)
+    }
+}
+
+extern c fn hostProtection(host *void, mask u32) void
+    as fotone_ocdm_cdm_host_enable_protection {}
+
+extern c fn hostQueryProtection(host *void) void
+    as fotone_ocdm_cdm_host_query_protection {
+    // SAFETY: the worker receives no borrowed payload.
+    unsafe {
+        discard postCDMTask(answerCDMProtection, null<*void>(), null<*u8>(), 0)
+    }
+}
+
+extern c fn answerCDMProtection(work *void) void
+    as fotone_ocdm_cdm_protection_reply {
+    ocdmFree(work)
+    const cdm = WidevineInstance()
+    if isNull(cdm) { return }
+    // SAFETY: slot seventeen accepts the three protection result values.
+    unsafe {
+        const method = cdmMethod(cdm, 17)
+        const answer = pointerCast<extern c fn(
+            *void, u32, u32, u32
+        ) void>(method)
+        answer(cdm, 0, 0, 0)
+    }
+}
+
+extern c fn hostDeferred(host *void, stream u32, status u32) void
+    as fotone_ocdm_cdm_host_deferred {}
+
+extern c fn hostStorageID(host *void, version u32) void
+    as fotone_ocdm_cdm_host_storage_id {
+    // SAFETY: the worker owns the work and copies the version.
+    unsafe {
+        discard postCDMTask(answerCDMStorage, null<*void>(),
+            null<*u8>(), version)
+    }
+}
+
+extern c fn answerCDMStorage(raw *void) void as fotone_ocdm_cdm_storage_reply {
+    // SAFETY: slot eighteen borrows the ID buffer only until it returns.
+    unsafe {
+        const version = (*pointerCast<*CDMTask>(raw)).Value
+        ocdmFree(raw)
+        const cdm = WidevineInstance()
+        if isNull(cdm) { return }
+        const method = cdmMethod(cdm, 18)
+        const answer = pointerCast<extern c fn(
+            *void, u32, *const u8, u32
+        ) void>(method)
+        if version > 1 {
+            answer(cdm, version, null<*const u8>(), 0)
+            return
+        }
+        const bytes = pointerCast<*u8>(allocateOcdm(32))
+        if isNull(bytes) {
+            answer(cdm, version, null<*const u8>(), 0)
+            return
+        }
+        if WidevineStorageID(bytes) { answer(cdm, 1, bytes, 32) } else {
+            answer(cdm, version, null<*const u8>(), 0)
+        }
+        ocdmFree(bytes)
+    }
+}

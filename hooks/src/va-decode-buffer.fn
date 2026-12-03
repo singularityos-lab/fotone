@@ -1,0 +1,299 @@
+package fotone.hooks
+
+/// One resident frame and the state used for reference selection.
+@layout(c)
+struct VaDpbFrame {
+    /// Driver surface ID.
+    Surface u32 = 4294967295
+    /// Coded frame number.
+    Number u32 = 0
+    /// Frame number unwrapped relative to the current picture.
+    Wrap i32 = 0
+    /// Top field order count.
+    Top i32 = 0
+    /// Bottom field order count.
+    Bottom i32 = 0
+    /// Short-term reference status.
+    Short bool = false
+    /// Long-term reference status.
+    Long bool = false
+    /// Index when marked long-term.
+    Index u32 = 0
+}
+
+/// Decoded picture buffer retained by the VA decoder.
+@layout(c)
+struct VaDpb {
+    /// Only the first Count frames are resident.
+    Frames [16]VaDpbFrame
+    /// Number of resident references.
+    Count usize
+    /// Highest long-term index, or -1 when none is allowed.
+    MaxLong i64
+}
+
+fn vaFrameOrder(frame VaDpbFrame) i32 {
+    if frame.Top < frame.Bottom { frame.Top } else { frame.Bottom }
+}
+
+fn clearVaDpb(&d VaDpb) void {
+    d.Count = 0
+    d.MaxLong = -1
+}
+
+fn compactVaDpb(&d VaDpb) void {
+    var count usize = 0
+    var index usize = 0
+    while index < d.Count {
+        const frame = d.Frames[index]
+        if frame.Short || frame.Long {
+            d.Frames[count] = frame
+            count += 1
+        }
+        index += 1
+    }
+    d.Count = count
+}
+
+fn forgetVaLong(&d VaDpb, id u32) void {
+    var index usize = 0
+    while index < d.Count {
+        if d.Frames[index].Long && d.Frames[index].Index == id {
+            d.Frames[index].Long = false
+        }
+        index += 1
+    }
+}
+
+fn changeVaShort(&d VaDpb, number i32, promote bool, longIndex u32) void {
+    var index usize = 0
+    while index < d.Count {
+        if d.Frames[index].Short && d.Frames[index].Wrap == number {
+            d.Frames[index].Short = false
+            if promote {
+                d.Frames[index].Long = true
+                d.Frames[index].Index = longIndex
+            }
+        }
+        index += 1
+    }
+}
+
+fn limitVaLong(&d VaDpb, limit u32) void {
+    d.MaxLong = i64.From(limit) - 1
+    var index usize = 0
+    while index < d.Count {
+        if d.Frames[index].Long && i64.From(d.Frames[index].Index) > d.MaxLong {
+            d.Frames[index].Long = false
+        }
+        index += 1
+    }
+}
+
+fn forgetVaDpbFrames(&d VaDpb) void {
+    var index usize = 0
+    while index < d.Count {
+        d.Frames[index].Short = false
+        d.Frames[index].Long = false
+        index += 1
+    }
+    d.MaxLong = -1
+}
+
+fn changeVaShortFor(
+    &d VaDpb,
+    frameNumber u32,
+    operation VaMemoryEdit
+) void {
+    const target = i64.From(frameNumber) - i64.From(operation.First) - 1
+    const previous = i32.From(target) else { return }
+    const promote = operation.Kind == 3
+    if promote { forgetVaLong(&d, operation.Second) }
+    changeVaShort(&d, previous, promote, operation.Second)
+}
+
+fn applyVaMemory(
+    &d VaDpb,
+    &current VaDpbFrame,
+    frameNumber u32,
+    operation VaMemoryEdit
+) bool {
+    const kind = operation.Kind
+    if kind == 1 || kind == 3 {
+        changeVaShortFor(&d, frameNumber, operation)
+        return false
+    }
+    if kind == 2 { forgetVaLong(&d, operation.First) }
+    if kind == 4 { limitVaLong(&d, operation.First) }
+    if kind == 5 {
+        forgetVaDpbFrames(&d)
+        return true
+    }
+    if kind == 6 {
+        forgetVaLong(&d, operation.Second)
+        current.Long = true
+        current.Index = operation.Second
+    }
+    false
+}
+
+fn markVaAdaptive(&d VaDpb, &h VaSliceHead, &current VaDpbFrame) bool {
+    var index usize = 0
+    var reset = false
+    while index < h.MemoryCount {
+        const operation = h.Memory[index]
+        if applyVaMemory(&d, &current, h.Frame, operation) { reset = true }
+        index += 1
+    }
+    if !current.Long { current.Short = true }
+    reset
+}
+
+fn dropVaOldestShort(&d VaDpb, maximum u32) void {
+    const limit u32 = if maximum == 0 { 1 } else { maximum }
+    var oldest = d.Count
+    var references usize = 0
+    var index usize = 0
+    while index < d.Count {
+        const frame = d.Frames[index]
+        if frame.Long { references += 1 }
+        if frame.Short {
+            references += 1
+            if oldest == d.Count || frame.Wrap < d.Frames[oldest].Wrap {
+                oldest = index
+            }
+        }
+        index += 1
+    }
+    if references >= usize.From(limit) && oldest != d.Count {
+        d.Frames[oldest].Short = false
+    }
+}
+
+fn markVaIdr(&d VaDpb, &current VaDpbFrame, longTerm bool) void {
+    clearVaDpb(&d)
+    if longTerm {
+        current.Long = true
+        current.Index = 0
+        d.MaxLong = 0
+    } else {
+        current.Short = true
+    }
+}
+
+fn makeVaDpbRoom(&d VaDpb) void {
+    compactVaDpb(&d)
+    if d.Count < 16 return
+    var oldest usize = 0
+    var index usize = 1
+    while index < d.Count {
+        if d.Frames[index].Wrap < d.Frames[oldest].Wrap { oldest = index }
+        index += 1
+    }
+    d.Frames[oldest].Short = false
+    d.Frames[oldest].Long = false
+    compactVaDpb(&d)
+}
+
+fn saveVaReference(
+    &d VaDpb,
+    &h VaSliceHead,
+    &current VaDpbFrame,
+    maximum u32
+) bool {
+    var reset = false
+    if h.Idr {
+        markVaIdr(&d, &current, h.LongTerm)
+    } else {
+        if h.Adaptive { reset = markVaAdaptive(&d, &h, &current) }
+        else {
+            dropVaOldestShort(&d, maximum)
+            current.Short = true
+        }
+    }
+    makeVaDpbRoom(&d)
+    if reset {
+        const order = if current.Top < current.Bottom {
+            current.Top
+        } else { current.Bottom }
+        current.Top -= order
+        current.Bottom -= order
+        current.Number = 0
+    }
+    const slot = d.Count
+    replaceVaDpbFrame(&d, slot, &current)
+    d.Count += 1
+    reset
+}
+
+fn replaceVaDpbFrame(&d VaDpb, index usize, &value VaDpbFrame) void {
+    d.Frames[index] = VaDpbFrame {
+        Surface = value.Surface Number = value.Number Wrap = value.Wrap
+        Top = value.Top Bottom = value.Bottom Short = value.Short
+        Long = value.Long Index = value.Index
+    }
+}
+
+/// Clear the decoded picture buffer.
+/// SAFETY: state points to a live and exclusively borrowed decoder buffer.
+extern c fn ClearVaDpb(state *void) void as fotone_vadec_clear_dpb {
+    // SAFETY: state has the private VaDpb layout.
+    unsafe {
+        const d = pointerCast<*VaDpb>(state)
+        clearVaDpb(&(*d))
+    }
+}
+
+/// Check whether a VA surface is still retained as a reference.
+/// SAFETY: state borrows a live decoder buffer for the duration of this call.
+extern c fn VaDpbHolds(state *const void, surface u32) bool
+as fotone_vadec_dpb_holds {
+    // SAFETY: occupied entries of the decoder buffer are initialized.
+    unsafe {
+        const d = pointerCast<*const VaDpb>(state)
+        var index usize = 0
+        while index < (*d).Count {
+            if (*d).Frames[index].Surface == surface return true
+            index += 1
+        }
+        return false
+    }
+}
+
+fn wrapVaDpb(&d VaDpb, frame u32, limit u32) void {
+    var index usize = 0
+    while index < d.Count {
+        const entry = d.Frames[index]
+        if entry.Short {
+            var number = i64.From(entry.Number)
+            if entry.Number > frame { number -= i64.From(limit) }
+            const wrapped = i32.From(number) else { return }
+            d.Frames[index].Wrap = wrapped
+        }
+        index += 1
+    }
+}
+
+/// Update short-term frame numbers relative to the current picture.
+/// SAFETY: state is an exclusively borrowed decoder picture buffer.
+extern c fn WrapVaDpb(state *void, frame u32, limit u32)
+void as fotone_vadec_wrap_dpb {
+    // SAFETY: state has the private VaDpb layout.
+    unsafe {
+        const d = pointerCast<*VaDpb>(state)
+        wrapVaDpb(&(*d), frame, limit)
+    }
+}
+
+/// Apply marking operations and retain the newly decoded picture.
+/// SAFETY: state, header and current borrow live disjoint decoder records.
+extern c fn MarkVaDpb(state *void, header *void, current *void, maximum u32)
+bool as fotone_vadec_mark_dpb {
+    // SAFETY: the three native records have the checked C layouts.
+    unsafe {
+        const d = pointerCast<*VaDpb>(state)
+        const h = pointerCast<*VaSliceHead>(header)
+        const frame = pointerCast<*VaDpbFrame>(current)
+        return saveVaReference(&(*d), &(*h), &(*frame), maximum)
+    }
+}

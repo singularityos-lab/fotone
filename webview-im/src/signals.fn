@@ -1,0 +1,144 @@
+package fotone.im
+
+extern c fn connectSignal(
+    object *void,
+    name *const u8,
+    handler extern c fn() void,
+    data *void,
+    destroy *void,
+    flags i32
+) usize as g_signal_connect_data
+extern c fn signalID(name *const u8, kind usize) u32 as g_signal_lookup
+extern c fn emitSignal(&values ImValue, id u32, detail u32, result *void)
+void as g_signal_emitv
+
+fn emitPreedit(context *void, name *const u8) void {
+    // SAFETY: the GLib instance value remains live during emission.
+    unsafe {
+        var value = emptyValue()
+        const id = signalID(name, parentType())
+        valueInstance(&value, context)
+        emitSignal(&value, id, 0, null<*void>())
+        valueUnset(&value)
+    }
+}
+
+fn emitDelete(context *void, offset i32, length u32) void {
+    // SAFETY: WPE declares a signed offset and an unsigned length.
+    unsafe {
+        const empty = emptyValue()
+        var values = ImValues { Instance = empty First = empty Second = empty }
+        valueInstance(&values.Instance, context)
+        discard valueInit(&values.First, 24)
+        discard valueInit(&values.Second, 28)
+        valueSetInt(&values.First, offset)
+        valueSetUInt(&values.Second, length)
+        emitSignal(&values.Instance, signalID(cString("delete-surrounding"),
+            parentType()), 0, null<*void>())
+        valueUnset(&values.Second)
+        valueUnset(&values.First)
+        valueUnset(&values.Instance)
+    }
+}
+
+/// Copy the purpose after either WPE property changes.
+/// SAFETY: GObject supplies the live context as callback data.
+extern c fn PurposeChanged(object *void, spec *void, context *void)
+void as fotone_im_purpose_changed {
+    // SAFETY: the GTK context is owned by the live WPE instance.
+    unsafe { SyncPurpose(context, (*imState(context)).Gtk) }
+}
+
+/// Forward a committed string while GTK owns it.
+/// SAFETY: GTK supplies a readable terminated string and a live context.
+extern c fn Committed(gtk *void, text *const u8, context *void)
+void as fotone_im_committed {
+    // SAFETY: signal emission is synchronous with the borrowed string.
+    unsafe {
+        const empty = emptyValue()
+        var values = ImValues { Instance = empty First = empty Second = empty }
+        valueInstance(&values.Instance, context)
+        discard valueInit(&values.First, 64)
+        valueSetString(&values.First, text)
+        emitSignal(&values.Instance, signalID(cString("committed"),
+            parentType()), 0, null<*void>())
+        valueUnset(&values.First)
+        valueUnset(&values.Instance)
+    }
+}
+
+/// SAFETY: GTK supplies the live context.
+extern c fn PreeditStart(gtk *void, context *void)
+void as fotone_im_preedit_start {
+    // SAFETY: the signal name has static lifetime.
+    unsafe { emitPreedit(context, cString("preedit-started")) }
+}
+
+/// SAFETY: GTK supplies the live context.
+extern c fn PreeditChange(gtk *void, context *void)
+void as fotone_im_preedit_change {
+    // SAFETY: the signal name has static lifetime.
+    unsafe { emitPreedit(context, cString("preedit-changed")) }
+}
+
+/// SAFETY: GTK supplies the live context.
+extern c fn PreeditFinish(gtk *void, context *void)
+void as fotone_im_preedit_finish {
+    // SAFETY: the signal name has static lifetime.
+    unsafe { emitPreedit(context, cString("preedit-finished")) }
+}
+
+/// SAFETY: GTK supplies the live context and character offsets.
+extern c fn SurroundingDelete(gtk *void, offset i32, count i32, context *void)
+i32 as fotone_im_surrounding_delete {
+    Delete(context, imState(context), offset, count)
+}
+
+/// SAFETY: GTK and the live context share the owning thread.
+extern c fn SurroundingRetrieve(gtk *void, context *void)
+i32 as fotone_im_surrounding_retrieve {
+    // SAFETY: text is owned by the live context.
+    unsafe {
+        const state = imState(context)
+        return RetrieveSurrounding(gtk, &(*state).Selection)
+    }
+}
+
+fn attachSignal(
+    object *void,
+    name *const u8,
+    handler extern c fn() void,
+    context *void
+) void {
+    // SAFETY: the handler signature matches the GTK or WPE signal.
+    unsafe { discard connectSignal(object, name, handler, context,
+        null<*void>(), 0) }
+}
+
+fn attachSignals(context *void, gtk *void) void {
+    // SAFETY: each handler is converted to the GCallback transport type.
+    unsafe {
+        const purpose extern c fn(*void, *void, *void) void = PurposeChanged
+        const commit extern c fn(*void, *const u8, *void) void = Committed
+        const start extern c fn(*void, *void) void = PreeditStart
+        const change extern c fn(*void, *void) void = PreeditChange
+        const finish extern c fn(*void, *void) void = PreeditFinish
+        const drop extern c fn(*void, i32, i32, *void) i32 = SurroundingDelete
+        const fetch extern c fn(*void, *void) i32 = SurroundingRetrieve
+        attachSignal(gtk, cString("commit"),
+            pointerCast<extern c fn() void>(commit), context)
+        attachSignal(gtk, cString("preedit-start"),
+            pointerCast<extern c fn() void>(start), context)
+        attachSignal(gtk, cString("preedit-changed"),
+            pointerCast<extern c fn() void>(change), context)
+        attachSignal(gtk, cString("preedit-end"),
+            pointerCast<extern c fn() void>(finish), context)
+        attachSignal(gtk, cString("delete-surrounding"),
+            pointerCast<extern c fn() void>(drop), context)
+        attachSignal(gtk, cString("retrieve-surrounding"),
+            pointerCast<extern c fn() void>(fetch), context)
+        const notify = pointerCast<extern c fn() void>(purpose)
+        attachSignal(context, cString("notify::input-purpose"), notify, context)
+        attachSignal(context, cString("notify::input-hints"), notify, context)
+    }
+}

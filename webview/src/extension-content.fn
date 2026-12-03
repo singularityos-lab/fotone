@@ -1,0 +1,404 @@
+package fotone.webview
+
+import std.json as json
+import std.text as text
+
+/// Script and optional user stylesheet installed as one content entry.
+struct ExtensionContent {
+    /// Owned WebKit user script.
+    Script *void
+    /// Optional owned WebKit user stylesheet.
+    Sheet *void
+}
+
+/// Inputs borrowed while building WebKit user script and style objects.
+struct ExtensionContentSource {
+    /// Absolute extension directory.
+    Root *const u8
+    /// Name of the isolated script world.
+    World *const u8
+    /// Bootstrap script to prepend to each content entry.
+    Prelude *const u8
+}
+
+/// Match vectors and settings shared by the script and stylesheet.
+struct ExtensionInjection {
+    /// GLib-owned allow vector, including a terminating null.
+    Allow *void
+    /// GLib-owned reject vector, including a terminating null.
+    Exclude *void
+    /// WebKitUserContentInjectedFrames setting.
+    Frames u32
+    /// WebKitUserScriptInjectionTime setting.
+    Time u32
+}
+
+extern c fn contentScript(
+    source *const u8,
+    frames u32,
+    start u32,
+    world *const u8,
+    allow *void,
+    block *void
+) *void as webkit_user_script_new_for_world
+extern c fn contentStyle(
+    source *const u8,
+    frames u32,
+    level u32,
+    world *const u8,
+    allow *void,
+    block *void
+) *void as webkit_user_style_sheet_new_for_world
+extern c fn contentReleaseStyle(sheet *void)
+void as webkit_user_style_sheet_unref
+extern c fn contentRemoveScript(manager *void, script *void)
+void as webkit_user_content_manager_remove_script
+extern c fn contentAddStyle(manager *void, sheet *void)
+void as webkit_user_content_manager_add_style_sheet
+extern c fn contentRemoveStyle(manager *void, sheet *void)
+void as webkit_user_content_manager_remove_style_sheet
+
+fn addExtensionPattern(list *PointerArray, pattern *const u8) void {
+    // SAFETY: the list owns a duplicate of the terminated pattern.
+    unsafe { ptrArrayAdd(list, pointerCast<*void>(devtoolsCopy(pattern))) }
+}
+
+/// Add a WebKit match pattern, expanding the Chrome all-URLs shorthand.
+/// SAFETY: list owns its C strings and remains live through the call.
+extern c fn ExtensionPattern(list *PointerArray, name String)
+void as fotone_extension_pattern {
+    // SAFETY: the list owns all strings added to it.
+    unsafe {
+        if text.Equal(name, "<all_urls>") {
+            addExtensionPattern(list, cString("http://*/*"))
+            addExtensionPattern(list, cString("https://*/*"))
+            addExtensionPattern(list, cString("file:///*"))
+            return
+        }
+        const buffer = newRuleBuffer()
+        ruleAppend(buffer, name)
+        ptrArrayAdd(list, devtoolsFreeString(buffer, 0))
+    }
+}
+
+fn extensionPatterns(&entry json.Object, key String) *PointerArray {
+    const list = ruleArray(nativeFree)
+    match arrayField(&entry, key) {
+        Some(entries): {
+            var values = entries
+            while values.Len() > 0 {
+                match values.PopFront() {
+                    Some(value): match value {
+                        Text(name): { ExtensionPattern(list, name) }
+                        _: {}
+                    }
+                    None: { break }
+                }
+            }
+        }
+        None: {}
+    }
+    list
+}
+
+fn extensionFrames(&entry json.Object) u32 {
+    match entry.Take("all_frames") {
+        Some(value): match value {
+            Bool(true): 0
+            _: 1
+        }
+        None: 1
+    }
+}
+
+fn extensionInjectionTime(&entry json.Object) u32 {
+    match stringField(&entry, "run_at") {
+        Some(name): {
+            if text.Equal(name, "document_start") return 0
+            return 1
+        }
+        None: 1
+    }
+}
+
+fn extensionAppendFile(out *void, root *const u8, name String) i32 {
+    const path = newRuleBuffer()
+    ruleAppend(path, name)
+    // SAFETY: the path and each GLib file allocation are scoped here.
+    unsafe {
+        const relative = storageData(path)
+        const length = (*pointerCast<*RuleBuffer>(path)).Length
+        if !ExtensionPathSafe(relative, length) {
+            ReleaseRuleBuffer(path)
+            return 1
+        }
+        const full = nativePath(root, relative, null<*const u8>())
+        ReleaseRuleBuffer(path)
+        var data = DevtoolsText { Data = null<*u8>() }
+        var size usize = 0
+        const ok = devtoolsRead(full, &data, &size, null<*void>())
+        nativeFree(full)
+        if ok == 0 return 2
+        const bytes = isize.From(size) else {
+            nativeFree(pointerCast<*void>(data.Data))
+            return 2
+        }
+        discard devtoolsAppendBytes(out, data.Data, bytes)
+        nativeFree(pointerCast<*void>(data.Data))
+        return 0
+    }
+}
+
+fn extensionAppendParts(
+    out *void,
+    root *const u8,
+    &files json.Array,
+    separator *const u8
+) i32 {
+    while files.Len() > 0 {
+        match files.PopFront() {
+            Some(part): match part {
+                Text(name): {
+                    const status = extensionAppendFile(out, root, name)
+                    if status != 0 return status
+                    ruleRaw(out, separator)
+                }
+                _: {}
+            }
+            None: { break }
+        }
+    }
+    0
+}
+
+fn extensionScriptText(
+    out *void,
+    source ExtensionContentSource,
+    &entry json.Object
+) i32 {
+    ruleRaw(out, source.Prelude)
+    match arrayField(&entry, "js") {
+        Some(entries): {
+            var files = entries
+            // SAFETY: the delimiter is a terminated C literal.
+            unsafe {
+                return extensionAppendParts(out, source.Root, &files,
+                    cString("\n;\n"))
+            }
+        }
+        None: { return 0 }
+    }
+}
+
+fn extensionMakeStyle(
+    source ExtensionContentSource,
+    options ExtensionInjection,
+    &entry json.Object,
+    &status i32
+) *void {
+    const css = match arrayField(&entry, "css") {
+        Some(items): items
+        None: {
+            // SAFETY: absence of CSS is represented by a NULL style.
+            unsafe { return null<*void>() }
+        }
+    }
+    var files = css
+    // SAFETY: WebKit copies the source and pattern vectors on construction.
+    unsafe {
+        if files.Len() == 0 return null<*void>()
+        const out = newRuleBuffer()
+        const code = extensionAppendParts(out, source.Root, &files,
+            cString("\n"))
+        var sheet = null<*void>()
+        if code == 0 {
+            sheet = contentStyle(storageData(out), options.Frames, 0,
+                source.World, options.Allow, options.Exclude)
+        }
+        ReleaseRuleBuffer(out)
+        status = code
+        return sheet
+    }
+}
+
+fn extensionMakeContent(
+    scripts *PointerArray,
+    source ExtensionContentSource,
+    options ExtensionInjection,
+    &entry json.Object
+) i32 {
+    const out = newRuleBuffer()
+    const status = extensionScriptText(out, source, &entry)
+    if status != 0 {
+        ReleaseRuleBuffer(out)
+        return status
+    }
+    const script = contentScript(storageData(out), options.Frames, options.Time,
+        source.World, options.Allow, options.Exclude)
+    ReleaseRuleBuffer(out)
+    var cssStatus i32 = 0
+    const sheet = extensionMakeStyle(source, options, &entry, &cssStatus)
+    if cssStatus != 0 {
+        eventReleaseScript(script)
+        return cssStatus
+    }
+    // SAFETY: scripts takes ownership of these WebKit references and data.
+    unsafe {
+        const packed = nativeAllocate(sizeOf<ExtensionContent>())
+        *pointerCast<*ExtensionContent>(packed) = ExtensionContent {
+            Script = script
+            Sheet = sheet
+        }
+        ptrArrayAdd(scripts, packed)
+    }
+    0
+}
+
+fn extensionInject(
+    scripts *PointerArray,
+    source ExtensionContentSource,
+    &entry json.Object
+) i32 {
+    const allow = extensionPatterns(&entry, "matches")
+    if ptrArrayLength(allow) == 0 {
+        ruleArrayFree(allow)
+        return 0
+    }
+    const exclude = extensionPatterns(&entry, "exclude_matches")
+    // SAFETY: the prepared vectors contain owned strings and a NULL sentinel.
+    unsafe {
+        ptrArrayAdd(allow, null<*void>())
+        ptrArrayAdd(exclude, null<*void>())
+        const frames = extensionFrames(&entry)
+        const at = extensionInjectionTime(&entry)
+        const options = ExtensionInjection {
+            Allow = (*allow).Entries
+            Exclude = (*exclude).Entries
+            Frames = frames
+            Time = at
+        }
+        const status = extensionMakeContent(scripts, source, options, &entry)
+        ruleArrayFree(exclude)
+        ruleArrayFree(allow)
+        return status
+    }
+}
+
+fn extensionBuildContents(
+    scripts *PointerArray,
+    source ExtensionContentSource,
+    &items json.Array
+) i32 {
+    while items.Len() > 0 {
+        match items.PopFront() {
+            Some(item): match item {
+                Object(fields): {
+                    var entry = fields
+                    const code = extensionInject(scripts, source, &entry)
+                    if code != 0 return code
+                }
+                _: {}
+            }
+            None: { break }
+        }
+    }
+    0
+}
+
+/// Release one script/style pair when its collection is freed.
+/// SAFETY: data owns the pair and its WebKit references.
+extern c fn ReleaseExtensionContent(data *void) void
+as fotone_release_extension_content {
+    // SAFETY: only initialized script pairs are inserted in the array.
+    unsafe {
+        const item = pointerCast<*ExtensionContent>(data)
+        eventReleaseScript((*item).Script)
+        const sheet = (*item).Sheet
+        if !isNull(sheet) { contentReleaseStyle(sheet) }
+        nativeFree(data)
+    }
+}
+
+fn extensionContentList(
+    scripts *PointerArray,
+    inputs ExtensionContentSource,
+    &manifest json.Object
+) i32 {
+    match arrayField(&manifest, "content_scripts") {
+        Some(items): {
+            var list = items
+            return extensionBuildContents(scripts, inputs, &list)
+        }
+        None: { return 0 }
+    }
+}
+
+/// Build content scripts and style sheets from a validated manifest.
+/// SAFETY: the paths and bootstrap are live; result owns the returned array.
+extern c fn LoadExtensionContents(
+    manifest String,
+    root *const u8,
+    world *const u8,
+    prelude *const u8,
+    &status i32
+) *PointerArray as fotone_extension_content_load {
+    const scripts = ruleArray(ReleaseExtensionContent)
+    status = 0
+    const parsed = parseExtensionJSON(manifest) else { return scripts }
+    match parsed {
+        Object(fields): {
+            var details = fields
+            const source = ExtensionContentSource {
+                Root = root
+                World = world
+                Prelude = prelude
+            }
+            status = extensionContentList(scripts, source, &details)
+        }
+        _: {}
+    }
+    scripts
+}
+
+fn updateExtensionContent(
+    manager *void,
+    entry *ExtensionContent,
+    attach bool
+) void {
+    // SAFETY: the entry owns the script and optional stylesheet.
+    unsafe {
+        const sheet = (*entry).Sheet
+        if attach {
+            eventAddScript(manager, (*entry).Script)
+            if !isNull(sheet) { contentAddStyle(manager, sheet) }
+        } else {
+            contentRemoveScript(manager, (*entry).Script)
+            if !isNull(sheet) { contentRemoveStyle(manager, sheet) }
+        }
+    }
+}
+
+/// Attach or detach an extension's script and stylesheet objects.
+/// SAFETY: manager and list and all entries remain live during the call.
+extern c fn UpdateExtensionContents(
+    manager *void,
+    list *PointerArray,
+    attach bool
+) void as fotone_extension_content_update {
+    // SAFETY: initialized entries are immutable while the manager uses them.
+    unsafe {
+        var index usize = 0
+        while index < ptrArrayLength(list) {
+            const item = pointerCast<*ExtensionContent>(ptrArrayAt(list, index))
+            updateExtensionContent(manager, item, attach)
+            index += 1
+        }
+    }
+}
+
+/// Free an extension's script and stylesheet collection.
+/// SAFETY: list is an owned array returned by LoadExtensionContents.
+extern c fn FreeExtensionContents(list *PointerArray) void
+as fotone_extension_content_free {
+    ruleArrayFree(list)
+}

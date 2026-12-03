@@ -1,0 +1,133 @@
+package fotone.viewer
+
+/// NULL-terminated filename component vector.
+struct StatusPath {
+    /// Procfs mount point.
+    Root *const u8
+    /// Process directory name.
+    Pid *const u8
+    /// Process status filename.
+    Status *const u8
+    /// Vector terminator.
+    End *const u8
+}
+
+extern c fn viewerPid() i32 as getpid
+extern c fn viewerDir(path *const u8, flags u32, errorValue *void)
+*void as g_dir_open
+extern c fn viewerNext(dir *void) *const u8 as g_dir_read_name
+extern c fn viewerCloseDir(dir *void) void as g_dir_close
+extern c fn viewerFilename(&parts StatusPath) *void as g_build_filenamev
+extern c fn viewerFindBounded(value *const u8, size isize, pattern *const u8)
+*const u8 as g_strstr_len
+extern c fn viewerParseInt(value *const u8, &end NativeText, radix u32)
+i64 as g_ascii_strtoll
+extern c fn viewerParseRss(value *const u8, end *void, radix u32)
+u64 as g_ascii_strtoull
+extern c fn viewerDecimal(out *u8, length i32, pattern *const u8, value f64)
+*const u8 as g_ascii_formatd
+
+fn statusFor(pid *const u8) *const u8 {
+    // SAFETY: GLib copies the terminated vector into a filename.
+    unsafe {
+        var parts = StatusPath { Root = cString("/proc") Pid = pid
+            Status = cString("status") End = null<*const u8>() }
+        const path = viewerFilename(&parts)
+        var raw = NativeText { Value = null<*const u8>() }
+        var errorValue = ErrorSlot { Value = null<*void>() }
+        const ok = viewerRead(pointerCast<*const u8>(path), &raw,
+            null<*void>(), &errorValue)
+        viewerFree(path)
+        if ok == 0 && !isNull(errorValue.Value) {
+            viewerErrorFree(errorValue.Value)
+        }
+        return raw.Value
+    }
+}
+
+fn field(text *const u8, key *const u8) *const u8 {
+    // SAFETY: the matched prefix is inside the borrowed file string.
+    unsafe {
+        const found = viewerFindBounded(text, -1, key)
+        if isNull(found) return found
+        return found + span(key, 0)
+    }
+}
+
+fn readPid(value *const u8, whole bool) i32 {
+    if isNull(value) return 0
+    // SAFETY: the end slot points inside the terminated input.
+    unsafe {
+        var end = NativeText { Value = null<*const u8>() }
+        const pid = viewerParseInt(value, &end, 10)
+        if end.Value == value || (whole && *end.Value != 0) return 0
+        const number = i32.From(pid) else { return 0 }
+        return number
+    }
+}
+
+fn statusParent(text *const u8) i32 {
+    // SAFETY: the status contents are borrowed for this call.
+    unsafe { return readPid(field(text, cString("PPid:")), false) }
+}
+
+fn parentOf(pid i32) i32 {
+    // SAFETY: every positive i32 fits the decimal buffer and an exact f64.
+    unsafe {
+        const digits = viewerAlloc(16)
+        const number = f64.From(pid)
+        const name = viewerDecimal(pointerCast<*u8>(digits), 16,
+            cString("%.0f"), number)
+        const status = statusFor(name)
+        viewerFree(digits)
+        if isNull(status) return 0
+        const parent = statusParent(status)
+        viewerFree(pointerCast<*void>(status))
+        return parent
+    }
+}
+
+fn rssFor(status *const u8, owner i32) u64 {
+    // SAFETY: all fields are slices of the live status text.
+    unsafe {
+        const name = field(status, cString("Name:"))
+        if isNull(name) return 0
+        const size = isize.From(span(name, 10)) else {
+            return 0
+        }
+        if isNull(viewerFindBounded(name, size, cString("WebProcess"))) {
+            return 0
+        }
+        var ancestor = statusParent(status)
+        var depth u32 = 0
+        while ancestor != owner && ancestor > 1 && depth < 4 {
+            ancestor = parentOf(ancestor)
+            depth += 1
+        }
+        if ancestor != owner return 0
+        const rss = field(status, cString("RssAnon:"))
+        if isNull(rss) return 0
+        return viewerParseRss(rss, null<*void>(), 10)
+    }
+}
+
+fn processRss() u64 {
+    // SAFETY: GLib owns each directory entry until the next iteration.
+    unsafe {
+        const dir = viewerDir(cString("/proc"), 0, null<*void>())
+        if isNull(dir) return 0
+        const owner = viewerPid()
+        var total u64 = 0
+        while true {
+            const pid = viewerNext(dir)
+            if isNull(pid) break
+            if readPid(pid, true) <= 0 continue
+            const status = statusFor(pid)
+            if isNull(status) continue
+            total += rssFor(status, owner)
+            viewerFree(pointerCast<*void>(status))
+        }
+        viewerCloseDir(dir)
+        return total
+    }
+}

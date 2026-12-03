@@ -1,0 +1,149 @@
+package fotone.hooks
+
+extern c fn cacheEnvironment(name *const u8) *const u8 as getenv
+extern c fn makeCacheDirectory(path *const u8, mode u32) i32 as mkdir
+
+fn cacheStringLength(text *const u8) usize {
+    // SAFETY: the environment value is NUL terminated.
+    unsafe {
+        var length usize = 0
+        while *(text + length) != 0 { length += 1 }
+        return length
+    }
+}
+
+fn hexLength(value u64, minimum usize) usize {
+    var count usize = 1
+    var remaining = value >> 4
+    while remaining != 0 {
+        count += 1
+        remaining = remaining >> 4
+    }
+    if count < minimum { return minimum }
+    count
+}
+
+fn putHex(out *u8, value u64, width usize) void {
+    // SAFETY: out has width bytes and each nibble indexes the digits.
+    unsafe {
+        const digits = cString("0123456789abcdef")
+        var remaining = value
+        var position = width
+        while position != 0 {
+            position -= 1
+            *(out + position) = *(digits + usize.From(remaining & 15))
+            remaining = remaining >> 4
+        }
+    }
+}
+
+fn initializeCacheDirectories(out *u8, length usize) void {
+    if length >= 4096 { return }
+    // SAFETY: out is writable and ends this directory range with a slash.
+    unsafe {
+        var offset usize = 1
+        while offset <= length {
+            if *(out + offset) == 47 {
+                *(out + offset) = 0
+                discard makeCacheDirectory(out, 448)
+                *(out + offset) = 47
+            }
+            offset += 1
+        }
+    }
+}
+
+/// Borrowed cache root and whether it came from HOME.
+struct CacheRoot {
+    /// NUL-terminated environment value.
+    Path *const u8
+    /// Number of bytes in the original environment value.
+    Length usize
+    /// Append the usual .cache suffix to this root.
+    Home bool
+}
+
+fn bytecodeEnabled() bool {
+    // SAFETY: getenv returns a terminated string or null.
+    unsafe {
+        const value = cacheEnvironment(cString("FOTONE_BYTECODE_CACHE"))
+        return isNull(value) || *value != 48 || *(value + 1) != 0
+    }
+}
+
+fn cacheRoot() CacheRoot {
+    // SAFETY: the environment remains unchanged throughout this hook.
+    unsafe {
+        const xdg = cacheEnvironment(cString("XDG_CACHE_HOME"))
+        if !isNull(xdg) {
+            return CacheRoot { Path = xdg Length = cacheStringLength(xdg)
+                Home = false }
+        }
+        const home = cacheEnvironment(cString("HOME"))
+        if !isNull(home) {
+            return CacheRoot { Path = home Length = cacheStringLength(home)
+                Home = true }
+        }
+        return CacheRoot { Path = null<*const u8>() Length = 0 Home = false }
+    }
+}
+
+fn writeCacheRoot(out *u8, root CacheRoot) usize {
+    // SAFETY: the caller checked that the complete result fits in out.
+    unsafe {
+        discard copyHookBytes(out, root.Path, root.Length)
+        if root.Home {
+            discard copyHookBytes(out + root.Length, cString("/.cache"), 7)
+            return root.Length + 7
+        }
+    }
+    root.Length
+}
+
+fn writeCacheName(
+    out *u8,
+    baseLength usize,
+    urlHash u64,
+    hash u32,
+    length u64,
+    width usize
+) void {
+    // SAFETY: out has the checked capacity for the complete name.
+    unsafe {
+        discard copyHookBytes(out + baseLength, cString("/fotone/bytecode/"),
+            17)
+        const key = out + baseLength + 17
+        putHex(key, urlHash, 16)
+        *(key + 16) = 45
+        putHex(key + 17, u64.From(hash), 8)
+        *(key + 25) = 45
+        putHex(key + 26, length, width)
+    }
+}
+
+/// Return the compatible bytecode cache pathname as un-terminated bytes.
+/// SAFETY: url borrows urlLength bytes and out has capacity writable bytes.
+extern c fn BytecodeCachePath(
+    url *const u8,
+    urlLength usize,
+    hash u32,
+    length u32,
+    out *u8,
+    capacity usize
+) usize as fotone_bytecode_cache_path {
+    if length < 4096 || !bytecodeEnabled() { return 0 }
+    const root = cacheRoot()
+    if isNull(root.Path) { return 0 }
+    const extra usize = if root.Home { 7 } else { 0 }
+    const baseLength = root.Length + extra
+    if baseLength == 0 || root.Home && baseLength > 4096 { return 0 }
+    const length64 = u64.From(length)
+    const width = hexLength(length64, 1)
+    const tail usize = 43 + width
+    if capacity < tail || baseLength > capacity - tail { return 0 }
+    discard writeCacheRoot(out, root)
+    writeCacheName(out, baseLength, cacheUrlHash(url, urlLength), hash,
+        length64, width)
+    initializeCacheDirectories(out, baseLength + 16)
+    baseLength + tail
+}

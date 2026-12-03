@@ -1,0 +1,65 @@
+package fotone.compat
+
+import std.bytes as bytes
+import std.io as io
+import std.text as text
+
+extern c fn openLibrary(path *const u8, modes i32) *void as dlopen
+extern c fn symbol(library *void, name *const u8) *void as dlsym
+extern c fn loaderError() *const u8 as dlerror
+extern c fn contentsAlloc(size usize) *u8 as g_malloc0
+extern c fn freeValue(value *void) void as g_free
+extern c fn objectUnref(object *void) void as g_object_unref
+
+fn byteLength(value *const u8) usize {
+    if isNull(value) return 0
+    // SAFETY: native strings are readable through their terminator.
+    unsafe {
+        var count usize = 0
+        while *(value + count) != 0 { count += 1 }
+        return count
+    }
+}
+
+fn fiText(value *const u8) String {
+    if isNull(value) return "(null)"
+    // SAFETY: the terminated native value is borrowed for this copy.
+    unsafe {
+        const raw = bytes.CopyFromRaw(value, u64.From(byteLength(value))) else {
+            return ""
+        }
+        const result = raw.Text() else { return "" }
+        return result
+    }
+}
+
+fn fiNative(value String) *u8 {
+    // SAFETY: allocate the entire payload and one zeroed terminator.
+    unsafe {
+        const size = text.ByteLen(value)
+        const out = contentsAlloc(usize.From(size) + 1)
+        const raw = bytes.FromText(value)
+        raw.CopyToRaw(out, size) else {
+            freeValue(out)
+            return null<*u8>()
+        }
+        return out
+    }
+}
+
+fn output(value String) void {
+    // The reporter exit code depends on loading the library.
+    discard io.WriteStdoutText(value)
+}
+
+fn outputNative(value *const u8) void {
+    // SAFETY: the terminated dynamic loader error remains readable.
+    unsafe {
+        if isNull(value) { output("(null)") return }
+        const raw = bytes.CopyFromRaw(value, u64.From(byteLength(value))) else {
+            return
+        }
+        // The reporter exit code depends on loading the library.
+        discard io.WriteStdoutBytes(raw)
+    }
+}

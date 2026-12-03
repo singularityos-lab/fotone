@@ -1,12 +1,19 @@
 format foundation.workspace/v1
+member bump bump
 member fotone-perf fotone-perf
 member fotone-sandbox fotone-sandbox
 member h3cli h3cli library
 member hooks hooks library
 member net net library
+member net-dns net-dns library
 member net-pool net-pool library
 member net-streams net-streams library
+member ocdm ocdm library
 member platform platform library
+member webgpu webgpu library
+member webgpu-lower webgpu/lower
 member webview webview library
 member webview-app webview-app library
+member webview-files webview-files library
+member webview-im webview-im library
 member webview-print webview-print library

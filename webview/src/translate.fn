@@ -14,16 +14,7 @@ struct Translation {
     SingleUntil u64
 }
 
-extern c fn addText(job usize, value String) void as fotone_translate_add_text
-extern c fn textCount(job usize) u64 as fotone_translate_text_count
-extern c fn sourceText(job usize, index u64) String
-    as fotone_translate_source_text
-extern c fn requestText(job usize, value String) void
-    as fotone_translate_request
-extern c fn applyText(job usize, value String) void as fotone_translate_apply
-extern c fn dropTranslation(job usize) void as fotone_translate_drop
-
-fn appendTranslations(job usize, &items json.Array) bool {
+fn appendTranslations(job *TranslationJob, &items json.Array) bool {
     while items.Len() > 0 {
         match items.PopFront() {
             Some(value): match value {
@@ -36,9 +27,7 @@ fn appendTranslations(job usize, &items json.Array) bool {
     true
 }
 
-/// Load the page's extracted text from a JSON string array.
-extern c fn LoadTranslation(job usize, raw String) bool
-    as fotone_webview_load_translation {
+fn loadTranslation(job *TranslationJob, raw String) bool {
     const value = json.Parse(raw) else { return false }
     match value {
         Array(items): {
@@ -50,7 +39,7 @@ extern c fn LoadTranslation(job usize, raw String) bool
     false
 }
 
-fn batchEnd(job usize, from u64, count u64, limit u64) u64 {
+fn batchEnd(job *TranslationJob, from u64, count u64, limit u64) u64 {
     var end = from
     var size u64 = 0
     while end < count {
@@ -68,7 +57,7 @@ fn writeTranslation(&builder text.Builder, value String) bool {
     written
 }
 
-fn buildRequest(job usize, from u64, end u64) Option<String> {
+fn buildRequest(job *TranslationJob, from u64, end u64) Option<String> {
     var builder = text.NewBuilder()
     var index = from
     while index < end {
@@ -80,9 +69,7 @@ fn buildRequest(job usize, from u64, end u64) Option<String> {
     .Some(value)
 }
 
-/// Send the next request or release a finished job.
-extern c fn TranslateNext(job usize, &state Translation) void
-    as fotone_webview_translate_next {
+fn translateNext(job *TranslationJob, &state Translation) void {
     const count = textCount(job)
     if state.Next >= count {
         dropTranslation(job)
@@ -94,7 +81,7 @@ extern c fn TranslateNext(job usize, &state Translation) void
         state.End = batchEnd(job, state.Next, count, 1500)
     }
     match buildRequest(job, state.Next, state.End) {
-        Some(value): { requestText(job, value) }
+        Some(value): { requestText(job, &state, value) }
         None: { dropTranslation(job) }
     }
 }
@@ -138,7 +125,11 @@ fn trimLine(value String, start u64, end u64) String {
     part
 }
 
-fn replacement(job usize, index u64, translated String) Option<String> {
+fn replacement(
+    job *TranslationJob,
+    index u64,
+    translated String
+) Option<String> {
     var pair = json.NewArray()
     pair.Add(.Number(format.U64(index)))
     pair.Add(.Text(text.Copy(sourceText(job, index))))
@@ -149,7 +140,7 @@ fn replacement(job usize, index u64, translated String) Option<String> {
 
 fn writeReplacement(
     &builder text.Builder,
-    job usize,
+    job *TranslationJob,
     index u64,
     translated String
 ) bool {
@@ -164,7 +155,7 @@ fn writeReplacement(
 
 fn writeBatchReplacements(
     &builder text.Builder,
-    job usize,
+    job *TranslationJob,
     &state Translation,
     value String
 ) bool {
@@ -185,7 +176,7 @@ fn writeBatchReplacements(
 }
 
 fn renderReplacements(
-    job usize,
+    job *TranslationJob,
     &state Translation,
     value String
 ) Option<String> {
@@ -203,13 +194,12 @@ fn renderReplacements(
     .Some(encoded)
 }
 
-/// Apply a translation result or retry a mismatched batch individually.
-extern c fn Translated(
-    job usize,
+fn translated(
+    job *TranslationJob,
     &state Translation,
     value String,
     ok bool
-) void as fotone_webview_translated {
+) void {
     const count = state.End - state.Next
     var apply = ok
     if count > 1 && translationLines(value) != count { apply = false }
@@ -226,5 +216,5 @@ extern c fn Translated(
             state.Next = state.End
         }
     }
-    TranslateNext(job, &state)
+    translateNext(job, &state)
 }

@@ -1,0 +1,229 @@
+package fotone.ocdm
+
+/// Owned buffer returned by GLib for a CDM file read.
+@layout(c)
+struct CDMFileContents {
+    /// File bytes, null for a missing file.
+    Data *u8
+    /// Number of bytes read.
+    Size usize
+}
+
+extern c fn cdmUserData() *const u8 as g_get_user_data_dir
+extern c fn cdmEnvironment(name *const u8) *const u8 as g_getenv
+extern c fn cdmMkdir(path *const u8, mode i32) i32 as g_mkdir_with_parents
+extern c fn cdmFileTest(path *const u8, flags u32) i32 as g_file_test
+extern c fn cdmReadContents(
+    path *const u8,
+    data **u8,
+    size *usize,
+    errorOut *void
+) i32 as g_file_get_contents
+extern c fn cdmFileWrite(
+    path *const u8,
+    source *const u8,
+    length isize,
+    flags u32,
+    mode i32,
+    errorOut *void
+) i32 as g_file_set_contents_full
+extern c fn cdmUnlink(path *const u8) i32 as g_unlink
+extern c fn cdmRandom(out *u8, length usize, flags u32) isize as getrandom
+
+fn fitsPath(length i32, capacity usize) bool {
+    const bytes = usize.From(length) else { return false }
+    bytes < capacity
+}
+
+/// Resolve the configured module or the fallback module in the profile.
+/// SAFETY: out is writable for capacity bytes.
+extern c fn WidevineLibraryPath(out *u8, capacity usize) isize
+    as fotone_ocdm_widevine_library_path {
+    // SAFETY: GLib returns borrowed NUL-terminated profile and override paths.
+    unsafe {
+        const path = cdmEnvironment(cString("FOTONE_WIDEVINE"))
+        const length = if !isNull(path) && *path != 0 {
+            ocdmFormat(out, capacity, cString("%s"), path)
+        } else {
+            ocdmFormat(out, capacity, cString("%s/fotone/widevine/%s"),
+                cdmUserData(), cString("libwidevinecdm.so"))
+        }
+        if !fitsPath(length, capacity) { return -1 }
+        return isize.From(length)
+    }
+}
+
+/// Check for a regular module file at the resolved path.
+/// SAFETY: path is a NUL-terminated native path.
+extern c fn WidevineLibraryExists(path *const u8) bool
+    as fotone_ocdm_widevine_library_exists {
+    cdmFileTest(path, 1) != 0
+}
+
+fn validFileByte(byte u8) bool {
+    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) ||
+        (byte >= 97 && byte <= 122) || byte == 95 || byte == 45 || byte == 46
+}
+
+/// Check the CDM's bounded ASCII storage basename.
+/// SAFETY: name points to size readable bytes when size is nonzero.
+extern c fn WidevineValidName(name *const u8, size usize) bool
+    as fotone_ocdm_widevine_valid_name {
+    if size == 0 || size > 64 { return false }
+    // SAFETY: the name is read only within its checked size.
+    unsafe {
+        if *name == 95 || *name == 46 { return false }
+        var index usize = 0
+        while index < size {
+            if !validFileByte(*(name + index)) { return false }
+            index += 1
+        }
+        return true
+    }
+}
+
+fn profileDirectory(out *u8, suffix *const u8) bool {
+    // SAFETY: out has 4096 bytes and both components are C strings.
+    unsafe {
+        const length = ocdmFormat(out, 4096, cString("%s/fotone/widevine%s"),
+            cdmUserData(), suffix)
+        return fitsPath(length, 4096)
+    }
+}
+
+/// Prepare the CDM's private storage directory.
+/// SAFETY: all native path storage here is local to the call.
+extern c fn WidevinePrepareFiles() bool as fotone_ocdm_widevine_prepare_files {
+    // SAFETY: GLib borrows the allocated path until mkdir returns.
+    unsafe {
+        const path = pointerCast<*u8>(allocateOcdm(4096))
+        if isNull(path) { return false }
+        const ok = profileDirectory(path, cString("/storage")) &&
+            cdmMkdir(path, 448) == 0
+        ocdmFree(path)
+        return ok
+    }
+}
+
+fn storageFile(name *const u8, size usize) *u8 {
+    // SAFETY: format limits the string to the already checked basename.
+    unsafe {
+        const width = i32.From(size) else { return null<*u8>() }
+        const path = pointerCast<*u8>(allocateOcdm(4096))
+        if isNull(path) { return path }
+        const length = ocdmFormat(path, 4096,
+            cString("%s/fotone/widevine/storage/%.*s"),
+            cdmUserData(), width, name)
+        if fitsPath(length, 4096) { return path }
+        ocdmFree(path)
+        return null<*u8>()
+    }
+}
+
+fn readContents(path *const u8, result *CDMFileContents) bool {
+    // SAFETY: GLib owns both output writes until the function returns.
+    unsafe {
+        const raw = pointerCast<*u8>(result)
+        const data = pointerCast<**u8>(raw + offsetOf<CDMFileContents>("Data"))
+        const outSize = pointerCast<*usize>(raw +
+            offsetOf<CDMFileContents>("Size"))
+        return cdmReadContents(path, data, outSize, null<*void>()) != 0
+    }
+}
+
+/// Read a stored license blob, treating a missing file as an empty result.
+/// SAFETY: name is validated and result is exclusive caller-owned storage.
+extern c fn WidevineRead(
+    name *const u8,
+    size usize,
+    result *CDMFileContents
+) u32 as fotone_ocdm_widevine_read {
+    // SAFETY: result and path are live until all filesystem calls finish.
+    unsafe {
+        *result = CDMFileContents { Data = null<*u8>() Size = 0 }
+        const path = storageFile(name, size)
+        if isNull(path) { return 2 }
+        const ok = cdmFileTest(path, 16) == 0 || readContents(path, result)
+        ocdmFree(path)
+        return if ok { 0 } else { 2 }
+    }
+}
+
+fn saveStorage(path *const u8, bytes *const u8, size usize) bool {
+    // SAFETY: GLib borrows the path and the counted data.
+    unsafe {
+        const length = isize.From(size) else { return false }
+        return cdmFileWrite(path, bytes, length, 1, 384, null<*void>()) != 0
+    }
+}
+
+fn writeStorage(path *const u8, bytes *const u8, size usize) bool {
+    if size == 0 {
+        discard cdmUnlink(path)
+        return true
+    }
+    saveStorage(path, bytes, size)
+}
+
+/// Replace a stored license or remove it for a zero-length write.
+/// SAFETY: name is validated and bytes are readable for the supplied length.
+extern c fn WidevineWrite(
+    name *const u8,
+    size usize,
+    bytes *const u8,
+    length usize
+) u32 as fotone_ocdm_widevine_write {
+    const path = storageFile(name, size)
+    if isNull(path) { return 2 }
+    const ok = writeStorage(path, bytes, length)
+    ocdmFree(path)
+    if ok { 0 } else { 2 }
+}
+
+fn storedID(path *const u8, output *u8, result *CDMFileContents) bool {
+    // SAFETY: result owns the GLib buffer returned by readContents.
+    unsafe {
+        const found = readContents(path, result) && (*result).Size == 32
+        if found { discard copyOcdm(output, (*result).Data, 32) }
+        ocdmFree((*result).Data)
+        return found
+    }
+}
+
+fn createStorageID(path *u8, output *u8) bool {
+    // SAFETY: output has 32 writable bytes and path has room for both names.
+    unsafe {
+        if cdmRandom(output, 32, 0) != 32 { return false }
+        if !profileDirectory(path, cString("")) || cdmMkdir(path, 448) != 0 {
+            return false
+        }
+        if !profileDirectory(path, cString("/storage-id")) { return false }
+        return saveStorage(path, output, 32)
+    }
+}
+
+/// Read or create the profile's persistent 32-byte storage identifier.
+/// SAFETY: output has at least 32 writable bytes.
+extern c fn WidevineStorageID(output *u8) bool
+    as fotone_ocdm_widevine_storage_id {
+    // SAFETY: the temporary path is freed after either path finishes.
+    unsafe {
+        const path = pointerCast<*u8>(allocateOcdm(4096))
+        if isNull(path) { return false }
+        if !profileDirectory(path, cString("/storage-id")) {
+            ocdmFree(path)
+            return false
+        }
+        const result = pointerCast<*CDMFileContents>(
+            zeroOcdm(sizeOf<CDMFileContents>()))
+        if isNull(result) {
+            ocdmFree(path)
+            return false
+        }
+        const ok = storedID(path, output, result) ||
+            createStorageID(path, output)
+        ocdmFree(result)
+        ocdmFree(path)
+        return ok
+    }
+}

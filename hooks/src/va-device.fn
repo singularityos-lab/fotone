@@ -1,0 +1,284 @@
+package fotone.hooks
+
+/// Process-retained libva dispatch table and its initialization lock.
+@layout(c)
+struct VaLoader {
+    /// Native mutex initialized to zero.
+    Mutex usize
+    /// Whether a complete table was found.
+    Loaded bool
+    /// Whether both libraries have already been probed.
+    Probed bool
+    /// Function addresses in the native VA API declaration order.
+    Entries [22]*void
+}
+
+/// An initialized render node and its codec capabilities.
+@layout(c)
+struct VaDevice {
+    /// File descriptor owned by the codec.
+    Fd i32
+    /// VA display initialized against that descriptor.
+    Display *void
+    /// Selected encoder entrypoint.
+    Entry i32
+    /// Selected encoder rate control.
+    Rate u32
+    /// Constrained baseline decoding is supported.
+    Baseline bool
+    /// Main profile decoding is supported.
+    Main bool
+    /// High profile decoding is supported.
+    High bool
+}
+
+/// VAConfigAttrib passed to the native API.
+@layout(c)
+struct VaAttribute {
+    /// Attribute selector.
+    Kind i32
+    /// Supported flag bits.
+    Value u32
+}
+
+fn vaLoader() *VaLoader {
+    // SAFETY: the process GVfs retains the zero-initialized loader.
+    unsafe {
+        const owner = cacheProcess()
+        const key = cString("fotone-va-loader")
+        const existing = cacheStateValue(owner, key)
+        if !isNull(existing) return pointerCast<*VaLoader>(existing)
+        const fresh = allocateCacheState(sizeOf<VaLoader>())
+        const none = null<*void>()
+        if publishCacheState(owner, key, none, fresh, none, none) != 0 {
+            return pointerCast<*VaLoader>(fresh)
+        }
+        freeBuffer(fresh)
+        return pointerCast<*VaLoader>(cacheStateValue(owner, key))
+    }
+}
+
+fn probeVaLibrary(&state VaLoader) bool {
+    // SAFETY: the handles stay loaded while the dispatch table is in use.
+    unsafe {
+        const va = openCacheLibrary(cString("libva.so.2"), 1)
+        if isNull(va) return false
+        const drm = openCacheLibrary(cString("libva-drm.so.2"), 1)
+        if isNull(drm) return false
+        state.Entries[0] = cacheSymbol(drm, cString("vaGetDisplayDRM"))
+        if isNull(state.Entries[0]) return false
+        const names [21]*const u8 = [
+            cString("vaInitialize"), cString("vaTerminate"),
+            cString("vaQueryConfigEntrypoints"), cString("vaMaxNumEntrypoints"),
+            cString("vaGetConfigAttributes"), cString("vaCreateConfig"),
+            cString("vaDestroyConfig"), cString("vaCreateSurfaces"),
+            cString("vaDestroySurfaces"), cString("vaCreateContext"),
+            cString("vaDestroyContext"), cString("vaCreateBuffer"),
+            cString("vaDestroyBuffer"), cString("vaMapBuffer"),
+            cString("vaUnmapBuffer"), cString("vaBeginPicture"),
+            cString("vaRenderPicture"), cString("vaEndPicture"),
+            cString("vaSyncSurface"), cString("vaDeriveImage"),
+            cString("vaDestroyImage")
+        ]
+        var index usize = 0
+        while index < 21 {
+            const symbol = cacheSymbol(va, names[index])
+            if isNull(symbol) return false
+            state.Entries[index + 1] = symbol
+            index += 1
+        }
+        return true
+    }
+}
+
+fn finishVaProbe(&state VaLoader) void {
+    state.Loaded = probeVaLibrary(&state)
+    state.Probed = true
+}
+
+fn loadedVa() *VaLoader {
+    // SAFETY: GMutex serializes dispatch table publication.
+    unsafe {
+        const state = vaLoader()
+        lockHookState(state)
+        if !(*state).Probed {
+            finishVaProbe(&(*state))
+        }
+        const loaded = (*state).Loaded
+        unlockHookState(state)
+        if loaded return state
+        return null<*VaLoader>()
+    }
+}
+
+/// Copy the immutable libva table into the caller's C ABI record.
+/// SAFETY: output borrows storage for 22 native function addresses.
+extern c fn LoadVaApi(output *void) bool as fotone_va_load_api {
+    const state = loadedVa()
+    if isNull(state) return false
+    // SAFETY: initialization has completed and the entries are immutable.
+    unsafe {
+        const entries = pointerCast<*u8>(state) + offsetOf<VaLoader>("Entries")
+        discard copyHookBytes(output, entries, 22 * sizeOf<*void>())
+        return true
+    }
+}
+
+fn openVaNode(index usize) i32 {
+    // SAFETY: all paths are constant render nodes and no mode is required.
+    unsafe {
+        const paths [8]*const u8 = [
+            cString("/dev/dri/renderD128"), cString("/dev/dri/renderD129"),
+            cString("/dev/dri/renderD130"), cString("/dev/dri/renderD131"),
+            cString("/dev/dri/renderD132"), cString("/dev/dri/renderD133"),
+            cString("/dev/dri/renderD134"), cString("/dev/dri/renderD135")
+        ]
+        return nativeOpen(paths[index], 524290, 0)
+    }
+}
+
+fn initializeVaDisplay(state *VaLoader, fd i32) *void {
+    // SAFETY: slots zero and one contain the checked libva C functions.
+    unsafe {
+        const address = (*state).Entries[0]
+        const displayFor = pointerCast<extern c fn(i32) *void>(address)
+        const display = displayFor(fd)
+        if isNull(display) return display
+        const initialize = pointerCast<extern c fn(*void, &i32, &i32)
+            i32>((*state).Entries[1])
+        var major i32 = 0
+        var minor i32 = 0
+        if initialize(display, &major, &minor) == 0 return display
+        return null<*void>()
+    }
+}
+
+fn closeVaDevice(state *VaLoader, display *void, fd i32) void {
+    // SAFETY: the descriptor is live; a non-null display is initialized.
+    unsafe {
+        if !isNull(display) {
+            const address = (*state).Entries[2]
+            const terminate = pointerCast<extern c fn(*void) i32>(address)
+            discard terminate(display)
+        }
+        closeProc(fd)
+    }
+}
+
+fn findVaEntry(state *VaLoader, display *void, profile i32, encode bool) i32 {
+    var entries [32]i32 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    queryVaEntry(state, display, profile, encode, &entries)
+}
+
+fn queryVaEntry(
+    state *VaLoader,
+    display *void,
+    profile i32,
+    encode bool,
+    &entries [i32]
+) i32 {
+    // SAFETY: the queried maximum is checked against the entry array.
+    unsafe {
+        const maximum = pointerCast<extern c fn(*void) i32>((*state).Entries[4])
+        if maximum(display) > 32 return 0
+        const query = pointerCast<extern c fn(*void, i32, *i32, &i32)
+            i32>((*state).Entries[3])
+        var count i32 = 0
+        if query(display, profile, entries.pointer, &count) != 0 return 0
+        return matchVaEntry(entries.pointer, count, encode)
+    }
+}
+
+fn matchVaEntry(slots *i32, count i32, encode bool) i32 {
+    if count < 0 || count > 32 return 0
+    const preferred i32 = if encode { 6 } else { 1 }
+    var fallback i32 = 0
+    var index usize = 0
+    const length = usize.From(count) else { return 0 }
+    // SAFETY: count is bounded by the initialized native entry array.
+    unsafe {
+        while index < length {
+            const current = *(slots + index)
+            if current == preferred return current
+            if encode && current == 8 { fallback = current }
+            index += 1
+        }
+    }
+    fallback
+}
+
+fn queryVaRates(
+    state *VaLoader,
+    display *void,
+    entry i32,
+    &flags [VaAttribute]
+) bool {
+    // SAFETY: the call can modify both attributes in the checked array.
+    unsafe {
+        const address = (*state).Entries[5]
+        const query = pointerCast<extern c fn(*void, i32, i32,
+            *VaAttribute, i32) i32>(address)
+        return query(display, 13, entry, flags.pointer, 2) == 0
+    }
+}
+
+fn vaRateControl(
+    state *VaLoader,
+    display *void,
+    entry i32,
+    width u32,
+    height u32
+) u32 {
+    var flags [2]VaAttribute = [VaAttribute { Kind = 0 Value = 0 },
+        VaAttribute { Kind = 5 Value = 0 }]
+    if !queryVaRates(state, display, entry, &flags) return 0
+    if (flags[0].Value & 1) == 0 || width > 4096 || height > 4096 return 0
+    const rates = flags[1].Value
+    if (rates & 2) != 0 return 2
+    if (rates & 4) != 0 return 4
+    return 0
+}
+
+fn probeVaDevice(
+    state *VaLoader,
+    &device VaDevice,
+    encode bool,
+    width u32,
+    height u32
+) bool {
+    if isNull(device.Display) return false
+    if encode {
+        const entry = findVaEntry(state, device.Display, 13, true)
+        if entry == 0 return false
+        device.Entry = entry
+        device.Rate = vaRateControl(state, device.Display, entry, width, height)
+        return device.Rate != 0
+    }
+    device.Baseline = findVaEntry(state, device.Display, 13, false) != 0
+    device.Main = findVaEntry(state, device.Display, 6, false) != 0
+    device.High = findVaEntry(state, device.Display, 7, false) != 0
+    device.Baseline
+}
+
+/// Select a hardware encoder or decoder and transfer its initialized display.
+/// SAFETY: output is a writable native discovery record.
+extern c fn DiscoverVa(&output VaDevice, encode bool, width u32, height u32)
+bool as fotone_va_discover_device {
+    const state = loadedVa()
+    if isNull(state) return false
+    var index usize = 0
+    while index < 8 {
+        const fd = openVaNode(index)
+        index += 1
+        if fd < 0 { continue }
+        const display = initializeVaDisplay(state, fd)
+        output.Fd = fd
+        output.Display = display
+        if probeVaDevice(state, &output, encode, width, height) return true
+        closeVaDevice(state, display, fd)
+    }
+    false
+}

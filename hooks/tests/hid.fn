@@ -1,0 +1,26 @@
+package fotone.hooks
+
+fn descriptorDeclaresFido(&data [u8], size usize) bool {
+    // SAFETY: the test borrows exactly the initialized descriptor bytes.
+    unsafe { return isFido(data.pointer, size) }
+}
+
+test "security key descriptors declare the FIDO application usage" {
+    var key [5]u8 = [6, 208, 241, 9, 1]
+    var keyboard [4]u8 = [5, 1, 9, 6]
+    var extended [5]u8 = [11, 1, 0, 208, 241]
+    var truncated [2]u8 = [6, 208]
+    if !descriptorDeclaresFido(&key, 5) { fail("FIDO usage") }
+    if descriptorDeclaresFido(&keyboard, 4) { fail("keyboard") }
+    if !descriptorDeclaresFido(&extended, 5) { fail("extended usage") }
+    if descriptorDeclaresFido(&truncated, 2) { fail("truncated item") }
+}
+
+test "a nonexistent HID device returns a native open failure" {
+    // SAFETY: the test passes a static terminated path.
+    unsafe {
+        if OpenHid(cString("/nonexistent/hidraw")) != -1 {
+            fail("open nonexistent HID device")
+        }
+    }
+}

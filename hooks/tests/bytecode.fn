@@ -1,0 +1,22 @@
+package fotone.hooks
+
+test "the cache uses the existing Wyhash keys" {
+    // SAFETY: both inputs are terminated static strings of known length.
+    unsafe {
+        if cacheUrlHash(cString(""), 0) != 290873116282709081 {
+            fail("empty cache key")
+        }
+        const url = cString("https://example.test/script.js")
+        if cacheUrlHash(url, 30) != 8730207683170330627 {
+            fail("URL cache key")
+        }
+    }
+}
+
+test "cache hash multiplication keeps both product words" {
+    const maximum u64 = 18446744073709551615
+    const product = cacheProduct(maximum, maximum)
+    if product.Low != 1 || product.High != maximum - 1 {
+        fail("wide unsigned multiplication")
+    }
+}

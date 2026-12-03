@@ -1,0 +1,231 @@
+package fotone.webview
+
+extern c fn widgetIOError() u32 as g_io_error_quark
+extern c fn widgetErrorLiteral(
+    errorValue *void,
+    domain u32,
+    code i32,
+    message *const u8
+) void as g_set_error_literal
+extern c fn widgetJoin(separator *const u8, &parts WidgetErrorParts)
+*u8 as g_strjoinv
+
+/// Terminated vector of the path and diagnostic text.
+struct WidgetErrorParts {
+    /// File or directory associated with the error.
+    Path *const u8
+    /// Diagnostic text without the path prefix.
+    Message *const u8
+    /// Null terminator required by GLib.
+    End *const u8
+}
+
+fn widgetExtensionError(errorValue *void, path *const u8, message *const u8)
+void {
+    if isNull(errorValue) return
+    // SAFETY: GLib copies both strings and owns the returned message buffer.
+    unsafe {
+        var parts = WidgetErrorParts {
+            Path = if isNull(path) { cString("(null)") } else { path }
+            Message = message
+            End = null<*const u8>()
+        }
+        const detail = widgetJoin(cString(": "), &parts)
+        widgetErrorLiteral(errorValue, widgetIOError(), 35, detail)
+        nativeFree(pointerCast<*void>(detail))
+    }
+}
+extern c fn widgetTrunc(value f64) f64 as trunc
+extern c fn widgetEventPosition(event *void, &x f64, &y f64) i32
+as gdk_event_get_position
+extern c fn widgetSurfaceTransform(native *void, &x f64, &y f64) void
+as gtk_native_get_surface_transform
+extern c fn widgetComputePoint(
+    native *void,
+    widget *void,
+    &source WidgetPoint,
+    &target WidgetPoint
+) i32 as gtk_widget_compute_point
+
+/// Translate a GDK event position to widget-local coordinates.
+/// SAFETY: the event and widget belong to the same GDK UI thread.
+extern c fn inputPosition(widget *void, event *void, &x f64, &y f64)
+bool as fotone_input_position {
+    // SAFETY: only the two borrowed output coordinates are written.
+    unsafe {
+        var px f64 = 0.0
+        var py f64 = 0.0
+        if widgetEventPosition(event, &px, &py) == 0 return false
+        x = px
+        y = py
+        const native = outputNative(widget)
+        if isNull(native) return false
+        var nx f64 = 0.0
+        var ny f64 = 0.0
+        widgetSurfaceTransform(native, &nx, &ny)
+        var source = WidgetPoint {
+            X = widgetFloat(px - nx)
+            Y = widgetFloat(py - ny)
+        }
+        var target = WidgetPoint { X = 0.0 Y = 0.0 }
+        if widgetComputePoint(native, widget, &source, &target) == 0 {
+            return false
+        }
+        x = f64.From(target.X)
+        y = f64.From(target.Y)
+        return true
+    }
+}
+
+/// Return the shared display, initializing its state on first use.
+/// SAFETY: the display slot belongs to the calling GTK thread.
+extern c fn WidgetDisplay(state *DisplaySetup) *void as fotone_widget_display {
+    // SAFETY: BootDisplay initializes both native fields.
+    unsafe {
+        if !isNull((*state).Display) return (*state).Display
+        var info = DisplaySetup {
+            Display = null<*void>() Inspector = null<*u8>() }
+        BootDisplay(&info)
+        *state = info
+        return info.Display
+    }
+}
+
+/// Apply lifecycle and completion effects for a WebKit load transition.
+/// SAFETY: the WebKit signal supplies a live page and its widget.
+extern c fn WidgetLoaded(
+    web *void,
+    event u32,
+    widget *void,
+    life *Lifecycle,
+    query *const u8
+) void as fotone_widget_loaded {
+    // SAFETY: lifecycle and page remain live through the signal.
+    unsafe {
+        if event == 2 { CommitLifecycle(life) }
+        if event == 3 { NavigationFinished(web, widget, query) }
+    }
+}
+
+/// Open the print UI or fail the callback after the page is disposed.
+/// SAFETY: native pointer arguments are borrowed for this call.
+extern c fn WidgetPrint(
+    widget *void,
+    web *void,
+    parent *void,
+    settings *void,
+    setup *void,
+    dialog i32,
+    done extern c fn(*void, i32) void,
+    data *void
+) void as fotone_widget_print {
+    if isNull(web) {
+        if !isNull(done) { done(data, 0) }
+        return
+    }
+    // SAFETY: the fallback root is borrowed from the live widget.
+    unsafe {
+        const window = if isNull(parent) { FormParent(widget) } else { parent }
+        eventPrint(widget, web, window, settings, setup, dialog != 0, done,
+            data)
+    }
+}
+
+/// Open an inspector for the current page.
+/// SAFETY: the display slot and wrapping callback belong to the GTK thread.
+extern c fn WidgetDevtools(
+    widget *void,
+    web *void,
+    state *DisplaySetup,
+    wrap extern c fn(*void) *void
+) i32 as fotone_widget_devtools {
+    if isNull(web) return 0
+    // SAFETY: DevtoolsOpen borrows the display and the GTK parent window.
+    unsafe {
+        const address = (*state).Inspector
+        const display = WidgetDisplay(state)
+        return if DevtoolsOpen(address, web, wrap, display,
+            FormParent(widget)) { 1 } else { 0 }
+    }
+}
+
+/// Build the context menu at the most recent pointer location.
+/// SAFETY: args are borrowed GTK event data and live input state.
+extern c fn WidgetMenu(
+    web *void,
+    menu *void,
+    hit *void,
+    widget *void,
+    input *InputState,
+    inspector *const u8,
+    inspect u32
+) i32 as fotone_widget_context_menu {
+    // SAFETY: the signal keeps the embedded input state live.
+    unsafe {
+        const x = i32.From(widgetTrunc((*input).LastX)) else { return 0 }
+        const y = i32.From(widgetTrunc((*input).LastY)) else { return 0 }
+        return ContextMenu(web, menu, hit, widget, x, y, inspector, inspect)
+    }
+}
+
+/// Load a page if the widget still owns a WebKit view.
+/// SAFETY: web is null or live and uri is terminated.
+extern c fn WidgetLoadURI(web *void, uri *const u8)
+void as fotone_widget_load_uri {
+    if isNull(web) return
+    // SAFETY: WebKit copies the borrowed URI.
+    unsafe { lifeLoad(web, uri) }
+}
+
+/// Translate the current page if it is still attached.
+/// SAFETY: web is null or a live WebKit view.
+extern c fn WidgetTranslate(web *void) void as fotone_widget_translate {
+    if isNull(web) return
+    // SAFETY: the page remains referenced by the widget for this call.
+    unsafe { translatePage(web) }
+}
+
+/// Install an extension and report failures through the public GError slot.
+/// SAFETY: path and shim are terminated; errorValue is an optional GError**.
+extern c fn WidgetInstallExtension(
+    path *const u8,
+    display *void,
+    shim *const u8,
+    errorValue *void
+) *u8 as fotone_widget_install_extension {
+    // SAFETY: the installer transfers the identifier or supplies an error code.
+    unsafe {
+        var status i32 = 0
+        const id = InstallExtension(path, display, shim, &status)
+        if isNull(id) {
+            widgetExtensionError(errorValue, path,
+                ExtensionInstallError(status))
+        }
+        return id
+    }
+}
+
+/// Install a rule set and report parse failure through the public GError slot.
+/// SAFETY: id and rules are terminated, and done may be null.
+extern c fn WidgetInstallRules(
+    id *const u8,
+    rules *const u8,
+    done extern c fn(i32, *const void, *void) void,
+    data *void,
+    errorValue *void
+) i32 as fotone_widget_install_rules {
+    // SAFETY: the installer retains the callback only after validating rules.
+    unsafe {
+        if InstallRuleList(id, rules, done, data) return 1
+        widgetErrorLiteral(errorValue, widgetIOError(), 35, cString(
+            "the rules are not a declarativeNetRequest rule list"))
+        return 0
+    }
+}
+
+/// Uninstall the rule set using the common persistent filter store.
+/// SAFETY: identifier is a terminated string.
+extern c fn WidgetRemoveRules(id *const u8) void as fotone_widget_remove_rules {
+    // SAFETY: null selects the existing shared WebKit filter store.
+    unsafe { RemoveRule(null<*void>(), id) }
+}

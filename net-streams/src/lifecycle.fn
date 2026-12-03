@@ -1,6 +1,7 @@
 package fotone.streams
 
 /// Worker-owned queue and activity state for one connection.
+@layout(c)
 struct StreamState {
     /// Allocation containing pending request handles.
     Waiting *usize
@@ -15,6 +16,7 @@ struct StreamState {
 }
 
 /// Transport-assigned stream ID and completion state for one request.
+@layout(c)
 struct RequestState {
     /// Bidirectional QUIC stream ID, or -1 before submission.
     Id i64
@@ -22,53 +24,39 @@ struct RequestState {
     Finished bool
 }
 
-extern c fn requestState(request usize) *RequestState
-    as fotone_stream_request_state
-extern c fn connectionStreams(conn usize) *StreamState
-    as fotone_stream_state
-extern c fn remapWaiting(
-    conn usize,
-    items *usize,
-    capacity usize,
-    desired usize
-) *usize as fotone_stream_remap_waiting
-extern c fn allocateWaiting(conn usize, desired usize) *usize
-    as fotone_stream_allocate_waiting
-extern c fn freeWaiting(conn usize, items *usize, capacity usize) void
-    as fotone_stream_free_waiting
-extern c fn quicTransport(conn usize) *void as fotone_stream_quic_transport
-extern c fn http3Transport(conn usize) *void as fotone_stream_http3_transport
-extern c fn streamRequest(request usize) *void as fotone_stream_request
 extern c fn moveWaiting(target *void, source *const void, bytes usize) *void
     as memmove
 extern c fn openNativeStream(conn *void, &id i64, request *void) i32
     as ngtcp2_conn_open_bidi_stream
-extern c fn submitNativeRequest(conn usize, request usize, id i64) bool
-    as fotone_stream_send
 extern c fn setStreamUserData(conn *void, id i64, request *void) i32
     as nghttp3_conn_set_stream_user_data
 extern c fn shutdownNativeStream(conn *void, flags u32, id i64, code u64) i32
     as ngtcp2_conn_shutdown_stream
-extern c fn notifyDone(request usize, ok bool) void as fotone_stream_notify_done
 
 extern c fn streamReady(conn usize) bool as fotone_transport_ready {
     !isNull(http3Transport(conn))
 }
 
-fn growWaiting(conn usize, &streams StreamState, desired usize) *usize {
+fn growWaiting(&streams StreamState, capacity usize) *usize {
+    const bytes = capacity * sizeOf<usize>()
     const previous = streams.Waiting
-    const mapped = remapWaiting(conn, previous, streams.Capacity, desired)
-    if !isNull(mapped) { return mapped }
-    const items = allocateWaiting(conn, desired)
-    if isNull(items) { return items }
-    if streams.Count != 0 {
-        discard moveWaiting(items, previous, streams.Count * sizeOf<usize>())
+    // SAFETY: the worker exclusively owns the previous queue allocation.
+    unsafe {
+        if !isNull(previous) {
+            const grown = resizeNative(previous, bytes)
+            if !isNull(grown) { return pointerCast<*usize>(grown) }
+        }
+        const next = allocateNative(bytes)
+        if isNull(next) { return null<*usize>() }
+        if streams.Count != 0 {
+            discard moveWaiting(next, previous, streams.Count * sizeOf<usize>())
+        }
+        freeNative(previous)
+        return pointerCast<*usize>(next)
     }
-    if !isNull(previous) { freeWaiting(conn, previous, streams.Capacity) }
-    items
 }
 
-fn reserveWaiting(conn usize, &streams StreamState) bool {
+fn reserveWaiting(&streams StreamState) bool {
     if streams.Count < streams.Capacity { return true }
     const maximum usize = 18446744073709551615 / sizeOf<usize>()
     if streams.Count == maximum { return false }
@@ -79,7 +67,7 @@ fn reserveWaiting(conn usize, &streams StreamState) bool {
     } else {
         minimum + extra
     }
-    const waiting = growWaiting(conn, &streams, capacity)
+    const waiting = growWaiting(&streams, capacity)
     if isNull(waiting) { return false }
     streams.Waiting = waiting
     streams.Capacity = capacity
@@ -96,7 +84,7 @@ fn queueRequest(conn usize, request usize) bool {
     // SAFETY: the connection worker exclusively owns the queue.
     unsafe {
         const streams = connectionStreams(conn)
-        if !reserveWaiting(conn, &(*streams)) { return false }
+        if !reserveWaiting(&(*streams)) { return false }
         appendWaiting(&(*streams), request)
         return true
     }
@@ -137,7 +125,7 @@ fn releaseWaiting(conn usize) void {
     unsafe {
         const streams = connectionStreams(conn)
         const items = (*streams).Waiting
-        if !isNull(items) { freeWaiting(conn, items, (*streams).Capacity) }
+        freeNative(items)
         resetWaiting(&(*streams))
     }
 }

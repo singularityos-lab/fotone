@@ -1,0 +1,133 @@
+package fotone.proxy.legacy
+
+extern c fn setLegacyData(object *void, key *const u8, data *void) void
+as g_object_set_data
+
+fn legacySettingKey(index u32) *const u8 {
+    // SAFETY: all property keys are permanent native strings.
+    unsafe {
+        if index == 0 { return cString("fotone-legacy-accelerated_2d_canvas") }
+        if index == 1 { return cString("fotone-legacy-frame_flattening") }
+        if index == 2 { return cString("fotone-legacy-java") }
+        if index == 3 { return cString("fotone-legacy-plugins") }
+        if index == 4 { return cString("fotone-legacy-private_browsing") }
+        if index == 5 { return cString("fotone-legacy-xss_auditor") }
+        return null<*const u8>()
+    }
+}
+
+fn legacySettingValue(object *void, index u32) i32 {
+    if isNull(legacyDataGet(object, legacySettingKey(index))) { return 0 }
+    1
+}
+
+fn legacySetSettingValue(object *void, index u32, enabled i32) void {
+    // SAFETY: the marker is never dereferenced or freed by GObject.
+    unsafe {
+        const marker = if enabled != 0 { object } else { null<*void>() }
+        setLegacyData(object, legacySettingKey(index), marker)
+    }
+}
+
+/// Read the legacy accelerated 2d canvas flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacyGetAccelerated2dCanvas(settings *void) i32
+as webkit_settings_get_enable_accelerated_2d_canvas {
+    legacySettingValue(settings, 0)
+}
+
+/// Set the legacy accelerated 2d canvas flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacySetAccelerated2dCanvas(settings *void, enabled i32) void
+as webkit_settings_set_enable_accelerated_2d_canvas {
+    legacySetSettingValue(settings, 0, enabled)
+}
+
+/// Read the legacy frame flattening flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacyGetFrameFlattening(settings *void) i32
+as webkit_settings_get_enable_frame_flattening {
+    legacySettingValue(settings, 1)
+}
+
+/// Set the legacy frame flattening flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacySetFrameFlattening(settings *void, enabled i32) void
+as webkit_settings_set_enable_frame_flattening {
+    legacySetSettingValue(settings, 1, enabled)
+}
+
+/// Read the legacy java flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacyGetJava(settings *void) i32
+as webkit_settings_get_enable_java {
+    legacySettingValue(settings, 2)
+}
+
+/// Set the legacy java flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacySetJava(settings *void, enabled i32) void
+as webkit_settings_set_enable_java {
+    legacySetSettingValue(settings, 2, enabled)
+}
+
+/// Read the legacy plugins flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacyGetPlugins(settings *void) i32
+as webkit_settings_get_enable_plugins {
+    legacySettingValue(settings, 3)
+}
+
+/// Set the legacy plugins flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacySetPlugins(settings *void, enabled i32) void
+as webkit_settings_set_enable_plugins {
+    legacySetSettingValue(settings, 3, enabled)
+}
+
+/// Read the legacy private browsing flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacyGetPrivateBrowsing(settings *void) i32
+as webkit_settings_get_enable_private_browsing {
+    legacySettingValue(settings, 4)
+}
+
+/// Set the legacy private browsing flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacySetPrivateBrowsing(settings *void, enabled i32) void
+as webkit_settings_set_enable_private_browsing {
+    legacySetSettingValue(settings, 4, enabled)
+}
+
+/// Read the legacy xss auditor flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacyGetXssAuditor(settings *void) i32
+as webkit_settings_get_enable_xss_auditor {
+    legacySettingValue(settings, 5)
+}
+
+/// Set the legacy xss auditor flag.
+/// SAFETY: settings is a live WebKitSettings instance.
+extern c fn LegacySetXssAuditor(settings *void, enabled i32) void
+as webkit_settings_set_enable_xss_auditor {
+    legacySetSettingValue(settings, 5, enabled)
+}
+
+fn addLegacySettingsProperties(classPtr *void) void {
+    // SAFETY: the class owns the six newly created property specs.
+    unsafe {
+        const none = null<*const u8>()
+        legacyInstallProperty(classPtr, 16640, legacyBoolProperty(
+            cString("enable-accelerated-2d-canvas"), none, none, 0, 231))
+        legacyInstallProperty(classPtr, 16641, legacyBoolProperty(
+            cString("enable-frame-flattening"), none, none, 0, 231))
+        legacyInstallProperty(classPtr, 16642, legacyBoolProperty(
+            cString("enable-java"), none, none, 0, 231))
+        legacyInstallProperty(classPtr, 16643, legacyBoolProperty(
+            cString("enable-plugins"), none, none, 0, 231))
+        legacyInstallProperty(classPtr, 16644, legacyBoolProperty(
+            cString("enable-private-browsing"), none, none, 0, 231))
+        legacyInstallProperty(classPtr, 16645, legacyBoolProperty(
+            cString("enable-xss-auditor"), none, none, 0, 231))
+    }
+}

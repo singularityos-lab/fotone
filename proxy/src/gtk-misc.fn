@@ -1,0 +1,139 @@
+package fotone.proxy
+
+/// Layout consumed by g_type_add_interface_static.
+@layout(c)
+struct ProxyInterface {
+    /// Initializes a newly instantiated interface.
+    Init extern c fn(*void, *void) void
+    /// Optional interface destructor.
+    Final *void
+    /// Static interface data.
+    Data *void
+}
+
+extern c fn proxyAddInterface(
+    kind usize,
+    interfaceKind usize,
+    &info ProxyInterface
+) void as g_type_add_interface_static
+extern c fn proxyTaskNew(
+    object *void,
+    cancellable *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) *void as g_task_new
+extern c fn proxyTaskFail(
+    work *void,
+    reason u32,
+    code i32,
+    format *const u8,
+    ...
+) void as g_task_return_new_error
+extern c fn proxyIOError() u32 as g_io_error_quark
+extern c fn proxyTaskTakePointer(work *void, errorOut *void)
+*void as g_task_propagate_pointer
+
+/// There is no GTK event on an engine-owned context menu.
+/// SAFETY: the menu is accepted but not dereferenced.
+extern c fn ContextEvent(menu *void) *void as webkit_context_menu_get_event {
+    // SAFETY: null indicates no backing object.
+    unsafe { return null<*void>() }
+}
+
+/// There is no GTK event on an engine-owned option menu.
+/// SAFETY: the menu is accepted but not dereferenced.
+extern c fn OptionEvent(menu *void) *void as webkit_option_menu_get_event {
+    // SAFETY: null indicates no backing object.
+    unsafe { return null<*void>() }
+}
+
+extern c fn clipboardInit(iface *void, data *void) void
+    as fotone_proxy_clipboard_init {}
+
+fn registerClipboard() usize {
+    // SAFETY: the temporary interface descriptor is copied by GLib.
+    unsafe {
+        const parent = proxyObjectType()
+        const layout = proxyTypeInfo(parent)
+        const none = null<*void>()
+        const callback = pointerCast<extern c fn(*void, *void) void>(none)
+        const kind = proxyRegisterType(parent, cString(
+            "WebKitClipboardPermissionRequest"), layout.ClassBytes, callback,
+            layout.InstanceBytes + 8, callback, 64)
+        const permission = engineGetType(cString(
+            "webkit_permission_request_get_type"))
+        var info = ProxyInterface { Init = clipboardInit Final = none
+            Data = none }
+        proxyAddInterface(kind, permission, &info)
+        return kind
+    }
+}
+
+/// Register the clipboard permission compatibility object.
+extern c fn ClipboardType() usize
+    as webkit_clipboard_permission_request_get_type {
+    // SAFETY: the once slot serializes interface registration.
+    unsafe {
+        const slot = proxyTypeSlot(cString("fotone-proxy-clipboard"))
+        if proxyOnceEnter(slot) != 0 {
+            proxyOnceLeave(slot, registerClipboard())
+        }
+        return *slot
+    }
+}
+
+/// Return the engine favicon type with WebKitGTK's notification signal.
+extern c fn GTKFaviconType() usize as webkit_favicon_database_get_type {
+    // SAFETY: signal registration uses static strings and GLib's marshaller.
+    unsafe {
+        const kind = engineGetType(cString("webkit_favicon_database_get_type"))
+        const name = cString("favicon-changed")
+        const slot = proxyTypeSlot(cString("fotone-proxy-gtk-favicon"))
+        if proxyOnceEnter(slot) != 0 {
+            if signalID(name, kind) == 0 {
+                const none = null<*void>()
+                const accumulator = pointerCast<
+                    extern c fn(*void, *void, *const void, *void) i32
+                >(none)
+                const textType usize = 64
+                discard proxySignalNew(name, kind, 2, 0, accumulator, none,
+                    signalMarshal, 4, 2, textType, textType)
+            }
+            proxyOnceLeave(slot, 1)
+        }
+        return kind
+    }
+}
+
+/// The engine exposes page icons instead of favicon source names.
+/// SAFETY: the database and address are accepted but not dereferenced.
+extern c fn FaviconURI(database *void, address *const u8) *void
+    as webkit_favicon_database_get_favicon_uri {
+    // SAFETY: null indicates the requested favicon URI is unavailable.
+    unsafe { return null<*void>() }
+}
+
+/// Complete the unsupported legacy favicon lookup asynchronously.
+/// SAFETY: the native callback and data obey the GTask contract.
+extern c fn FindFavicon(
+    database *void,
+    address *const u8,
+    cancellable *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as webkit_favicon_database_get_favicon {
+    // SAFETY: GTask retains the callback state until it delivers the error.
+    unsafe {
+        const work = proxyTaskNew(database, cancellable, callback, data)
+        proxyTaskFail(work, proxyIOError(), 15,
+            cString("favicons are available from webkit_web_view_get_favicon"))
+        engineUnref(work)
+    }
+}
+
+/// Propagate a legacy favicon lookup result.
+/// SAFETY: result and the optional error pointer follow the GTask contract.
+extern c fn FinishFavicon(database *void, result *void, errorOut *void) *void
+    as webkit_favicon_database_get_favicon_finish {
+    proxyTaskTakePointer(result, errorOut)
+}

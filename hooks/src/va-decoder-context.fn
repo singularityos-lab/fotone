@@ -1,0 +1,101 @@
+package fotone.hooks
+
+fn createVaDecodeConfig(
+    &d VaDecoder,
+    profile i32,
+    &flags [VaAttribute]
+) bool {
+    // SAFETY: libva writes the config ID and borrows one attribute.
+    unsafe {
+        const address = vaEntry(d.Loader, 6)
+        const create = pointerCast<extern c fn(*void, i32, i32,
+            *VaAttribute, i32, &u32) i32>(address)
+        return create(d.Display, profile, 1, flags.pointer, 1,
+            &d.Config) == 0
+    }
+}
+
+fn createVaDecodeContext(
+    &d VaDecoder,
+    surfaces *u32,
+    width u32,
+    height u32,
+    count u32
+) bool {
+    const w = i32.From(width) else { return false }
+    const h = i32.From(height) else { return false }
+    const n = i32.From(count) else { return false }
+    // SAFETY: the display owns the configuration and the surface array.
+    unsafe {
+        const address = vaEntry(d.Loader, 10)
+        const create = pointerCast<extern c fn(*void, u32, i32, i32,
+            i32, *u32, i32, &u32) i32>(address)
+        return create(d.Display, d.Config, w, h, 1, surfaces, n,
+            &d.Context) == 0
+    }
+}
+
+fn createVaDecodeSurfaces(
+    &d VaDecoder,
+    &surfaces [u32],
+    width u32,
+    height u32,
+    count u32
+) bool {
+    // SAFETY: count never exceeds the decoder's nineteen surface slots.
+    unsafe {
+        const address = vaEntry(d.Loader, 8)
+        const create = pointerCast<extern c fn(*void, u32, u32, u32,
+            *u32, u32, *void, u32) i32>(address)
+        if create(d.Display, 1, width, height, surfaces.pointer, count,
+            null<*void>(), 0) != 0 { return false }
+        d.SurfaceCount = usize.From(count)
+        var index usize = 0
+        while index < d.SurfaceCount {
+            d.Surfaces[index] = surfaces[index]
+            index += 1
+        }
+        return createVaDecodeContext(&d, surfaces.pointer, width, height, count)
+    }
+}
+
+fn reusableVaContext(
+    &d VaDecoder,
+    &sps VaSps,
+    profile i32,
+    count u32
+) bool {
+    d.Context != 4294967295 && d.Profile == profile &&
+        d.WidthBlocks == sps.Width && d.HeightBlocks == sps.Height &&
+        usize.From(count) <= d.SurfaceCount
+}
+
+fn prepareVaDecodeContext(&d VaDecoder, &sps VaSps) bool {
+    const profile = decoderProfile(&d, &sps)
+    if profile < 0 return false
+    const count u32 = if sps.References == 0 { 4 } else { sps.References + 3 }
+    if reusableVaContext(&d, &sps, profile, count) return true
+    teardownVaDecoder(&d)
+    var flags [1]VaAttribute = [VaAttribute { Kind = 0 Value = 1 }]
+    if !createVaDecodeConfig(&d, profile, &flags) return false
+    var surfaces = d.Surfaces
+    if !createVaDecodeSurfaces(&d, &surfaces, sps.Width * 16,
+        sps.Height * 16, count) { return false }
+    d.Profile = profile
+    d.WidthBlocks = sps.Width
+    d.HeightBlocks = sps.Height
+    true
+}
+
+fn vaFreeDecodeSurface(&d VaDecoder, state *const VaDpb) u32 {
+    var index usize = 0
+    // SAFETY: state is kept alive throughout surface selection.
+    unsafe {
+        while index < d.SurfaceCount {
+            const id = d.Surfaces[index]
+            if id != d.Output && !VaDpbHolds(state, id) return id
+            index += 1
+        }
+    }
+    4294967295
+}

@@ -60,11 +60,6 @@ extern c fn createKeymap() *void as wpe_keymap_xkb_new
 extern c fn destroyGbm(device *void) void as gbm_device_destroy
 extern c fn unrefDrm(device *void) void as wpe_drm_device_unref
 extern c fn closeDisplayFd(fd i32) i32 as close
-extern c fn newDisplayScreen() *void as fotone_platform_new_screen
-extern c fn setScreenRate(s *void, refresh i32) void
-    as fotone_platform_screen_rate
-extern c fn setDisplayScreenVBlank(s *void, fd i32, crtc i32) void
-    as fotone_platform_screen_vblank
 extern c fn setScreenSize(s *void, width i32, height i32) void
     as wpe_screen_set_size
 extern c fn setScreenScale(s *void, scale f64) void as wpe_screen_set_scale
@@ -74,7 +69,7 @@ extern c fn InitDisplay(&display DisplayState) void
     display.Fd = -1
     display.Card = -1
     display.Formats = createFormatArray(0, 0, 16)
-    display.Screen = newDisplayScreen()
+    display.Screen = NewScreen(1)
 }
 
 /// Release display resources in dependency order.
@@ -83,7 +78,7 @@ extern c fn ReleaseDisplay(&display DisplayState) void
     if !isNull(display.Gbm) { destroyGbm(display.Gbm) }
     if display.Fd >= 0 { discard closeDisplayFd(display.Fd) }
     if !isNull(display.Screen) {
-        setDisplayScreenVBlank(display.Screen, -1, -1)
+        SetScreenVBlank(display.Screen, -1, -1)
     }
     if display.Card >= 0 { discard closeDisplayFd(display.Card) }
     if !isNull(display.Drm) { unrefDrm(display.Drm) }
@@ -168,19 +163,12 @@ extern c fn SetDisplayOutput(
 ) void as fotone_platform_display_set_output {
     const s = display.Screen
     if isNull(s) { return }
-    setScreenRate(s, refresh)
+    SetScreenRate(s, refresh)
     if isNull(connector) { return }
     const fd = PrimaryFd(&display)
     if fd < 0 { return }
-    setDisplayScreenVBlank(s, fd, ConnectorCrtc(fd, connector))
+    SetScreenVBlank(s, fd, ConnectorCrtc(fd, connector))
 }
-
-extern c fn callInputMethod(
-    callback *const void,
-    target *void,
-    surface *void,
-    data *void
-) *void as fotone_platform_call_input_method
 
 /// Ask the host for the view's input method context.
 /// SAFETY: target, surface and host callback are live on the UI thread.
@@ -189,12 +177,14 @@ extern c fn CreateInputMethod(
     target *void,
     surface *void
 ) *void as fotone_platform_input_method {
-    if !isNull(display.InputMethod) {
-        return callInputMethod(display.InputMethod, target, surface,
-            display.InputData)
+    // SAFETY: the display owns the callback with the native signature.
+    unsafe {
+        if isNull(display.InputMethod) return null<*void>()
+        const callback = pointerCast<
+            extern c fn(*void, *void, *void) *void
+        >(display.InputMethod)
+        return callback(target, surface, display.InputData)
     }
-    // SAFETY: no installed callback means there is no input method context.
-    unsafe { return null<*void>() }
 }
 
 /// Store the optional callback and its input method context.

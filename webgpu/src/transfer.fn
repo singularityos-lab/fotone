@@ -1,0 +1,114 @@
+package fotone.webgpu
+
+fn bufferCopy(value WebKitImageCopyBuffer) DawnTexelCopyBufferInfo {
+    // SAFETY: the WebKit buffer facade is live through the native copy.
+    unsafe {
+        return DawnTexelCopyBufferInfo {
+            Layout = DawnTexelCopyBufferLayout {
+                Offset = value.Layout.Offset
+                BytesPerRow = value.Layout.BytesPerRow
+                RowsPerImage = value.Layout.RowsPerImage
+            }
+            Buffer = NativeBuffer(pointerCast<*GPUBuffer>(value.Buffer))
+        }
+    }
+}
+
+fn textureCopy(value WebKitImageCopyTexture) DawnTexelCopyTextureInfo {
+    DawnTexelCopyTextureInfo {
+        Texture = value.Texture MipLevel = value.MipLevel
+        Origin = value.Origin Aspect = convertTextureAspect(value.Aspect)
+    }
+}
+
+/// Encode a native buffer-to-texture copy.
+/// SAFETY: encoder and both resources stay live, and the descriptors are valid.
+extern c fn EncoderCopyBufferToTexture(
+    encoder *void,
+    source *WebKitImageCopyBuffer,
+    dest *WebKitImageCopyTexture,
+    size *TextureExtent
+) void as wgpuCommandEncoderCopyBufferToTexture {
+    // SAFETY: the pinned Dawn API borrows all three converted records.
+    unsafe {
+        var src = bufferCopy(*source)
+        var dst = textureCopy(*dest)
+        const name = cString("wgpuCommandEncoderCopyBufferToTexture")
+        const copy = pointerCast<extern c fn(
+            *void, &DawnTexelCopyBufferInfo, &DawnTexelCopyTextureInfo,
+            *TextureExtent
+        ) void>(requiredBufferSymbol(name))
+        copy(encoder, &src, &dst, size)
+    }
+}
+
+/// Encode a native texture-to-buffer copy.
+/// SAFETY: encoder and both resources stay live, and the descriptors are valid.
+extern c fn EncoderCopyTextureToBuffer(
+    encoder *void,
+    source *WebKitImageCopyTexture,
+    dest *WebKitImageCopyBuffer,
+    size *TextureExtent
+) void as wgpuCommandEncoderCopyTextureToBuffer {
+    // SAFETY: the pinned Dawn API borrows all three converted records.
+    unsafe {
+        var src = textureCopy(*source)
+        var dst = bufferCopy(*dest)
+        const name = cString("wgpuCommandEncoderCopyTextureToBuffer")
+        const copy = pointerCast<extern c fn(
+            *void, &DawnTexelCopyTextureInfo, &DawnTexelCopyBufferInfo,
+            *TextureExtent
+        ) void>(requiredBufferSymbol(name))
+        copy(encoder, &src, &dst, size)
+    }
+}
+
+/// Encode a native texture-to-texture copy.
+/// SAFETY: encoder and both resources stay live, and the descriptors are valid.
+extern c fn EncoderCopyTextureToTexture(
+    encoder *void,
+    source *WebKitImageCopyTexture,
+    dest *WebKitImageCopyTexture,
+    size *TextureExtent
+) void as wgpuCommandEncoderCopyTextureToTexture {
+    // SAFETY: the pinned Dawn API borrows all three converted records.
+    unsafe {
+        var src = textureCopy(*source)
+        var dst = textureCopy(*dest)
+        const name = cString("wgpuCommandEncoderCopyTextureToTexture")
+        const copy = pointerCast<extern c fn(
+            *void, &DawnTexelCopyTextureInfo, &DawnTexelCopyTextureInfo,
+            *TextureExtent
+        ) void>(requiredBufferSymbol(name))
+        copy(encoder, &src, &dst, size)
+    }
+}
+
+/// Upload native bytes to a texture subresource.
+/// SAFETY: queue, bytes and descriptors stay live until the call returns.
+extern c fn QueueWriteTexture(
+    queue *void,
+    dest *WebKitImageCopyTexture,
+    bytes *BufferBytes,
+    layout *WebKitTextureDataLayout,
+    size *TextureExtent
+) void as fotone_webgpu_queue_write_texture {
+    // SAFETY: the converted layout and borrowed bytes outlive the upload call.
+    unsafe {
+        var dst = textureCopy(*dest)
+        const value = *layout
+        var native = DawnTexelCopyBufferLayout {
+            Offset = value.Offset BytesPerRow = value.BytesPerRow
+            RowsPerImage = value.RowsPerImage
+        }
+        const data = (*bytes).Data
+        const length usize = if isNull(data) { 0 } else { (*bytes).Length }
+        const source = if length == 0 { null<*u8>() } else { data }
+        const symbol = requiredBufferSymbol(cString("wgpuQueueWriteTexture"))
+        const write = pointerCast<extern c fn(
+            *void, &DawnTexelCopyTextureInfo, *u8, usize,
+            &DawnTexelCopyBufferLayout, *TextureExtent
+        ) void>(symbol)
+        write(NativeQueue(queue), &dst, source, length, &native, size)
+    }
+}

@@ -22,3 +22,115 @@ fn plugSeparator(plug *const u8, length usize) usize {
     }
     0
 }
+
+/// GTK's accessible interface through its first-child callback.
+struct AccessibleIface {
+    /// Interface GType.
+    TypeID usize
+    /// GType of the class implementing the interface.
+    InstanceType usize
+    /// GTK accessibility context accessor.
+    Context usize
+    /// GTK platform-state accessor.
+    PlatformState usize
+    /// GTK accessible parent accessor.
+    Parent usize
+    /// First-child callback for this interface.
+    FirstChild extern c fn(*void) *void
+}
+
+/// Registration callbacks copied by GLib.
+struct AccessibleInfo {
+    /// Initializes a derived accessible interface.
+    Init extern c fn(*AccessibleIface, *void) void
+    /// Optional interface finalizer.
+    Finalize *void
+    /// Context passed to the registration callback.
+    Data *void
+}
+
+/// Native GError output slot.
+struct AccessibleError {
+    /// Error owned by the caller when socket creation fails.
+    Value *void
+}
+
+extern c fn accessibleType() usize as gtk_accessible_get_type
+extern c fn accessibleParent(iface *AccessibleIface) *void
+as g_type_interface_peek_parent
+extern c fn accessibleRegister(kind usize, iface usize, &info AccessibleInfo)
+void as g_type_add_interface_static
+extern c fn accessibleSocket(
+    bus *const u8,
+    path *const u8,
+    &errorOut AccessibleError
+) *void as gtk_at_spi_socket_new
+extern c fn accessibleSetParent(child *void, parent *void, sibling *void)
+void as gtk_accessible_set_accessible_parent
+
+/// Retain the AT-SPI socket or use the base widget's first accessible child.
+/// SAFETY: GTK supplies a live accessible widget.
+extern c fn AccessibleFirstChild(widget *void) *void
+as fotone_gtk_accessible_first_child {
+    // SAFETY: the initialized type owns its original vtable for process life.
+    unsafe {
+        const child = nativeObjectData(widget, cString("fotone-a11y-socket"))
+        if !isNull(child) return nativeRef(child)
+        const key = authnKey(cString("fotone-a11y-parent"))
+        const base = pointerCast<*AccessibleIface>(
+            permissionData(accessibleType(), key))
+        const firstChild = (*base).FirstChild
+        return firstChild(widget)
+    }
+}
+
+/// Override the first-child slot on GLib's inherited interface.
+/// SAFETY: the callback runs once for the live SitWebView interface.
+extern c fn InitAccessible(iface *AccessibleIface, data *void)
+void as fotone_gtk_accessible_init {
+    discard data
+    // SAFETY: GTK supplies a writable subclass vtable.
+    unsafe {
+        const key = authnKey(cString("fotone-a11y-parent"))
+        permissionSetData(accessibleType(), key, accessibleParent(iface))
+        (*iface).FirstChild = AccessibleFirstChild
+    }
+}
+
+fn implementAccessible(kind usize) void {
+    // SAFETY: the subclass is registered, and GLib copies the interface info.
+    unsafe {
+        var info = AccessibleInfo { Init = InitAccessible
+            Finalize = null<*void>() Data = null<*void>() }
+        accessibleRegister(kind, accessibleType(), &info)
+    }
+}
+
+/// Replace the widget's accessible child when WPE delivers a valid plug.
+/// SAFETY: WPE borrows the widget and the plug on its owning GTK thread.
+extern c fn AccessiblePlugged(target *void, plug *const u8, widget *void)
+void as fotone_gtk_accessible_plugged {
+    discard target
+    if isNull(plug) return
+    const path = AccessiblePath(plug, nativeStringLength(plug))
+    if path == 0 return
+    // SAFETY: path points inside plug, and the bus prefix is owned here.
+    unsafe {
+        const bus = permissionPrefix(plug, path - 1)
+        var problem = AccessibleError { Value = null<*void>() }
+        const socket = accessibleSocket(bus, plug + path, &problem)
+        nativeFree(bus)
+        if isNull(socket) {
+            if !isNull(problem.Value) { devtoolsFreeError(problem.Value) }
+            return
+        }
+        accessibleSetParent(socket, widget, null<*void>())
+        nativeOwnObjectData(widget, cString("fotone-a11y-socket"), socket,
+            nativeUnref)
+    }
+}
+
+fn clearAccessible(widget *void) void {
+    // SAFETY: clearing the widget's slot releases its owned socket.
+    unsafe { widgetStore(widget, cString("fotone-a11y-socket"), null<*void>()) }
+}

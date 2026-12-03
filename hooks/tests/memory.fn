@@ -1,7 +1,7 @@
 package fotone.hooks
 
 fn expectRegion(line String, start usize, end usize) void {
-    match anonymous(line) {
+    match anonymous(memoryText(line)) {
         Some(range): {
             if range.Start != start || range.End != end {
                 fail("wrong address range")
@@ -12,7 +12,7 @@ fn expectRegion(line String, start usize, end usize) void {
 }
 
 fn expectIgnored(line String) void {
-    match anonymous(line) {
+    match anonymous(memoryText(line)) {
         Some(_): { fail("unexpected writable private mapping") }
         None: {}
     }
@@ -36,9 +36,9 @@ test "paging out the test process does not fail" {
 test "stall lines parse both averages" {
     const input = "some avg10=12.50 avg60=3.00 avg300=1.00 total=1234\n" +
         "full avg10=6.00 avg60=0.00 avg300=0.00 total=12\n"
-    const state = stall(input)
+    const state = stall(memoryText(input))
     if state.Some != 12.5 || state.Full != 6.0 { fail("stall averages") }
-    if stall("garbage").Some != 0.0 { fail("invalid input") }
+    if stall(memoryText("garbage")).Some != 0.0 { fail("invalid input") }
 }
 
 test "the live file reads without failing" {

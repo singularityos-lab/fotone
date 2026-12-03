@@ -18,26 +18,24 @@ struct Alternative {
     MaxAge u32
 }
 
-extern c fn parseAlternative(value String, &alternative Alternative) bool
+extern c fn parseAlternative(&value PoolText, &alternative Alternative) bool
     as fotone_net_parse_alternative
-extern c fn clearRoute(value String) bool as fotone_net_clear_route
-extern c fn routeEnabled(value String) bool as fotone_net_route_enabled
+extern c fn clearRoute(&value PoolText) bool as fotone_net_clear_route
+extern c fn routeEnabled(&value PoolText) bool as fotone_net_route_enabled
 extern c fn rememberRoute(&route Route, &alternative Alternative, now u64) void
     as fotone_net_remember_route
 extern c fn routeAvailable(&route Route, now u64) bool
     as fotone_net_route_available
 extern c fn deferRoute(&route Route, now u64) void as fotone_net_defer_route
-extern c fn lockRegistry() void as fotone_pool_lock_registry
-extern c fn unlockRegistry() void as fotone_pool_unlock_registry
 
 fn rememberAlternative(
     host *const u8,
     length usize,
     port u16,
-    value String
+    &value PoolText
 ) void {
     var alternative = Alternative { Port = 0 MaxAge = 0 }
-    if !parseAlternative(value, &alternative) { return }
+    if !parseAlternative(&value, &alternative) { return }
     // SAFETY: the caller holds the registry lock across lookup and update.
     unsafe {
         const route = routeSlot(host, length, port, true)
@@ -53,13 +51,13 @@ extern c fn LearnRoute(
     host *const u8,
     length usize,
     port u16,
-    value String
+    &value PoolText
 ) void as fotone_foundation_pool_learn_route {
     lockRegistry()
-    if clearRoute(value) {
+    if clearRoute(&value) {
         removeRoute(host, length, port)
     } else {
-        rememberAlternative(host, length, port, value)
+        rememberAlternative(host, length, port, &value)
     }
     unlockRegistry()
 }
@@ -78,11 +76,11 @@ extern c fn FindRoute(
     host *const u8,
     length usize,
     port u16,
-    setting String,
+    &setting PoolText,
     &result RouteChoice
 ) void as fotone_foundation_pool_find_route {
     result.Found = false
-    if !routeEnabled(setting) { return }
+    if !routeEnabled(&setting) { return }
     // SAFETY: the route is borrowed only while the registry lock is held.
     unsafe {
         lockRegistry()

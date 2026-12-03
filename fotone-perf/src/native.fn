@@ -1,0 +1,219 @@
+package fotone.perf
+
+import std.bytes as bytes
+import std.text as text
+
+/// Layout of the public GLib GError.
+struct NativeError {
+    /// Error domain.
+    Domain u32
+    /// Code within the domain.
+    Code i32
+    /// Terminated error message.
+    Message *const u8
+}
+
+/// Storage for an allocated GLib string.
+struct FileBuffer {
+    /// Pointer written by GLib.
+    Data *u8
+}
+
+/// Storage for an error returned by GLib.
+struct ErrorSlot {
+    /// Error pointer written on failure.
+    Value *NativeError
+}
+
+/// Null-terminated argument vector for the viewer.
+struct ViewerArgs {
+    /// Viewer executable.
+    Viewer *const u8
+    /// Performance mode flag.
+    Flag *const u8
+    /// Benchmark page URI.
+    Uri *const u8
+    /// Null terminator.
+    End *const u8
+}
+
+extern c fn alloc(size usize) *u8 as g_malloc0
+extern c fn free(value *void) void as g_free
+extern c fn makeDirectories(path *const u8, mode i32)
+    i32 as g_mkdir_with_parents
+extern c fn loadFile(path *const u8, &data FileBuffer, size *void, error *void)
+    i32 as g_file_get_contents
+extern c fn saveFile(
+    path *const u8,
+    data *const u8,
+    size isize,
+    &error ErrorSlot
+) i32 as g_file_set_contents
+extern c fn getEnvironment() **u8 as g_get_environ
+extern c fn setEnvironment(
+    env **u8,
+    key *const u8,
+    value *const u8,
+    overwrite i32
+) **u8 as g_environ_setenv
+extern c fn freeEnvironment(env **u8) void as g_strfreev
+extern c fn freeError(error *NativeError) void as g_error_free
+extern c fn spawnNative(
+    directory *const u8,
+    &args ViewerArgs,
+    env **u8,
+    flags i32,
+    setup *void,
+    setupData *void,
+    &output FileBuffer,
+    stderrOut *void,
+    &status i32,
+    &error ErrorSlot
+) i32 as g_spawn_sync
+extern c fn formatDecimal(out *u8, capacity i32, format *const u8, value f64)
+    *u8 as g_ascii_formatd
+extern c fn parseDecimal(value *const u8, end *void) f64 as g_ascii_strtod
+
+fn nativeText(value String) *u8 {
+    const size = text.ByteLen(value)
+    const input = bytes.FromText(value)
+    // SAFETY: the allocation has room for the bytes and a zero terminator.
+    unsafe {
+        const data = alloc(usize.From(size) + 1)
+        input.CopyToRaw(data, size) else {
+            free(data)
+            return null<*u8>()
+        }
+        return data
+    }
+}
+
+fn copyBytes(value *const u8) own bytes.Bytes {
+    // SAFETY: the caller keeps the terminated buffer readable during the copy.
+    unsafe {
+        var size usize = 0
+        while *(value + size) != 0 { size += 1 }
+        const data = bytes.CopyFromRaw(value, u64.From(size)) else {
+            return bytes.FromText("")
+        }
+        return data
+    }
+}
+
+fn copyTerminated(value *const u8) String {
+    const data = copyBytes(value)
+    const decoded = data.Text() else { return "" }
+    decoded
+}
+
+fn copyError(error *NativeError) String {
+    // SAFETY: a failed GLib operation gave the caller this owned error.
+    unsafe {
+        const message = copyTerminated((*error).Message)
+        freeError(error)
+        return message
+    }
+}
+
+fn mkdir(path String) void {
+    // SAFETY: GLib borrows the terminated path for this call.
+    unsafe {
+        const name = nativeText(path)
+        const ownerPermissions i32 = 448
+        discard makeDirectories(name, ownerPermissions)
+        free(name)
+    }
+}
+
+fn readFile(path String, &data String) bool {
+    // SAFETY: GLib borrows the path and transfers the file buffer on success.
+    unsafe {
+        const name = nativeText(path)
+        var contents = FileBuffer { Data = null<*u8>() }
+        const ok = loadFile(name, &contents, null<*void>(), null<*void>()) != 0
+        free(name)
+        if !ok return false
+        data = copyTerminated(contents.Data)
+        free(contents.Data)
+        return true
+    }
+}
+
+fn writeFile(path String, data String, &error String) bool {
+    // SAFETY: GLib borrows both buffers and hands back any error.
+    unsafe {
+        const name = nativeText(path)
+        const contents = nativeText(data)
+        var failure = ErrorSlot { Value = null<*NativeError>() }
+        const size = isize.From(text.ByteLen(data)) else {
+            free(contents)
+            free(name)
+            return false
+        }
+        const ok = saveFile(name, contents, size, &failure) != 0
+        free(contents)
+        free(name)
+        if !ok { error = copyError(failure.Value) }
+        return ok
+    }
+}
+
+fn spawnViewer(
+    viewer String,
+    uri String,
+    cache String,
+    &status i32
+) Result<own bytes.Bytes, String> {
+    // SAFETY: argv and env are terminated, and the output slots are writable.
+    unsafe {
+        const program = nativeText(viewer)
+        const url = nativeText(uri)
+        const cacheDir = nativeText(cache)
+        var args = ViewerArgs {
+            Viewer = program
+            Flag = cString("--perf")
+            Uri = url
+            End = null<*const u8>()
+        }
+        const env = setEnvironment(
+            getEnvironment(), cString("XDG_CACHE_HOME"), cacheDir, 1)
+        var data = FileBuffer { Data = null<*u8>() }
+        var failure = ErrorSlot { Value = null<*NativeError>() }
+        const stderrToDevNull i32 = 16
+        const ok = spawnNative(
+            null<*const u8>(), &args, env, stderrToDevNull,
+            null<*void>(), null<*void>(),
+            &data, null<*void>(), &status, &failure) != 0
+        freeEnvironment(env)
+        free(cacheDir)
+        free(url)
+        free(program)
+        if !ok { return .Err(copyError(failure.Value)) }
+        const output = copyBytes(data.Data)
+        free(data.Data)
+        return .Ok(output)
+    }
+}
+
+fn shortest(value f64) String {
+    // SAFETY: GLib writes at most 64 bytes, including the terminator.
+    unsafe {
+        const formats = [
+            cString("%.1g"), cString("%.2g"), cString("%.3g"), cString("%.4g"),
+            cString("%.5g"), cString("%.6g"), cString("%.7g"), cString("%.8g"),
+            cString("%.9g"), cString("%.10g"), cString("%.11g"),
+            cString("%.12g"), cString("%.13g"), cString("%.14g"),
+            cString("%.15g"), cString("%.16g"), cString("%.17g")
+        ]
+        const buffer = alloc(64)
+        var index usize = 0
+        while index < 17 {
+            discard formatDecimal(buffer, 64, formats[index], value)
+            if parseDecimal(buffer, null<*void>()) == value { break }
+            index += 1
+        }
+        const result = copyTerminated(buffer)
+        free(buffer)
+        return result
+    }
+}

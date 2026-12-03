@@ -1,0 +1,24 @@
+package fotone.webgpu.lower
+
+import std.text as text
+
+test "lower WebKit types for C import" {
+    var output = text.NewBuilder()
+    appendHeader(&output,
+        "typedef void (^WGPUWorkItem)(void);\r\n" +
+        "    WGPU_NULLABLE WTF::String label;\n" +
+        "    std::array<uint32_t, WGPUShaderStage_Compute / 2 + 1>" +
+        " metalBinding;\n" +
+        "    auto entriesSpan() const {" +
+        " return unsafeMakeSpan(entries, entryCount); }\n" +
+        "inline std::span<const int> f(const int& x)\n{\n    return x;\n}\n" +
+        "#include <wtf/Vector.h>")
+    const lowered = output.Finish() else {
+        expect(false)
+        return
+    }
+    expect(text.Equal(lowered,
+        "typedef void (*WGPUWorkItem)(void);\n" +
+        "    WGPU_NULLABLE WTFString label;\n" +
+        "    uint32_t metalBinding[WGPUShaderStage_Compute / 2 + 1];\n"))
+}

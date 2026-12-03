@@ -1,0 +1,196 @@
+package fotone.proxy
+
+extern c fn gtk3WPEPointerMove(
+    kind u32,
+    target *void,
+    source u32,
+    time u32,
+    mods u32,
+    x f64,
+    y f64,
+    deltaX f64,
+    deltaY f64
+) *void as wpe_event_pointer_move_new
+extern c fn gtk3WPEPointerButton(
+    kind u32,
+    target *void,
+    source u32,
+    time u32,
+    mods u32,
+    button u32,
+    x f64,
+    y f64,
+    presses u32
+) *void as wpe_event_pointer_button_new
+extern c fn gtk3WPEScroll(
+    target *void,
+    source u32,
+    time u32,
+    mods u32,
+    dx f64,
+    dy f64,
+    precise i32,
+    stop i32,
+    x f64,
+    y f64
+) *void as wpe_event_scroll_new
+extern c fn gtk3WPEKeyboard(
+    kind u32,
+    target *void,
+    source u32,
+    time u32,
+    mods u32,
+    code u32,
+    symbol u32
+) *void as wpe_event_keyboard_new
+extern c fn gtk3WPETouch(
+    kind u32,
+    target *void,
+    source u32,
+    time u32,
+    mods u32,
+    sequence u32,
+    x f64,
+    y f64
+) *void as wpe_event_touch_new
+extern c fn gtk3WPEPressCount(
+    viewObject *void,
+    x f64,
+    y f64,
+    button u32,
+    time u32
+) u32 as wpe_view_compute_press_count
+extern c fn gtk3WPEDispatch(viewObject *void, event *void) void
+as wpe_view_event
+extern c fn gtk3WPERelease(event *void) void as wpe_event_unref
+extern c fn gtk3WPEFocusIn(viewObject *void) void as wpe_view_focus_in
+extern c fn gtk3WPEFocusOut(viewObject *void) void as wpe_view_focus_out
+extern c fn gtk3SequenceID(sequence *const void) u32 as g_direct_hash
+
+fn gtk3EventSource(event *void) *void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_event_get_source_device"))
+        const call = pointerCast<extern c fn(*void) *void>(address)
+        return call(event)
+    }
+}
+
+fn gtk3DeviceKind(device *void) u32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_device_get_source"))
+        const call = pointerCast<extern c fn(*void) u32>(address)
+        return call(device)
+    }
+}
+
+fn gtk3EventKind(event *void) u32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_event_get_event_type"))
+        const call = pointerCast<extern c fn(*void) u32>(address)
+        return call(event)
+    }
+}
+
+fn gtk3EventTime(event *void) u32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_event_get_time"))
+        const call = pointerCast<extern c fn(*void) u32>(address)
+        return call(event)
+    }
+}
+
+fn gtk3EventState(event *void, &mask u32) i32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_event_get_state"))
+        const call = pointerCast<extern c fn(*void, &u32) i32>(address)
+        return call(event, &mask)
+    }
+}
+
+fn gtk3EventPoint(event *void, &x f64, &y f64) i32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_event_get_coords"))
+        const call = pointerCast<extern c fn(*void, &f64, &f64) i32>(address)
+        return call(event, &x, &y)
+    }
+}
+
+fn gtk3GrabFocus(widget *void) void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_grab_focus"))
+        const call = pointerCast<extern c fn(*void) void>(address)
+        call(widget)
+    }
+}
+
+fn gtk3EventButton(event *void, &button u32) i32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_event_get_button"))
+        const call = pointerCast<extern c fn(*void, &u32) i32>(address)
+        return call(event, &button)
+    }
+}
+
+fn gtk3ScrollDirection(event *void, &direction u32) i32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "gdk_event_get_scroll_direction"))
+        const call = pointerCast<extern c fn(*void, &u32) i32>(address)
+        return call(event, &direction)
+    }
+}
+
+fn gtk3ScrollDeltas(event *void, &x f64, &y f64) i32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_event_get_scroll_deltas"))
+        const call = pointerCast<extern c fn(*void, &f64, &f64) i32>(address)
+        return call(event, &x, &y)
+    }
+}
+
+fn gtk3ScrollStop(event *void) i32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "gdk_event_is_scroll_stop_event"))
+        const call = pointerCast<extern c fn(*void) i32>(address)
+        return call(event)
+    }
+}
+
+fn gtk3KeyValue(event *void, &value u32) i32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_event_get_keyval"))
+        const call = pointerCast<extern c fn(*void, &u32) i32>(address)
+        return call(event, &value)
+    }
+}
+
+fn gtk3KeyCode(event *void, &code u16) i32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_event_get_keycode"))
+        const call = pointerCast<extern c fn(*void, &u16) i32>(address)
+        return call(event, &code)
+    }
+}
+
+fn gtk3EventSequence(event *void) *const void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_event_get_event_sequence"))
+        const call = pointerCast<extern c fn(*void) *const void>(address)
+        return call(event)
+    }
+}

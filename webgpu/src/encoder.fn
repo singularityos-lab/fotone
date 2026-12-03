@@ -1,0 +1,782 @@
+package fotone.webgpu
+
+fn mapDawnIndexFormat(format u32) u32 {
+    if format <= 2 { format } else { 0 }
+}
+
+fn mapWebKitDimension(dimension u32) u32 {
+    if dimension > 0 && dimension <= 3 { dimension - 1 } else { 0 }
+}
+
+fn mapWebKitQuery(kind u32) u32 {
+    if kind == 2 { 1 } else { 0 }
+}
+
+fn narrowUsage(value u64) u32 {
+    const usage = u32.From(value & 4294967295) else { return 0 }
+    usage
+}
+
+/// Forward WebKit's TextureDestroy command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn TextureDestroy(
+    t *void
+) void as wgpuTextureDestroy {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuTextureDestroy"))
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) void>(symbol)
+        invoke(t)
+    }
+}
+
+/// Forward WebKit's TextureGetWidth command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn TextureGetWidth(
+    t *void
+) u32 as wgpuTextureGetWidth {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuTextureGetWidth"))
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) u32>(symbol)
+        return invoke(t)
+    }
+}
+
+/// Forward WebKit's TextureGetHeight command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn TextureGetHeight(
+    t *void
+) u32 as wgpuTextureGetHeight {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuTextureGetHeight"))
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) u32>(symbol)
+        return invoke(t)
+    }
+}
+
+/// Forward WebKit's TextureGetDepthOrArrayLayers command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn TextureGetDepthOrArrayLayers(
+    t *void
+) u32 as wgpuTextureGetDepthOrArrayLayers {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuTextureGetDepthOrArrayLayers")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) u32>(symbol)
+        return invoke(t)
+    }
+}
+
+/// Forward WebKit's TextureGetMipLevelCount command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn TextureGetMipLevelCount(
+    t *void
+) u32 as wgpuTextureGetMipLevelCount {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuTextureGetMipLevelCount")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) u32>(symbol)
+        return invoke(t)
+    }
+}
+
+/// Forward WebKit's TextureGetSampleCount command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn TextureGetSampleCount(
+    t *void
+) u32 as wgpuTextureGetSampleCount {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuTextureGetSampleCount")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) u32>(symbol)
+        return invoke(t)
+    }
+}
+
+/// Forward WebKit's TextureGetDimension command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn TextureGetDimension(
+    t *void
+) u32 as wgpuTextureGetDimension {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuTextureGetDimension"))
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) u32>(symbol)
+        const result = invoke(t)
+        return mapWebKitDimension(result)
+    }
+}
+
+/// Forward WebKit's TextureGetFormat command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn TextureGetFormat(
+    t *void
+) u32 as wgpuTextureGetFormat {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuTextureGetFormat"))
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) u32>(symbol)
+        const result = invoke(t)
+        return webkitDawnFormat(result)
+    }
+}
+
+/// Forward WebKit's TextureGetUsage command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn TextureGetUsage(
+    t *void
+) u32 as wgpuTextureGetUsage {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuTextureGetUsage"))
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) u64>(symbol)
+        const result = invoke(t)
+        return narrowUsage(result)
+    }
+}
+
+/// Forward WebKit's ComputePipelineGetBindGroupLayout command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn ComputePipelineGetBindGroupLayout(
+    p *void,
+    index u32
+) *void as wgpuComputePipelineGetBindGroupLayout {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuComputePipelineGetBindGroupLayout")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32
+        ) *void>(symbol)
+        return invoke(p, index)
+    }
+}
+
+/// Forward WebKit's RenderPipelineGetBindGroupLayout command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPipelineGetBindGroupLayout(
+    p *void,
+    index u32
+) *void as wgpuRenderPipelineGetBindGroupLayout {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPipelineGetBindGroupLayout")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32
+        ) *void>(symbol)
+        return invoke(p, index)
+    }
+}
+
+/// Forward WebKit's QuerySetDestroy command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn QuerySetDestroy(
+    q *void
+) void as wgpuQuerySetDestroy {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuQuerySetDestroy"))
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) void>(symbol)
+        invoke(q)
+    }
+}
+
+/// Forward WebKit's QuerySetGetCount command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn QuerySetGetCount(
+    q *void
+) u32 as wgpuQuerySetGetCount {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuQuerySetGetCount"))
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) u32>(symbol)
+        return invoke(q)
+    }
+}
+
+/// Forward WebKit's QuerySetGetType command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn QuerySetGetType(
+    q *void
+) u32 as wgpuQuerySetGetType {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuQuerySetGetType"))
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) u32>(symbol)
+        const result = invoke(q)
+        return mapWebKitQuery(result)
+    }
+}
+
+/// Forward WebKit's CommandEncoderClearBuffer command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn CommandEncoderClearBuffer(
+    e *void,
+    b *GPUBuffer,
+    offset u64,
+    size u64
+) void as wgpuCommandEncoderClearBuffer {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuCommandEncoderClearBuffer")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void, u64, u64
+        ) void>(symbol)
+        invoke(e, NativeBuffer(b), offset, size)
+    }
+}
+
+/// Forward WebKit's CommandEncoderCopyBufferToBuffer command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn CommandEncoderCopyBufferToBuffer(
+    e *void,
+    src *GPUBuffer,
+    src_offset u64,
+    dst *GPUBuffer,
+    dst_offset u64,
+    size u64
+) void as wgpuCommandEncoderCopyBufferToBuffer {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuCommandEncoderCopyBufferToBuffer")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void, u64, *void, u64, u64
+        ) void>(symbol)
+        invoke(e, NativeBuffer(src), src_offset, NativeBuffer(dst),
+            dst_offset, size)
+    }
+}
+
+/// Forward WebKit's CommandEncoderResolveQuerySet command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn CommandEncoderResolveQuerySet(
+    e *void,
+    q *void,
+    first u32,
+    count u32,
+    dst *GPUBuffer,
+    offset u64
+) void as wgpuCommandEncoderResolveQuerySet {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuCommandEncoderResolveQuerySet")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void, u32, u32, *void, u64
+        ) void>(symbol)
+        invoke(e, q, first, count, NativeBuffer(dst), offset)
+    }
+}
+
+/// Forward WebKit's CommandEncoderWriteTimestamp command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn CommandEncoderWriteTimestamp(
+    e *void,
+    q *void,
+    index u32
+) void as wgpuCommandEncoderWriteTimestamp {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuCommandEncoderWriteTimestamp")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void, u32
+        ) void>(symbol)
+        invoke(e, q, index)
+    }
+}
+
+/// Forward WebKit's ComputePassEncoderSetPipeline command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn ComputePassEncoderSetPipeline(
+    p *void,
+    nativePipeline *void
+) void as wgpuComputePassEncoderSetPipeline {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuComputePassEncoderSetPipeline")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void
+        ) void>(symbol)
+        invoke(p, nativePipeline)
+    }
+}
+
+/// Forward WebKit's ComputePassEncoderDispatchWorkgroups command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn ComputePassEncoderDispatchWorkgroups(
+    p *void,
+    x u32,
+    y u32,
+    z u32
+) void as wgpuComputePassEncoderDispatchWorkgroups {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuComputePassEncoderDispatchWorkgroups")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32, u32, u32
+        ) void>(symbol)
+        invoke(p, x, y, z)
+    }
+}
+
+/// Forward an indirect workgroup dispatch to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn ComputePassEncoderDispatchWorkgroupsIndirect(
+    p *void,
+    b *GPUBuffer,
+    offset u64
+) void as wgpuComputePassEncoderDispatchWorkgroupsIndirect {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuComputePassEncoderDispatchWorkgroupsIndirect")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void, u64
+        ) void>(symbol)
+        invoke(p, NativeBuffer(b), offset)
+    }
+}
+
+/// Forward WebKit's ComputePassEncoderEnd command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn ComputePassEncoderEnd(
+    p *void
+) void as wgpuComputePassEncoderEnd {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuComputePassEncoderEnd")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) void>(symbol)
+        invoke(p)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderSetPipeline command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderSetPipeline(
+    p *void,
+    nativePipeline *void
+) void as wgpuRenderPassEncoderSetPipeline {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderSetPipeline")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void
+        ) void>(symbol)
+        invoke(p, nativePipeline)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderSetVertexBuffer command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderSetVertexBuffer(
+    p *void,
+    slot u32,
+    b *GPUBuffer,
+    offset u64,
+    size u64
+) void as wgpuRenderPassEncoderSetVertexBuffer {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderSetVertexBuffer")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32, *void, u64, u64
+        ) void>(symbol)
+        invoke(p, slot, NativeBuffer(b), offset, size)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderSetIndexBuffer command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderSetIndexBuffer(
+    p *void,
+    b *GPUBuffer,
+    format u32,
+    offset u64,
+    size u64
+) void as wgpuRenderPassEncoderSetIndexBuffer {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderSetIndexBuffer")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void, u32, u64, u64
+        ) void>(symbol)
+        invoke(p, NativeBuffer(b), mapDawnIndexFormat(format), offset, size)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderDraw command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderDraw(
+    p *void,
+    vertices u32,
+    instances u32,
+    first_vertex u32,
+    first_instance u32
+) void as wgpuRenderPassEncoderDraw {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderDraw")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32, u32, u32, u32
+        ) void>(symbol)
+        invoke(p, vertices, instances, first_vertex, first_instance)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderDrawIndexed command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderDrawIndexed(
+    p *void,
+    indices u32,
+    instances u32,
+    first_index u32,
+    base_vertex i32,
+    first_instance u32
+) void as wgpuRenderPassEncoderDrawIndexed {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderDrawIndexed")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32, u32, u32, i32, u32
+        ) void>(symbol)
+        invoke(p, indices, instances, first_index, base_vertex, first_instance)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderDrawIndirect command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderDrawIndirect(
+    p *void,
+    b *GPUBuffer,
+    offset u64
+) void as wgpuRenderPassEncoderDrawIndirect {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderDrawIndirect")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void, u64
+        ) void>(symbol)
+        invoke(p, NativeBuffer(b), offset)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderDrawIndexedIndirect command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderDrawIndexedIndirect(
+    p *void,
+    b *GPUBuffer,
+    offset u64
+) void as wgpuRenderPassEncoderDrawIndexedIndirect {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderDrawIndexedIndirect")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void, u64
+        ) void>(symbol)
+        invoke(p, NativeBuffer(b), offset)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderSetViewport command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderSetViewport(
+    p *void,
+    x f32,
+    y f32,
+    w f32,
+    h f32,
+    min f32,
+    max f32
+) void as wgpuRenderPassEncoderSetViewport {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderSetViewport")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, f32, f32, f32, f32, f32, f32
+        ) void>(symbol)
+        invoke(p, x, y, w, h, min, max)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderSetScissorRect command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderSetScissorRect(
+    p *void,
+    x u32,
+    y u32,
+    w u32,
+    h u32
+) void as wgpuRenderPassEncoderSetScissorRect {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderSetScissorRect")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32, u32, u32, u32
+        ) void>(symbol)
+        invoke(p, x, y, w, h)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderSetStencilReference command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderSetStencilReference(
+    p *void,
+    reference u32
+) void as wgpuRenderPassEncoderSetStencilReference {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderSetStencilReference")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32
+        ) void>(symbol)
+        invoke(p, reference)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderBeginOcclusionQuery command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderBeginOcclusionQuery(
+    p *void,
+    index u32
+) void as wgpuRenderPassEncoderBeginOcclusionQuery {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderBeginOcclusionQuery")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32
+        ) void>(symbol)
+        invoke(p, index)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderEndOcclusionQuery command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderEndOcclusionQuery(
+    p *void
+) void as wgpuRenderPassEncoderEndOcclusionQuery {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderEndOcclusionQuery")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) void>(symbol)
+        invoke(p)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderExecuteBundles command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderExecuteBundles(
+    p *void,
+    count usize,
+    bundles *const void
+) void as wgpuRenderPassEncoderExecuteBundles {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderPassEncoderExecuteBundles")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, usize, *const void
+        ) void>(symbol)
+        invoke(p, count, bundles)
+    }
+}
+
+/// Forward WebKit's RenderPassEncoderEnd command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderPassEncoderEnd(
+    p *void
+) void as wgpuRenderPassEncoderEnd {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuRenderPassEncoderEnd"))
+        const invoke = pointerCast<extern c fn(
+            *void
+        ) void>(symbol)
+        invoke(p)
+    }
+}
+
+/// Forward WebKit's RenderBundleEncoderSetPipeline command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderBundleEncoderSetPipeline(
+    p *void,
+    nativePipeline *void
+) void as wgpuRenderBundleEncoderSetPipeline {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderSetPipeline")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void
+        ) void>(symbol)
+        invoke(p, nativePipeline)
+    }
+}
+
+/// Forward WebKit's RenderBundleEncoderSetVertexBuffer command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderBundleEncoderSetVertexBuffer(
+    p *void,
+    slot u32,
+    b *GPUBuffer,
+    offset u64,
+    size u64
+) void as wgpuRenderBundleEncoderSetVertexBuffer {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderSetVertexBuffer")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32, *void, u64, u64
+        ) void>(symbol)
+        invoke(p, slot, NativeBuffer(b), offset, size)
+    }
+}
+
+/// Forward WebKit's RenderBundleEncoderSetIndexBuffer command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderBundleEncoderSetIndexBuffer(
+    p *void,
+    b *GPUBuffer,
+    format u32,
+    offset u64,
+    size u64
+) void as wgpuRenderBundleEncoderSetIndexBuffer {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderSetIndexBuffer")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void, u32, u64, u64
+        ) void>(symbol)
+        invoke(p, NativeBuffer(b), mapDawnIndexFormat(format), offset, size)
+    }
+}
+
+/// Forward WebKit's RenderBundleEncoderDraw command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderBundleEncoderDraw(
+    p *void,
+    vertices u32,
+    instances u32,
+    first_vertex u32,
+    first_instance u32
+) void as wgpuRenderBundleEncoderDraw {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderDraw")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32, u32, u32, u32
+        ) void>(symbol)
+        invoke(p, vertices, instances, first_vertex, first_instance)
+    }
+}
+
+/// Forward WebKit's RenderBundleEncoderDrawIndexed command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderBundleEncoderDrawIndexed(
+    p *void,
+    indices u32,
+    instances u32,
+    first_index u32,
+    base_vertex i32,
+    first_instance u32
+) void as wgpuRenderBundleEncoderDrawIndexed {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderDrawIndexed")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, u32, u32, u32, i32, u32
+        ) void>(symbol)
+        invoke(p, indices, instances, first_index, base_vertex, first_instance)
+    }
+}
+
+/// Forward WebKit's RenderBundleEncoderDrawIndirect command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderBundleEncoderDrawIndirect(
+    p *void,
+    b *GPUBuffer,
+    offset u64
+) void as wgpuRenderBundleEncoderDrawIndirect {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderDrawIndirect")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void, u64
+        ) void>(symbol)
+        invoke(p, NativeBuffer(b), offset)
+    }
+}
+
+/// Forward WebKit's RenderBundleEncoderDrawIndexedIndirect command to Dawn.
+/// SAFETY: handles and any borrowed input are live through the native call.
+extern c fn RenderBundleEncoderDrawIndexedIndirect(
+    p *void,
+    b *GPUBuffer,
+    offset u64
+) void as wgpuRenderBundleEncoderDrawIndexedIndirect {
+    // SAFETY: the C procedure is resolved from the retained Dawn library.
+    unsafe {
+        const name = cString("wgpuRenderBundleEncoderDrawIndexedIndirect")
+        const symbol = requiredBufferSymbol(name)
+        const invoke = pointerCast<extern c fn(
+            *void, *void, u64
+        ) void>(symbol)
+        invoke(p, NativeBuffer(b), offset)
+    }
+}

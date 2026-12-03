@@ -1,12 +1,14 @@
 package fotone.streams
 
 /// Pointer-sized output slot for a GnuTLS allocator.
+@layout(c)
 struct TlsHandle {
     /// Opaque GnuTLS pointer.
     Value *void
 }
 
 /// Native TLS resources and the connection's borrowed peer name.
+@layout(c)
 struct TlsState {
     /// Certificate credentials, null before allocation.
     Credentials TlsHandle
@@ -26,8 +28,6 @@ struct AlpnDatum {
     Size u32
 }
 
-extern c fn tlsState(conn usize) *TlsState as fotone_conn_tls_state
-extern c fn tlsReference(conn usize) *void as fotone_conn_tls_reference
 extern c fn allocateCredentials(&credentials TlsHandle) i32
     as gnutls_certificate_allocate_credentials
 extern c fn loadSystemTrust(credentials *void) i32
@@ -40,8 +40,10 @@ extern c fn setPriority(
     policy *const u8,
     errorPosition *void
 ) i32 as gnutls_priority_set_direct
-extern c fn allocatePolicy(size usize) *void as malloc
-extern c fn freePolicy(policy *void) void as free
+extern c fn allocateZeroed(count usize, size usize) *void as calloc
+extern c fn allocateNative(size usize) *void as malloc
+extern c fn resizeNative(data *void, size usize) *void as realloc
+extern c fn freeNative(policy *void) void as free
 extern c fn setSessionReference(session *void, reference *void) void
     as gnutls_session_set_ptr
 extern c fn attachCredentials(session *void, kind i32, credentials *void) i32
@@ -62,26 +64,11 @@ extern c fn setServerName(
     as gnutls_server_name_set
 extern c fn verifyServer(session *void, name *const u8, flags u32) void
     as gnutls_session_set_verify_cert
-extern c fn createQuic(conn usize) bool as fotone_conn_create_quic
 extern c fn deleteHttp3(conn *void) void as nghttp3_conn_del
 extern c fn deleteQuic(conn *void) void as ngtcp2_conn_del
 extern c fn deleteSession(session *void) void as gnutls_deinit
 extern c fn deleteCredentials(credentials *void) void
     as gnutls_certificate_free_credentials
-extern c fn allocateConnection(allocator *const void) usize
-    as fotone_conn_allocate_connection
-extern c fn allocateHost(conn usize, length usize) *u8
-    as fotone_conn_allocate_host
-extern c fn prepareConnection(
-    conn usize,
-    name *u8,
-    length usize,
-    port u16,
-    start u64
-) void as fotone_conn_prepare_connection
-extern c fn releaseHost(conn usize) void as fotone_conn_release_host
-extern c fn releaseConnection(conn usize) void as fotone_conn_release_connection
-
 fn policyLength(policy *const u8) usize {
     // SAFETY: the caller passes a NUL-terminated static string.
     unsafe {
@@ -107,7 +94,7 @@ fn applyTlsPriority(session *void) bool {
         const secondLength = policyLength(second)
         const lastLength = policyLength(last)
         const capacity = firstLength + secondLength + lastLength + 1
-        const data = allocatePolicy(capacity)
+        const data = allocateNative(capacity)
         if isNull(data) { return false }
         const buffer = pointerCast<*u8>(data)
         discard copyAddress(buffer, first, firstLength)
@@ -115,7 +102,7 @@ fn applyTlsPriority(session *void) bool {
         const end = buffer + firstLength + secondLength
         discard copyAddress(end, last, lastLength + 1)
         const result = setPriority(session, buffer, null<*void>())
-        freePolicy(data)
+        freeNative(data)
         return result == 0
     }
 }
@@ -179,18 +166,17 @@ extern c fn InitializeConnection(conn usize) u32
 }
 
 /// Allocate a connection and open it before returning its handle.
-/// SAFETY: allocator and the borrowed host bytes live throughout this call.
+/// SAFETY: the borrowed host bytes remain live throughout this call.
 extern c fn OpenConnection(
-    allocator *const void,
     host *const u8,
     length usize,
     port u16,
     &out usize
 ) u32 as fotone_foundation_conn_open {
     if length == 18446744073709551615 { return 5 }
-    const conn = allocateConnection(allocator)
+    const conn = allocateConnection()
     if conn == 0 { return 5 }
-    const name = allocateHost(conn, length + 1)
+    const name = allocateHost(length + 1)
     if isNull(name) {
         releaseConnection(conn)
         return 5
@@ -201,6 +187,11 @@ extern c fn OpenConnection(
         *(name + length) = 0
     }
     prepareConnection(conn, name, length, port, clock())
+    if !allocatePacketBuffer(conn) {
+        releaseHost(conn)
+        releaseConnection(conn)
+        return 5
+    }
     const result = InitializeConnection(conn)
     if result != 0 {
         CloseConnection(conn)
@@ -229,6 +220,7 @@ extern c fn CloseConnection(conn usize) void as fotone_foundation_conn_close {
     if !isNull(quic) { deleteQuic(quic) }
     releaseTls(conn)
     releaseSocket(conn)
+    releasePacketBuffer(conn)
     releaseHost(conn)
     releaseConnection(conn)
 }

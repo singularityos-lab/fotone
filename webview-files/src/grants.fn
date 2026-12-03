@@ -1,0 +1,173 @@
+package fotone.files
+
+/// One permission granted to a web view.
+struct Grant {
+    /// Identity of the web view that owns the permission.
+    Owner usize
+    /// Owned native path, or null once the permission is revoked.
+    Path *u8
+    /// Whether this permission is for a directory.
+    Directory bool
+    /// Whether writes have been granted.
+    Write bool
+}
+
+extern c fn duplicatePath(path *const u8) *u8 as g_strdup
+extern c fn freePath(path *u8) void as g_free
+extern c fn allocate(size usize) *void as g_malloc0
+
+fn activeGrant(table *GrantTable, owner usize, id usize) *Grant {
+    // SAFETY: the caller holds the lock for the returned record's lifetime.
+    unsafe {
+        if id == 0 || id > grantCount(table) return null<*Grant>()
+        const item = grantAt(table, id - 1)
+        if (*item).Owner != owner || isNull((*item).Path) return null<*Grant>()
+        return item
+    }
+}
+
+fn grantPath(
+    table *GrantTable,
+    owner usize,
+    path *const u8,
+    directory bool,
+    write bool
+) usize {
+    // SAFETY: the lock protects the index and all stored grant records.
+    unsafe {
+        initGrants(table)
+        const key = grantKey(owner, path)
+        const id = findGrant(table, key)
+        if id != 0 {
+            freePath(key)
+            const item = grantAt(table, id - 1)
+            (*item).Directory = directory
+            if write { (*item).Write = true }
+            return id
+        }
+        const slot = pointerCast<*GrantSlot>(allocate(sizeOf<GrantSlot>()))
+        (*slot).Item = Grant {
+            Owner = owner Path = duplicatePath(path)
+            Directory = directory Write = write
+        }
+        return addGrant(table, key, slot)
+    }
+}
+
+/// Register a path and return its stable, nonzero permission ID.
+/// SAFETY: path is a readable NUL-terminated native path.
+extern c fn Register(
+    owner usize,
+    path *const u8,
+    directory bool,
+    write bool
+) usize as fotone_files_grant {
+    const table = lockGrants()
+    const id = grantPath(table, owner, path, directory, write)
+    unlockGrants(table)
+    id
+}
+
+fn copyGrant(
+    table *GrantTable,
+    owner usize,
+    id usize,
+    &out Grant
+) bool {
+    // SAFETY: the returned path is duplicated while the lock protects it.
+    unsafe {
+        const item = activeGrant(table, owner, id)
+        if isNull(item) return false
+        out = Grant {
+            Owner = (*item).Owner Path = duplicatePath((*item).Path)
+            Directory = (*item).Directory Write = (*item).Write
+        }
+        return true
+    }
+}
+
+/// Return a snapshot of an active permission belonging to owner.
+/// The caller frees the returned path with g_free.
+extern c fn Lookup(owner usize, id usize, &out Grant) bool
+    as fotone_files_lookup {
+    const table = lockGrants()
+    const found = copyGrant(table, owner, id, &out)
+    unlockGrants(table)
+    found
+}
+
+/// Upgrade an active permission after the owner grants write access.
+extern c fn AllowWrite(owner usize, id usize) void as fotone_files_allow_write {
+    const table = lockGrants()
+    // SAFETY: the mutex serializes upgrades with readers and revocation.
+    unsafe {
+        const item = activeGrant(table, owner, id)
+        if !isNull(item) { (*item).Write = true }
+    }
+    unlockGrants(table)
+}
+
+fn revokeGrant(table *GrantTable, owner usize, item *Grant) void {
+    // SAFETY: the mutex protects the path and its matching index entry.
+    unsafe {
+        if (*item).Owner != owner || isNull((*item).Path) return
+        const key = grantKey(owner, (*item).Path)
+        removeKey(table, key)
+        freePath(key)
+        freePath((*item).Path)
+        (*item).Path = null<*u8>()
+        (*item).Owner = 0
+    }
+}
+
+/// Revoke every active permission for a web view.
+extern c fn Revoke(owner usize) void as fotone_files_revoke {
+    // SAFETY: indexed grants are live while the table lock is held.
+    unsafe {
+        const table = lockGrants()
+        const count = grantCount(table)
+        var i usize = 0
+        while i < count {
+            revokeGrant(table, owner, grantAt(table, i))
+            i += 1
+        }
+        unlockGrants(table)
+    }
+}
+
+/// Check a single filename component without interpreting its encoding.
+/// SAFETY: name is readable for size bytes.
+extern c fn ValidName(name *const u8, size usize) bool
+    as fotone_files_valid_name {
+    if size == 0 || size > 255 return false
+    // SAFETY: each byte read is inside the borrowed name.
+    unsafe {
+        if *name == 46 {
+            if size == 1 return false
+            if size == 2 && *(name + 1) == 46 return false
+        }
+        var i usize = 0
+        while i < size {
+            const byte = *(name + i)
+            if byte == 0 || byte == 47 || byte == 92 return false
+            i += 1
+        }
+    }
+    true
+}
+
+fn reply(value String) *u8 {
+    copyFileText(value)
+}
+
+/// Return the permission reply as a GLib-owned JSON string.
+/// SAFETY: the caller frees the returned string with g_free.
+extern c fn Permission(write bool, requestWrite bool, required bool)
+    *u8 as fotone_files_permission {
+    if !requestWrite || write { return reply("{\"state\":\"granted\"}") }
+    if required {
+        return reply("{\"error\":\"NotAllowedError\"," +
+            "\"message\":\"Write permission was not granted.\"}")
+    }
+    reply("{\"state\":\"prompt\"}")
+}

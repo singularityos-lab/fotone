@@ -76,8 +76,6 @@ struct PoolEvent {
     Ok bool
 }
 
-extern c fn poolAddress(handle usize) *void as fotone_pool_address
-extern c fn poolHandle(raw *void) usize as fotone_pool_handle
 extern c fn requestTransport(
     &bytes RequestBytes,
     handle usize,
@@ -157,10 +155,9 @@ fn destroyPoolTask(request *PoolTask) void {
     }
 }
 
-fn allocateRequest(bytes *const RequestBytes, &owned RequestBytes) *u8 {
+fn allocateRequest(&input RequestBytes, &owned RequestBytes) *u8 {
     // SAFETY: bytes is readable and the new task owns its trailing bytes.
     unsafe {
-        const input = *bytes
         const maximum usize = 18446744073709551615
         const start = sizeOf<PoolTask>()
         if input.MethodLength > maximum - start { return null<*u8>() }
@@ -190,13 +187,17 @@ fn allocateRequest(bytes *const RequestBytes, &owned RequestBytes) *u8 {
 }
 
 extern c fn newRequest(
-    bytes *const RequestBytes,
-    target *const TaskTarget
+    &bytes RequestBytes,
+    &target TaskTarget
 ) usize as fotone_pool_new_request {
     // SAFETY: the allocation is private until the complete task is queued.
     unsafe {
-        var owned = *bytes
-        const allocation = allocateRequest(bytes, &owned)
+        var owned = RequestBytes {
+            Method = bytes.Method MethodLength = bytes.MethodLength
+            Path = bytes.Path PathLength = bytes.PathLength
+            Headers = bytes.Headers HeadersLength = bytes.HeadersLength
+        }
+        const allocation = allocateRequest(&bytes, &owned)
         if isNull(allocation) { return 0 }
         const handle = poolHandle(allocation)
         var sink = TransportSink {
@@ -208,15 +209,14 @@ extern c fn newRequest(
             return 0
         }
         const request = pointerCast<*PoolTask>(allocation)
-        const callbacks = *target
         *request = PoolTask {
             Refs = 2
             Cancelled = 0
-            Main = callbacks.Main
-            Response = callbacks.Response
-            Data = callbacks.Data
-            Done = callbacks.Done
-            Context = callbacks.Context
+            Main = target.Main
+            Response = target.Response
+            Data = target.Data
+            Done = target.Done
+            Context = target.Context
             Request = transport
             Headers = ByteBuffer { Data = null<*u8>() Count = 0 Capacity = 0 }
             Responded = false

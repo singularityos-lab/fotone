@@ -1,0 +1,132 @@
+package fotone.files
+
+import std.text as text
+
+/// Terminated GTK alert button vector.
+struct AlertButtons {
+    /// Label of the cancel button.
+    Deny *const u8
+    /// Label of the approval button.
+    Allow *const u8
+    /// Vector terminator.
+    End *const u8
+}
+
+extern c fn viewUri(web *void) *const u8 as webkit_web_view_get_uri
+extern c fn parseUri(uri *const u8, flags u32, errorOut *void)
+    *void as g_uri_parse
+extern c fn uriHost(uri *void) *const u8 as g_uri_get_host
+extern c fn releaseUri(uri *void) void as g_uri_unref
+extern c fn promptFormat(format *const u8, ...) *u8 as g_strdup_printf
+extern c fn alertType() usize as gtk_alert_dialog_get_type
+extern c fn newAlert(kind usize, count u32, names *void, values *void)
+*void as g_object_new_with_properties
+extern c fn setMessage(dialog *void, message *const u8)
+void as gtk_alert_dialog_set_message
+extern c fn choose(
+    dialog *void,
+    window *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *Call) void,
+    call *Call
+) void as gtk_alert_dialog_choose
+extern c fn finishChoice(dialog *void, result *void, errorOut *void)
+    i32 as gtk_alert_dialog_choose_finish
+extern c fn setDetail(dialog *void, detail *const u8)
+    void as gtk_alert_dialog_set_detail
+extern c fn setButtons(dialog *void, &buttons AlertButtons)
+    void as gtk_alert_dialog_set_buttons
+extern c fn setCancel(dialog *void, button i32)
+    void as gtk_alert_dialog_set_cancel_button
+extern c fn setDefault(dialog *void, button i32)
+    void as gtk_alert_dialog_set_default_button
+
+fn promptHost(web *void) *u8 {
+    // SAFETY: URI is borrowed from the live view; the returned name is owned.
+    unsafe {
+        const uri = viewUri(web)
+        if isNull(uri) return duplicatePath(cString("This page"))
+        const parsed = parseUri(uri, 0, null<*void>())
+        if isNull(parsed) return duplicatePath(uri)
+        const host = uriHost(parsed)
+        const label = duplicatePath(if isNull(host) { uri } else { host })
+        releaseUri(parsed)
+        return label
+    }
+}
+
+fn promptDialog(host *const u8, name *const u8) *void {
+    // SAFETY: the localized format receives two terminated strings.
+    unsafe {
+        const domain = cString("fotone")
+        const format = cString("Let %s save changes to %s?")
+        const message = promptFormat(translate(domain, format), host, name)
+        const none = null<*void>()
+        const dialog = newAlert(alertType(), 0, none, none)
+        setMessage(dialog, message)
+        freePath(message)
+        return dialog
+    }
+}
+
+fn configurePrompt(dialog *void) void {
+    // SAFETY: GTK copies localized strings and the terminated button vector.
+    unsafe {
+        const domain = cString("fotone")
+        const detail = cString(
+        "The site will be able to change this file until you close the page."
+        )
+        setDetail(dialog, translate(domain, detail))
+        var buttons = AlertButtons {
+            Deny = translate(domain, cString("_Don't Allow"))
+            Allow = translate(domain, cString("_Allow"))
+            End = null<*const u8>()
+        }
+        setButtons(dialog, &buttons)
+        setCancel(dialog, 0)
+        setDefault(dialog, 1)
+    }
+}
+
+/// Resume the request according to the response from the permission dialog.
+/// SAFETY: GTK supplies a live dialog, result, and pending call.
+extern c fn PromptFinished(dialog *void, result *void, call *Call)
+    void as fotone_files_prompt_finished {
+    // SAFETY: the alert has completed and the call is held by this callback.
+    unsafe {
+        const accepted = finishChoice(dialog, result, null<*void>()) == 1
+        PermitReply(call, accepted)
+    }
+}
+
+fn askPermission(call *Call, path *const u8, id usize) void {
+    // SAFETY: call retains its view and the grant snapshot owns the path.
+    unsafe {
+        const web = (*call).Web
+        const host = promptHost(web)
+        const name = basename(path)
+        const dialog = promptDialog(host, name)
+        freePath(name)
+        freePath(host)
+        configurePrompt(dialog)
+        ConfigurePermission(call, id)
+        choose(dialog, WindowOf(web), null<*void>(), PromptFinished, call)
+        releaseObject(dialog)
+    }
+}
+
+/// Show a write prompt only for the owner's active read-only grant.
+/// SAFETY: call is live on the GTK thread. On true, the alert owns the call.
+extern c fn MaybePrompt(call *Call, op String, write bool, id usize)
+    bool as fotone_files_maybe_prompt {
+    if !write || !text.Equal(op, "permit") return false
+    var grant = emptyGrant()
+    // SAFETY: call retains its owner; Lookup returns an owned path snapshot.
+    unsafe {
+        if !Lookup((*call).Owner, id, &grant) return false
+        const needsPrompt = !grant.Write
+        if needsPrompt { askPermission(call, grant.Path, id) }
+        freePath(grant.Path)
+        return needsPrompt
+    }
+}

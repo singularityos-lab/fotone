@@ -2,5 +2,6 @@ WEBKIT2GTK_4.1 {
 global:
   webkit_*;
 local:
+  webkit_web_view_get_network_session;
   *;
 };

@@ -1,0 +1,414 @@
+package fotone.webgpu
+
+/// One native Linux DMA-BUF plane.
+@layout(c)
+struct SurfacePlane {
+    /// File descriptor, retained by the surface copy.
+    FD i32
+    /// Offset in the shared allocation.
+    Offset u32
+    /// Row stride in bytes.
+    Stride u32
+}
+
+/// Native WebKit DMA-BUF descriptor owned by one surface.
+@layout(c)
+struct SurfaceBuffer {
+    /// Buffer width in pixels.
+    Width u32
+    /// Buffer height in pixels.
+    Height u32
+    /// DRM FourCC format.
+    Format u32
+    /// Count of valid owned planes.
+    Count u32
+    /// DRM layout modifier.
+    Modifier u64
+    /// Native descriptor has storage for at most four planes.
+    Planes [4]SurfacePlane
+}
+
+/// WebKit's counted array of borrowed DMA-BUF descriptors.
+@layout(c)
+struct SurfaceList {
+    /// Number of offered buffers.
+    Count usize
+    /// Borrowed native descriptor array.
+    Buffers *const void
+}
+
+/// Borrowed surface state snapshot protected by the surface mutex.
+@layout(c)
+struct SurfaceSnapshot {
+    /// Pointer to live surface descriptors.
+    Buffers *void
+    /// Count of imported descriptors.
+    Count usize
+    /// Sequence number of the latest replacement.
+    Generation u32
+}
+
+/// Retained presentation surface and its Wayland/Dawn exchange state.
+@layout(c)
+struct WebGPUSurface {
+    /// Atomic facade references.
+    Refs i32
+    /// Serializes replacement, imports and fence consumption.
+    Lock usize
+    /// Current retained descriptors.
+    Buffers [3]SurfaceBuffer
+    /// Number of valid entries.
+    Count usize
+    /// Latest replacement sequence number.
+    Generation u32
+    /// Last retained presentation fence or negative.
+    Fence i32
+}
+
+/// Native two-pointer WebKit surface descriptor.
+@layout(c)
+struct WebKitSurfaceDescriptor {
+    /// Optional borrowed label.
+    Label *const u8
+    /// Optional Cocoa compositor registration block.
+    Register *void
+}
+
+/// Native completion block for a typed compositor callback.
+@layout(c)
+struct SurfaceCallback {
+    /// Native block class address.
+    Class *void
+    /// Native flags and atomic reference count.
+    Flags i32
+    /// Reserved native field.
+    Reserved i32
+    /// Compositor callback receiving a second argument.
+    Invoke extern c fn(*void, *void) void
+    /// Retained native block descriptor.
+    Descriptor *void
+    /// Optional surface retained by the callback.
+    Surface *void
+}
+
+extern c fn duplicateSurfaceFD(fd i32) i32 as dup
+extern c fn closeSurfaceFD(fd i32) i32 as close
+
+fn surfaceSlots(surface *WebGPUSurface) *SurfaceBuffer {
+    // SAFETY: this points to the first of three inline descriptor slots.
+    unsafe {
+        const bytes = pointerCast<*u8>(surface)
+        return pointerCast<*SurfaceBuffer>(
+            bytes + offsetOf<WebGPUSurface>("Buffers")
+        )
+    }
+}
+
+fn surfacePlane(buffer *SurfaceBuffer, index usize) *SurfacePlane {
+    // SAFETY: callers provide an index within the four-plane native layout.
+    unsafe {
+        const bytes = pointerCast<*u8>(buffer)
+        const planes = pointerCast<*SurfacePlane>(
+            bytes + offsetOf<SurfaceBuffer>("Planes")
+        )
+        return planes + index
+    }
+}
+
+fn closeSurfaceBuffer(buffer *SurfaceBuffer) void {
+    // SAFETY: Count describes the live owned file descriptors.
+    unsafe {
+        var index usize = 0
+        while index < usize.From((*buffer).Count) {
+            const plane = surfacePlane(buffer, index)
+            const fd = (*plane).FD
+            if fd >= 0 { discard closeSurfaceFD(fd) }
+            (*plane).FD = -1
+            index += 1
+        }
+        (*buffer).Count = 0
+    }
+}
+
+fn releaseSurfaceBuffers(slots *SurfaceBuffer, count usize) void {
+    // SAFETY: count never exceeds the slot array length.
+    unsafe {
+        var index usize = 0
+        while index < count {
+            closeSurfaceBuffer(slots + index)
+            index += 1
+        }
+    }
+}
+
+fn duplicateSurfaceBuffer(target *SurfaceBuffer, source *SurfaceBuffer) void {
+    // SAFETY: both descriptors contain four actual plane fields.
+    unsafe {
+        *target = *source
+        const planes = if (*source).Count < 4 { (*source).Count } else { 4 }
+        var index usize = 0
+        while index < usize.From(planes) {
+            const slot = surfacePlane(target, index)
+            const fd = duplicateSurfaceFD((*slot).FD)
+            if fd < 0 { break }
+            (*slot).FD = fd
+            index += 1
+        }
+        const copied = u32.From(index) else { return }
+        (*target).Count = copied
+    }
+}
+
+fn nextSurfaceGeneration(value u32) u32 {
+    if value == 4294967295 { 0 } else { value + 1 }
+}
+
+fn replaceSurfaceBuffers(
+    &surface WebGPUSurface,
+    slots *SurfaceBuffer,
+    offered *SurfaceList
+) void {
+    releaseSurfaceBuffers(slots, surface.Count)
+    surface.Count = 0
+    surface.Generation = nextSurfaceGeneration(surface.Generation)
+    if isNull(offered) { return }
+    // SAFETY: the WebKit callback owns the counted list until return.
+    unsafe {
+        const list = *offered
+        if isNull(list.Buffers) { return }
+        const count = if list.Count < 3 { list.Count } else { 3 }
+        const sources = pointerCast<*SurfaceBuffer>(list.Buffers)
+        var index usize = 0
+        while index < count {
+            duplicateSurfaceBuffer(slots + index, sources + index)
+            index += 1
+        }
+        surface.Count = count
+    }
+}
+
+/// Install new compositor-produced buffers without borrowing descriptors.
+/// SAFETY: offered is null or a readable WebKit DMA-BUF array.
+extern c fn SurfaceReplace(surface *WebGPUSurface, offered *SurfaceList) void
+    as fotone_webgpu_surface_replace {
+    // SAFETY: replacing and importing descriptors are mutually exclusive.
+    unsafe {
+        const slots = surfaceSlots(surface)
+        lockMutex(&(*surface).Lock)
+        replaceSurfaceBuffers(&(*surface), slots, offered)
+        unlockMutex(&(*surface).Lock)
+    }
+}
+
+/// Replace the retained release fence with an owned descriptor.
+/// SAFETY: the descriptor transfers ownership when non-negative.
+extern c fn SurfaceStoreFence(surface *WebGPUSurface, incoming i32) void
+    as fotone_webgpu_surface_store_fence {
+    // SAFETY: fence replacement and consumption share the same lock.
+    unsafe {
+        lockMutex(&(*surface).Lock)
+        const fd = (*surface).Fence
+        if fd >= 0 { discard closeSurfaceFD(fd) }
+        (*surface).Fence = incoming
+        unlockMutex(&(*surface).Lock)
+    }
+}
+
+/// Lock the DMA-BUF list across a native Dawn import.
+/// SAFETY: output is writable; caller must return the lease exactly once.
+extern c fn SurfaceLock(surface *WebGPUSurface, output *SurfaceSnapshot) void
+    as fotone_webgpu_surface_lock {
+    // SAFETY: returned pointers remain live until SurfaceUnlock.
+    unsafe {
+        lockMutex(&(*surface).Lock)
+        *output = SurfaceSnapshot {
+            Buffers = surfaceSlots(surface)
+            Count = (*surface).Count
+            Generation = (*surface).Generation
+        }
+    }
+}
+
+/// Release the DMA-BUF import lease.
+/// SAFETY: the caller holds this surface's import lock.
+extern c fn SurfaceUnlock(surface *WebGPUSurface) void
+    as fotone_webgpu_surface_unlock {
+    // SAFETY: caller holds the lock from SurfaceLock.
+    unsafe { unlockMutex(&(*surface).Lock) }
+}
+
+/// Read the current compositor replacement generation.
+/// SAFETY: surface is a live facade reference.
+extern c fn SurfaceGeneration(surface *WebGPUSurface) u32
+    as fotone_webgpu_surface_generation {
+    // SAFETY: the read shares the same lock as replacement.
+    unsafe {
+        lockMutex(&(*surface).Lock)
+        const generation = (*surface).Generation
+        unlockMutex(&(*surface).Lock)
+        return generation
+    }
+}
+
+/// Retain the surface facade.
+/// SAFETY: surface is null or a live facade reference.
+extern c fn SurfaceRef(surface *WebGPUSurface) void as wgpuSurfaceReference {
+    // SAFETY: a non-null surface owns its reference count.
+    unsafe {
+        if !isNull(surface) { discard addBufferRef(&(*surface).Refs, 1) }
+    }
+}
+
+/// Release one surface reference.
+/// SAFETY: surface is null or a live owned facade reference.
+extern c fn SurfaceRelease(surface *WebGPUSurface) void as wgpuSurfaceRelease {
+    // SAFETY: the final reference owns all descriptors and the fence.
+    unsafe {
+        if isNull(surface) || addBufferRef(&(*surface).Refs, -1) != 1 { return }
+        releaseSurfaceBuffers(surfaceSlots(surface), (*surface).Count)
+        const fence = (*surface).Fence
+        if fence >= 0 { discard closeSurfaceFD(fence) }
+        clearInstanceMutex(&(*surface).Lock)
+        releaseBlock(surface)
+    }
+}
+
+extern c fn recreatedSurface(block *void, offered *void) void
+    as fotone_webgpu_surface_recreated {
+    // SAFETY: the registered block owns the surface and borrows the list.
+    unsafe {
+        const callback = pointerCast<*SurfaceCallback>(block)
+        const surface = pointerCast<*WebGPUSurface>((*callback).Surface)
+        SurfaceReplace(surface, pointerCast<*SurfaceList>(offered))
+    }
+}
+
+extern c fn scheduledSurface(block *void, item *void) void
+    as fotone_webgpu_surface_scheduled {
+    if isNull(item) { return }
+    // SAFETY: the borrowed work item is an Objective-C block with no args.
+    unsafe {
+        const literal = pointerCast<*BlockLiteral>(item)
+        const run = pointerCast<extern c fn(*void) void>((*literal).Invoke)
+        run(item)
+    }
+}
+
+extern c fn disposeSurface(raw *void) void as fotone_webgpu_surface_dispose {
+    // SAFETY: disposal releases the reference captured by the recreated block.
+    unsafe {
+        const block = pointerCast<*SurfaceCallback>(raw)
+        SurfaceRelease(pointerCast<*WebGPUSurface>((*block).Surface))
+    }
+}
+
+fn surfaceCallbackDescriptor() *void {
+    // SAFETY: the process owner retains the published descriptor.
+    unsafe {
+        const owner = processOwner()
+        const key = cString("fotone-webgpu-surface-callback")
+        const existing = objectData(owner, key)
+        if !isNull(existing) { return existing }
+        const raw = allocateZeroed(sizeOf<DeliveryDescriptor>())
+        *pointerCast<*DeliveryDescriptor>(raw) = DeliveryDescriptor {
+            Reserved = 0 Size = sizeOf<SurfaceCallback>()
+            Copy = copyDelivery Dispose = disposeSurface
+        }
+        const none = null<*void>()
+        if replaceData(owner, key, none, raw, none, none) != 0 { return raw }
+        drop(raw)
+        return objectData(owner, key)
+    }
+}
+
+fn createSurfaceCallback(
+    surface *WebGPUSurface,
+    invoke extern c fn(*void, *void) void
+) *void {
+    // SAFETY: the initialized block can be retained by WebKit's compositor.
+    unsafe {
+        const raw = allocateBlock(sizeOf<SurfaceCallback>())
+        if isNull(raw) { return raw }
+        SurfaceRef(surface)
+        *pointerCast<*SurfaceCallback>(raw) = SurfaceCallback {
+            Class = blockMallocClass() Flags = 50331650 Reserved = 0
+            Invoke = invoke Descriptor = surfaceCallbackDescriptor()
+            Surface = surface
+        }
+        return raw
+    }
+}
+
+fn registerSurface(surface *WebGPUSurface, register *void) void {
+    if isNull(register) { return }
+    // SAFETY: the compositor callback may retain either block it receives.
+    unsafe {
+        const created = createSurfaceCallback(surface, recreatedSurface)
+        if isNull(created) { return }
+        const scheduled = createSurfaceCallback(null<*WebGPUSurface>(),
+            scheduledSurface)
+        if !isNull(scheduled) {
+            const block = pointerCast<*BlockLiteral>(register)
+            const call = pointerCast<extern c fn(*void, *void, *void) void>(
+                (*block).Invoke
+            )
+            call(register, created, scheduled)
+            BlockRelease(scheduled)
+        }
+        BlockRelease(created)
+    }
+}
+
+fn initSurface(&surface WebGPUSurface) void {
+    surface.Refs = 1
+    surface.Fence = -1
+}
+
+/// Create a surface and register optional compositor callbacks.
+/// SAFETY: descriptor is null or a readable native WebKit descriptor.
+extern c fn CreateSurface(instance *void, desc *WebKitSurfaceDescriptor)
+    *WebGPUSurface as wgpuInstanceCreateSurface {
+    // SAFETY: the facade owns all copied resources once registered.
+    unsafe {
+        const raw = allocateBlock(sizeOf<WebGPUSurface>())
+        if isNull(raw) { return null<*WebGPUSurface>() }
+        discard clearNative(raw, 0, sizeOf<WebGPUSurface>())
+        const surface = pointerCast<*WebGPUSurface>(raw)
+        initSurface(&(*surface))
+        if !isNull(desc) { registerSurface(surface, (*desc).Register) }
+        return surface
+    }
+}
+
+/// Return WebKit's platform presentation format.
+/// SAFETY: handles are accepted without dereferencing.
+extern c fn SurfaceFormat(surface *void, adapter *void) u32
+    as wgpuSurfaceGetPreferredFormat {
+    23
+}
+
+/// Test whether a presentation context exists.
+/// SAFETY: the handle is tested for null without being dereferenced.
+extern c fn SurfaceValid(surface *void) u32 as wgpuPresentationContextIsValid {
+    if isNull(surface) { 0 } else { 1 }
+}
+
+fn takeFenceLocked(&surface WebGPUSurface) i32 {
+    const fd = surface.Fence
+    surface.Fence = -1
+    fd
+}
+
+/// Transfer the last release fence to the compositor.
+/// SAFETY: surface is null or a live facade reference.
+extern c fn SurfaceTakeFence(surface *WebGPUSurface) i32
+    as wgpuSurfaceTakeFence {
+    if isNull(surface) { return -1 }
+    // SAFETY: consuming a fence is atomic under the surface lock.
+    unsafe {
+        lockMutex(&(*surface).Lock)
+        const fd = takeFenceLocked(&(*surface))
+        unlockMutex(&(*surface).Lock)
+        return fd
+    }
+}

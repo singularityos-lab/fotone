@@ -1,0 +1,234 @@
+package fotone.bump
+
+import std.bytes as bytes
+import std.format as format
+import std.io as io
+import std.text as text
+
+/// Native error view from GLib.
+struct NativeError {
+    /// Error domain.
+    Domain u32
+    /// Error code.
+    Code i32
+    /// Message owned by GLib.
+    Message *const u8
+}
+
+/// Optional GError pointer or owned contents.
+struct NativeSlot {
+    /// Output pointer supplied by GLib.
+    Value *void
+}
+
+extern c fn soupSession() *void as soup_session_new
+extern c fn soupGet(method *const u8, url *const u8) *void as soup_message_new
+extern c fn soupRead(
+    session *void,
+    message *void,
+    cancel *void,
+    &errorValue NativeSlot
+) *void as soup_session_send_and_read
+extern c fn soupStatus(message *void) u32 as soup_message_get_status
+extern c fn dropObject(object *void) void as g_object_unref
+extern c fn dropBytes(value *void) void as g_bytes_unref
+extern c fn dropError(value *void) void as g_error_free
+extern c fn drop(value *void) void as g_free
+extern c fn responseBytes(response *void, &size usize) *const u8
+as g_bytes_get_data
+extern c fn getEnvironment(name *const u8) *const u8 as g_getenv
+extern c fn readPin(path *const u8, &out NativeSlot, &size usize, error *void)
+i32 as g_file_get_contents
+extern c fn writePin(path *const u8, body *const u8, size isize, error *void)
+i32 as g_file_set_contents
+extern c fn zeroed(size usize) *u8 as g_malloc0
+
+fn nativeSpan(value *const u8) Span {
+    // SAFETY: the native string remains live through its terminator.
+    unsafe {
+        var size usize = 0
+        while *(value + size) != 0 { size += 1 }
+        return Span { Data = value Size = size }
+    }
+}
+
+fn asText(source Span) String {
+    // SAFETY: the byte range is valid through the copy.
+    unsafe {
+        const raw = bytes.CopyFromRaw(source.Data, u64.From(source.Size)) else {
+            return ""
+        }
+        const value = raw.Text() else { return "" }
+        return value
+    }
+}
+
+fn gText(value String) *u8 {
+    // SAFETY: allocate the entire byte span plus its trailing NUL.
+    unsafe {
+        const length = text.ByteLen(value)
+        const out = zeroed(usize.From(length) + 1)
+        const raw = bytes.FromText(value)
+        raw.CopyToRaw(out, length) else {
+            drop(out)
+            return null<*u8>()
+        }
+        return out
+    }
+}
+
+fn body(value *void) Span {
+    // SAFETY: the live GBytes owns this borrowed response.
+    unsafe {
+        var size usize = 0
+        const data = responseBytes(value, &size)
+        return Span { Data = data Size = size }
+    }
+}
+
+fn errorLine(message String) void {
+    // Stderr availability does not change the command exit status.
+    discard io.WriteStderrText(message + "\n")
+}
+
+fn errorBytes(prefix String, detail Span) void {
+    io.WriteStderrText(prefix) else { return }
+    // SAFETY: the error data remains readable during this copy.
+    unsafe {
+        const raw = bytes.CopyFromRaw(detail.Data, u64.From(detail.Size)) else {
+            return
+        }
+        io.WriteStderrBytes(raw) else { return }
+    }
+    // The diagnostic is already complete if the final newline fails.
+    discard io.WriteStderrText("\n")
+}
+
+fn fetch(session *void, url String) *void {
+    // SAFETY: soup_message_new copies the address; results are owned.
+    unsafe {
+        const none = null<*void>()
+        const address = gText(url)
+        if isNull(address) return none
+        const message = soupGet(cString("GET"), address)
+        drop(address)
+        if isNull(message) return none
+        var failure = NativeSlot { Value = none }
+        const response = soupRead(session, message, none, &failure)
+        const status = soupStatus(message)
+        dropObject(message)
+        if !isNull(failure.Value) {
+            const detail = pointerCast<*const NativeError>(failure.Value)
+            errorBytes(url + ": ", nativeSpan((*detail).Message))
+            dropError(failure.Value)
+            return none
+        }
+        if status != 200 {
+            if !isNull(response) { dropBytes(response) }
+            errorLine(url + ": HTTP " + format.U64(u64.From(status)))
+            return none
+        }
+        return response
+    }
+}
+
+fn localVersion() Option<Version> {
+    // SAFETY: GLib returns an owned byte range and its explicit length.
+    unsafe {
+        var file = NativeSlot { Value = null<*void>() }
+        var size usize = 0
+        const path = cString("upstream/wpewebkit")
+        if readPin(path, &file, &size, null<*void>()) == 0 {
+            errorLine("run from the Fotone checkout: upstream/wpewebkit" +
+                " not found")
+            return .None
+        }
+        const value = pinned(Span {
+            Data = pointerCast<*const u8>(file.Value) Size = size })
+        drop(file.Value)
+        return value
+    }
+}
+
+fn selected(session *void, explicit *const u8) Option<Version> {
+    if !isNull(explicit) {
+        const arg = nativeSpan(explicit)
+        const wanted = version(arg)
+        match wanted {
+            None: errorBytes("bad version ", arg)
+            Some(value): {}
+        }
+        return wanted
+    }
+    const index = fetch(session, "https://wpewebkit.org/releases/")
+    if isNull(index) return .None
+    const wanted = latest(body(index))
+    // SAFETY: fetch returned one owned GBytes reference.
+    unsafe { dropBytes(index) }
+    wanted
+}
+
+fn rewrite(session *void, have Version, want Version) i32 {
+    const number = versionText(want)
+    const url = "https://wpewebkit.org/releases/wpewebkit-" + number + ".tar.xz"
+    const sumsURL = url + ".sums"
+    const sums = fetch(session, sumsURL)
+    if isNull(sums) return 1
+    const parsed = checksum(body(sums))
+    const hash = match parsed {
+        None: ""
+        Some(value): asText(value)
+    }
+    // SAFETY: the formatted hash owns its bytes before releasing the source.
+    unsafe { dropBytes(sums) }
+    if text.IsEmpty(hash) {
+        errorLine("no sha256 in " + sumsURL)
+        return 1
+    }
+    const output = gText("version " + number + "\nurl " + url +
+        "\nsha256 " + hash + "\n")
+    if isNull(output) return 1
+    // SAFETY: writePin copies the terminated record before it returns.
+    unsafe {
+        const ok = writePin(cString("upstream/wpewebkit"), output, -1,
+            null<*void>())
+        drop(output)
+        if ok == 0 return 1
+    }
+    errorLine(versionText(have) + " -> " + number)
+    errorLine("run zig build engine to apply patches/series on the new release")
+    0
+}
+
+fn bump(session *void) i32 {
+    const current = localVersion()
+    const have = match current {
+        None: { return 1 }
+        Some(value): value
+    }
+    // SAFETY: the environment value is borrowed for this call.
+    unsafe {
+        const explicit = getEnvironment(cString("FOTONE_BUMP_TO"))
+        const choice = selected(session, explicit)
+        const want = match choice {
+            None: { return 1 }
+            Some(value): value
+        }
+        if isNull(explicit) && !newer(want, have) {
+            errorLine("up to date at " + versionText(have))
+            return 0
+        }
+        return rewrite(session, have, want)
+    }
+}
+
+fn main() i32 {
+    // SAFETY: the application owns the SoupSession through all requests.
+    unsafe {
+        const session = soupSession()
+        if isNull(session) return 1
+        const result = bump(session)
+        dropObject(session)
+        return result
+    }
+}

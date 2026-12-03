@@ -20,6 +20,7 @@ struct DrmEntry {
     Device *const DrmDevice
 }
 
+extern c fn allocateDrmEntries(bytes usize) *void as g_malloc
 extern c fn drmDevices(flags u32, entries *DrmEntry, capacity i32) i32
     as drmGetDevices2
 extern c fn freeDrmDevices(entries *DrmEntry, count i32) void
@@ -29,10 +30,7 @@ extern c fn newDrmDevice(primary *const u8, render *const u8) *void
     as wpe_drm_device_new
 extern c fn hasEglExtension(display *void, name *const u8) bool
     as epoxy_has_egl_extension
-extern c fn openDisplayNode(node *const u8) i32 as fotone_platform_open_node
 extern c fn newGbmDevice(fd i32) *void as gbm_create_device
-extern c fn eglPlatformDisplay(platform u32, native *void) *void
-    as fotone_platform_egl_display
 extern c fn eglErrorDomain() u32 as wpe_egl_error_quark
 extern c fn setEglError(out *void, domain u32, code i32, message *const u8)
     void as g_set_error_literal
@@ -58,30 +56,34 @@ fn adoptDrmNode(&display DisplayState, device *const DrmDevice) bool {
     }
 }
 
-/// Discover a render node if a device has not already been selected.
-/// SAFETY: entries holds capacity writable native device slots.
-extern c fn ConnectDisplay(
-    &display DisplayState,
-    entries *DrmEntry,
-    capacity i32
-) i32 as fotone_platform_display_connect {
-    if !isNull(display.Drm) { return 1 }
-    const count = drmDevices(0, entries, capacity)
-    if count <= 0 { return 1 }
-    // SAFETY: libdrm initialized count entries within the supplied capacity.
+fn selectRenderNode(&display DisplayState, entries *DrmEntry, count i32) void {
+    // SAFETY: libdrm initialized count entries in the borrowed array.
     unsafe {
-        const length = usize.From(count) else {
-            freeDrmDevices(entries, count)
-            return 1
-        }
+        const length = usize.From(count) else { return }
         var index usize = 0
         while index < length {
-            if adoptDrmNode(&display, (*(entries + index)).Device) { break }
+            if adoptDrmNode(&display, (*(entries + index)).Device) { return }
             index += 1
         }
     }
-    freeDrmDevices(entries, count)
-    1
+}
+
+/// Discover a render node if a device has not already been selected.
+extern c fn ConnectDisplay(&display DisplayState) i32
+    as fotone_platform_display_connect {
+    if !isNull(display.Drm) { return 1 }
+    // SAFETY: the native call fills at most 64 entries in the owned array.
+    unsafe {
+        const memory = allocateDrmEntries(64 * sizeOf<DrmEntry>())
+        const entries = pointerCast<*DrmEntry>(memory)
+        const count = drmDevices(0, entries, 64)
+        if count > 0 {
+            selectRenderNode(&display, entries, count)
+            freeDrmDevices(entries, count)
+        }
+        platformFree(memory)
+        return 1
+    }
 }
 
 fn startGbm(&display DisplayState) bool {

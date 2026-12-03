@@ -106,18 +106,173 @@ extern c fn EnableWebFeature(name String) bool
     text.Equal(name, "WebGPU")
 }
 
-extern c fn defaultEnvironment(key *const u8, value *const u8) void
-as fotone_settings_default_environment
-
 /// Set JavaScript warm-up defaults when the environment has none.
 extern c fn WarmScripts() void as fotone_webview_warm_scripts {
     // SAFETY: the environment adapter borrows terminated string literals.
     unsafe {
-        defaultEnvironment(
-            cString("JSC_thresholdForJITAfterWarmUp"), cString("250"))
-        defaultEnvironment(
-            cString("JSC_thresholdForOptimizeAfterWarmUp"), cString("500"))
-        defaultEnvironment(
-            cString("JSC_thresholdForFTLOptimizeAfterWarmUp"), cString("50000"))
+        discard devtoolsSetEnvironment(
+            cString("JSC_thresholdForJITAfterWarmUp"), cString("250"), 0)
+        discard devtoolsSetEnvironment(
+            cString("JSC_thresholdForOptimizeAfterWarmUp"), cString("500"), 0)
+        discard devtoolsSetEnvironment(
+            cString("JSC_thresholdForFTLOptimizeAfterWarmUp"),
+            cString("50000"), 0)
     }
+}
+
+/// Prefix of the GObject instance used to look up settings properties.
+struct SettingsObject {
+    /// Borrowed native class pointer.
+    Class *void
+}
+
+extern c fn settingsFind(classObject *void, name *const u8) *void
+as g_object_class_find_property
+extern c fn settingsDefault(spec *void) *const SignalValue
+as g_param_spec_get_default_value
+extern c fn settingsGet(settings *void, name *const u8, &value SignalValue)
+void as g_object_get_property
+extern c fn settingsInt(&value SignalValue) i32 as g_value_get_int
+extern c fn settingsEnum(&value SignalValue) i32 as g_value_get_enum
+extern c fn settingsDupString(&value SignalValue) *u8 as g_value_dup_string
+
+fn settingsSpec(settings *void, name *const u8) *void {
+    // SAFETY: settings is a live GtkSettings with a valid class pointer.
+    unsafe {
+        const object = pointerCast<*SettingsObject>(settings)
+        return settingsFind((*object).Class, name)
+    }
+}
+
+fn settingsValue(
+    settings *void,
+    name *const u8,
+    &value SignalValue
+) bool {
+    const spec = settingsSpec(settings, name)
+    if isNull(spec) return false
+    // SAFETY: the installed property provides its concrete GValue type.
+    unsafe {
+        discard eventValue(&value, (*settingsDefault(spec)).TypeID)
+        settingsGet(settings, name, &value)
+        return true
+    }
+}
+
+fn readSettingInt(settings *void, name *const u8, isEnum bool) i32 {
+    var value = SignalValue { TypeID = 0 First = 0 Second = 0 }
+    if !settingsValue(settings, name, &value) return 0
+    const result = if value.TypeID == 20 { eventBoolean(&value) } else {
+        if isEnum { settingsEnum(&value) } else { settingsInt(&value) }
+    }
+    eventUnset(&value)
+    result
+}
+
+fn readSettingText(settings *void, name *const u8) *u8 {
+    var value = SignalValue { TypeID = 0 First = 0 Second = 0 }
+    if !settingsValue(settings, name, &value) {
+        // SAFETY: absent optional text is represented by a null C pointer.
+        unsafe { return null<*u8>() }
+    }
+    const result = settingsDupString(&value)
+    eventUnset(&value)
+    result
+}
+
+fn settingsText(value *const u8) String {
+    if isNull(value) return ""
+    copyNativeText(value, nativeStringLength(value))
+}
+
+/// Read the GTK properties and return the owned font name.
+/// SAFETY: GTK settings are borrowed on their owning thread.
+extern c fn ReadGtkSettings(settings *void, &out WebPreferences) *u8
+as fotone_gtk_read_settings {
+    // SAFETY: all property keys are static, terminated native strings.
+    unsafe {
+        const scheme = readSettingInt(settings,
+            cString("gtk-interface-color-scheme"), true)
+        var input = GtkPreferences {
+            PreferDark = readSettingInt(settings,
+                cString("gtk-application-prefer-dark-theme"), false)
+            DarkScheme = if scheme == 2 { 1 } else { 0 }
+            Animations = readSettingInt(settings,
+                cString("gtk-enable-animations"), false)
+            Antialias = readSettingInt(settings,
+                cString("gtk-xft-antialias"), false)
+            Dpi = readSettingInt(settings, cString("gtk-xft-dpi"), false)
+            Blink = readSettingInt(settings, cString("gtk-cursor-blink"), false)
+            BlinkTime = readSettingInt(settings,
+                cString("gtk-cursor-blink-time"), false)
+            ClickTime = readSettingInt(settings,
+                cString("gtk-double-click-time"), false)
+            ClickDistance = readSettingInt(settings,
+                cString("gtk-double-click-distance"), false)
+            DragThreshold = readSettingInt(settings,
+                cString("gtk-dnd-drag-threshold"), false)
+            Overlay = readSettingInt(settings,
+                cString("gtk-overlay-scrolling"), false)
+        }
+        const hint = readSettingText(settings, cString("gtk-xft-hintstyle"))
+        const rgba = readSettingText(settings, cString("gtk-xft-rgba"))
+        NormalizeSettings(&input, &out, settingsText(hint), settingsText(rgba))
+        nativeFree(rgba)
+        nativeFree(hint)
+        return readSettingText(settings, cString("gtk-font-name"))
+    }
+}
+
+fn followGtkProperty(
+    settings *void,
+    display *void,
+    callback extern c fn() void,
+    name *const u8
+) void {
+    if isNull(settingsSpec(settings, name)) return
+    // SAFETY: GLib copies the signal name and watches the display object.
+    unsafe {
+        const prefix = devtoolsString(cString("notify::"))
+        discard devtoolsAppendBytes(prefix, name, -1)
+        const signal = devtoolsFreeString(prefix, 0)
+        discard optionConnectObject(settings, pointerCast<*const u8>(signal),
+            callback, display, 0)
+        nativeFree(signal)
+    }
+}
+
+/// Follow the settings properties supported by the installed GTK version.
+/// SAFETY: settings and display are live on their owning GTK thread.
+extern c fn FollowGtkSettings(
+    settings *void,
+    display *void,
+    changed extern c fn(*void, *void, *void) void
+) void as fotone_gtk_follow_settings {
+    // SAFETY: the array references static terminated property names.
+    unsafe {
+        const names [14]*const u8 = [
+            cString("gtk-font-name"),
+            cString("gtk-application-prefer-dark-theme"),
+            cString("gtk-interface-color-scheme"),
+            cString("gtk-enable-animations"), cString("gtk-xft-antialias"),
+            cString("gtk-xft-hintstyle"), cString("gtk-xft-rgba"),
+            cString("gtk-xft-dpi"), cString("gtk-cursor-blink"),
+            cString("gtk-cursor-blink-time"), cString("gtk-double-click-time"),
+            cString("gtk-double-click-distance"),
+            cString("gtk-dnd-drag-threshold"), cString("gtk-overlay-scrolling")
+        ]
+        const callback = pointerCast<extern c fn() void>(changed)
+        var i usize = 0
+        while i < 14 {
+            followGtkProperty(settings, display, callback, names[i])
+            i += 1
+        }
+    }
+}
+
+/// Check the native WebKit feature identifier against the default policy.
+/// SAFETY: name is null or a terminated string borrowed from WebKit.
+extern c fn EnableGtkFeature(name *const u8) bool
+as fotone_gtk_enable_feature {
+    EnableWebFeature(settingsText(name))
 }

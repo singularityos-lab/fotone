@@ -35,14 +35,63 @@ fn pathAccess(handled u64, readOnly bool, directory bool) u64 {
     access
 }
 
-extern c fn landlockVersion() i32 as fotone_landlock_version
-extern c fn createRuleset(files u64, net u64, size usize) i32
-    as fotone_landlock_create
-extern c fn restrictSelf(fd i32) i32 as fotone_landlock_restrict
-extern c fn openPath(path String) i32 as fotone_open_path
-extern c fn pathKind(fd i32) i32 as fotone_path_kind
-extern c fn addRule(fd i32, path i32, access u64) i32 as fotone_landlock_add
 extern c fn closeFD(fd i32) i32 as close
+
+fn landlockVersion() i32 {
+    // SAFETY: the version probe requires a null attribute and zero size.
+    unsafe { return nativeCreateRuleset(null<*const u64>(), 0, 1) }
+}
+
+fn createRuleset(rules Ruleset) i32 {
+    const attr [3]u64 = [rules.FileSystem, rules.Network, 0]
+    createRulesetFrom(attr, rules.Size)
+}
+
+fn createRulesetFrom(attr [u64], size usize) i32 {
+    // SAFETY: size selects the initialized prefix supported by this kernel.
+    unsafe { return nativeCreateRuleset(attr.pointer, size, 0) }
+}
+
+fn openPath(path String) i32 {
+    // SAFETY: open borrows the terminated buffer only until it returns.
+    unsafe {
+        const name = copyPath(path)
+        if isNull(name) return -1
+        const fd = nativeOpenPath(name)
+        release(name)
+        return fd
+    }
+}
+
+fn pathKind(fd i32) i32 {
+    var words [32]u64 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    pathKindFrom(fd, &words)
+}
+
+fn pathKindFrom(fd i32, &words [u64]) i32 {
+    // SAFETY: statx writes its 256-byte record into the live buffer.
+    unsafe {
+        if readPathType(fd, words.pointer) < 0 || (words[0] & 1) == 0 {
+            return -1
+        }
+    }
+    const mode = (words[3] >> 32) & 61440
+    1 if mode == 16384 else 0
+}
+
+fn addRule(fd i32, path i32, access u64) i32 {
+    const parent = u32.From(path) else { return -1 }
+    const attr [2]u64 = [access, u64.From(parent)]
+    addRuleFrom(fd, attr)
+}
+
+fn addRuleFrom(fd i32, attr [u64]) i32 {
+    // SAFETY: the kernel reads the access word and the low 32-bit fd.
+    unsafe { return nativeAddRule(fd, attr.pointer) }
+}
 
 fn addPath(fd i32, path String, readOnly bool, handled u64) void {
     const file = openPath(path)
@@ -59,7 +108,7 @@ fn landlock(args [String], command usize, web bool, cache Option<String>) bool {
     const version = u32.From(landlockVersion()) else { return false }
     if version == 0 return false
     const rules = ruleset(version)
-    const fd = createRuleset(rules.FileSystem, rules.Network, rules.Size)
+    const fd = createRuleset(rules)
     if fd < 0 return false
 
     addDefaults(fd, rules.FileSystem, web, cache)

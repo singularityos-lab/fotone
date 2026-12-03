@@ -1,0 +1,186 @@
+package fotone.proxy
+
+extern c fn proxyBufferWidth(buffer *void) i32 as wpe_buffer_get_width
+extern c fn proxyBufferHeight(buffer *void) i32 as wpe_buffer_get_height
+extern c fn proxyBufferPixels(buffer *void, errorOut *void)
+*void as wpe_buffer_import_to_pixels
+extern c fn proxyShmType() usize as wpe_buffer_shm_get_type
+extern c fn proxyShmFormat(buffer *void) u32 as wpe_buffer_shm_get_format
+extern c fn proxyShmBytes(buffer *void) *void as wpe_buffer_shm_get_data
+extern c fn proxyShmStride(buffer *void) u32 as wpe_buffer_shm_get_stride
+extern c fn proxyBytesRef(bytes *void) *void as g_bytes_ref
+extern c fn proxyBytesUnref(bytes *void) void as g_bytes_unref
+extern c fn proxyBytesData(bytes *void, &size usize) *const u8
+as g_bytes_get_data
+extern c fn proxyCairoForData(
+    data *const u8,
+    format i32,
+    width i32,
+    height i32,
+    stride i32
+) *void as cairo_image_surface_create_for_data
+extern c fn proxyCairoNew(format i32, width i32, height i32) *void
+as cairo_image_surface_create
+extern c fn proxyCairoContext(surface *void) *void as cairo_create
+extern c fn proxyCairoContextFree(context *void) void as cairo_destroy
+extern c fn proxyCairoStatus(surface *void) i32 as cairo_surface_status
+extern c fn proxyCairoWidth(surface *void) i32 as cairo_image_surface_get_width
+extern c fn proxyCairoHeight(surface *void) i32
+    as cairo_image_surface_get_height
+extern c fn proxyCairoFree(surface *void) void as cairo_surface_destroy
+extern c fn proxyCairoOwn(
+    surface *void,
+    key *const void,
+    owner *void,
+    release extern c fn(*void) void
+) i32 as cairo_surface_set_user_data
+extern c fn proxyCairoSet(
+    context *void,
+    surface *void,
+    x f64,
+    y f64
+) void as cairo_set_source_surface
+extern c fn proxyCairoPaint(context *void) void as cairo_paint
+extern c fn proxyCairoSave(context *void) void as cairo_save
+extern c fn proxyCairoRestore(context *void) void as cairo_restore
+extern c fn proxyCairoScale(context *void, x f64, y f64) void as cairo_scale
+extern c fn proxyCairoOperator(context *void, mode i32) void
+as cairo_set_operator
+extern c fn proxyWidgetScale(widget *void) i32 as gtk_widget_get_scale_factor
+extern c fn proxyQueueDraw(widget *void) void as gtk_widget_queue_draw
+extern c fn proxyPresented(viewObject *void) void as fotone_view_frame_presented
+
+fn surfaceWithBytes(
+    bytes *void,
+    width i32,
+    height i32,
+    stride i32
+) *void {
+    // SAFETY: the returned surface owns the incoming GBytes reference.
+    unsafe {
+        const none = null<*void>()
+        if isNull(bytes) { return none }
+        var size usize = 0
+        const data = proxyBytesData(bytes, &size)
+        if isNull(data) || width <= 0 || height <= 0 || stride <= 0 {
+            proxyBytesUnref(bytes)
+            return none
+        }
+        const rows = usize.From(height) else { return none }
+        const rowSize = usize.From(stride) else { return none }
+        if size < rows * rowSize {
+            proxyBytesUnref(bytes)
+            return none
+        }
+        const surface = proxyCairoForData(data, 0, width, height, stride)
+        const key = proxyTypeSlot(cString("fotone-proxy-cairo-key"))
+        if proxyCairoStatus(surface) == 0 &&
+            proxyCairoOwn(surface, key, bytes, proxyBytesUnref) == 0 {
+            return surface
+        }
+        proxyCairoFree(surface)
+        proxyBytesUnref(bytes)
+        return none
+    }
+}
+
+fn view3BufferSurface(buffer *void) *void {
+    // SAFETY: WPE retains the input buffer for the entire frame callback.
+    unsafe {
+        const none = null<*void>()
+        const width = proxyBufferWidth(buffer)
+        const height = proxyBufferHeight(buffer)
+        if proxyInstanceIsA(buffer, proxyShmType()) != 0 &&
+            proxyShmFormat(buffer) == 0 {
+            const stride = i32.From(proxyShmStride(buffer)) else { return none }
+            const bytes = proxyShmBytes(buffer)
+            if isNull(bytes) { return none }
+            return surfaceWithBytes(proxyBytesRef(bytes), width, height,
+                stride)
+        }
+        if width <= 0 || width > 536870911 { return none }
+        const stride = width * 4
+        const bytes = proxyBufferPixels(buffer, none)
+        return surfaceWithBytes(bytes, width, height, stride)
+    }
+}
+
+/// Convert the supplied WebKit image into a GTK3 Cairo surface.
+/// SAFETY: image is null or a live WebKitImage.
+extern c fn ProxyView3Image(image *void) *void as fotone_proxy3_image_surface {
+    if isNull(image) { return image }
+    const bytes = proxyImageBytes(image)
+    if isNull(bytes) { return bytes }
+    const stride = i32.From(proxyImageStride(image)) else {
+        // SAFETY: unusual strides cannot be represented in a Cairo surface.
+        unsafe { return null<*void>() }
+    }
+    surfaceWithBytes(proxyBytesRef(bytes), imageWidth(image),
+        proxyImageHeight(image), stride)
+}
+
+fn replaceView3Surface(&data ProxyView3Data, next *void) void {
+    if !isNull(data.Surface) { proxyCairoFree(data.Surface) }
+    data.Surface = next
+    data.Fresh = 1
+}
+
+/// Store the latest GTK3 frame and request a repaint.
+/// SAFETY: WPE owns the frame and the callback's GTK widget remains live.
+extern c fn ProxyView3Frame(
+    viewObject *void,
+    buffer *void,
+    object *void
+) void as fotone_proxy3_frame {
+    if isNull(buffer) { return }
+    // SAFETY: the GTK3 proxy exclusively owns its current Cairo surface.
+    unsafe {
+        const next = view3BufferSurface(buffer)
+        if isNull(next) {
+            proxyPresented(viewObject)
+            return
+        }
+        const data = view3Data(object)
+        replaceView3Surface(&(*data), next)
+        proxyQueueDraw(object)
+    }
+}
+
+/// Acknowledge the GTK3 frame only after GDK paints it.
+/// SAFETY: the GTK3 widget remains live through the frame clock callback.
+extern c fn ProxyView3AfterPaint(clock *void, object *void) void
+    as fotone_proxy3_after_paint {
+    // SAFETY: the frame clock drives presentation on the same thread.
+    unsafe {
+        const data = view3Data(object)
+        if (*data).Fresh == 0 { return }
+        (*data).Fresh = 0
+        const viewObject = (*data).View
+        if !isNull(viewObject) { proxyPresented(viewObject) }
+    }
+}
+
+fn normalizedScale(widget *void) f64 {
+    const scale = proxyWidgetScale(widget)
+    if scale < 1 { return 1.0 }
+    f64.From(scale)
+}
+
+/// Paint the latest WPE frame in the GTK3 window.
+/// SAFETY: Cairo and GTK lend a live drawing context and widget.
+extern c fn ProxyView3Draw(object *void, context *void) i32
+    as fotone_proxy3_draw {
+    // SAFETY: private state retains its surface through the drawing call.
+    unsafe {
+        const surface = (*view3Data(object)).Surface
+        if isNull(surface) { return 0 }
+        const scale = 1.0 / normalizedScale(object)
+        proxyCairoSave(context)
+        proxyCairoScale(context, scale, scale)
+        proxyCairoSet(context, surface, 0.0, 0.0)
+        proxyCairoOperator(context, 2)
+        proxyCairoPaint(context)
+        proxyCairoRestore(context)
+        return 0
+    }
+}

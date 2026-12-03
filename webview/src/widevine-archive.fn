@@ -1,0 +1,278 @@
+package fotone.webview
+
+/// Borrowed component bytes with a checked extent.
+struct WidevineBytes {
+    /// Start of the component or ZIP slice.
+    Data *const u8
+    /// Readable bytes starting at Data.
+    Length usize
+}
+
+/// Fields from a central directory entry needed to extract the CDM.
+struct WidevineZipEntry {
+    /// Compression method from the central directory.
+    Method u32
+    /// Expected CRC32 of the uncompressed data.
+    CRC u32
+    /// Length of the compressed data.
+    PackedSize usize
+    /// Length of the uncompressed data.
+    Size usize
+    /// Offset to the local file header.
+    Local usize
+}
+
+extern c fn widevineTryAllocate(size usize) *u8 as g_try_malloc
+extern c fn widevineDecompressor(format u32) *void as g_zlib_decompressor_new
+extern c fn widevineConvert(
+    decoder *void,
+    input *const u8,
+    length usize,
+    output *u8,
+    capacity usize,
+    flags u32,
+    &read usize,
+    &written usize,
+    errorOut *void
+) u32 as g_converter_convert
+fn widevineFits(data WidevineBytes, start usize, length usize) bool {
+    start <= data.Length && length <= data.Length - start
+}
+
+fn widevineSlice(data WidevineBytes, start usize, length usize) WidevineBytes {
+    // SAFETY: callers validate the slice before constructing the view.
+    unsafe { return WidevineBytes { Data = data.Data + start Length = length } }
+}
+
+fn widevineU16(data WidevineBytes, offset usize) u32 {
+    // SAFETY: callers establish the full header size before reading fields.
+    unsafe {
+        const first = u32.From(*(data.Data + offset))
+        const next = u32.From(*(data.Data + (offset + 1)))
+        return first | (next << 8)
+    }
+}
+
+fn widevineU32(data WidevineBytes, offset usize) u32 {
+    widevineU16(data, offset) | (widevineU16(data, offset + 2) << 16)
+}
+
+fn widevineArchive(data WidevineBytes) Result<WidevineBytes, bool> {
+    if !widevineFits(data, 0, 12) return .Err(false)
+    const crxSignature u32 = 875721283
+    if widevineU32(data, 0) != crxSignature return .Err(false)
+    if widevineU32(data, 4) != 3 return .Err(false)
+    const offset = usize.From(widevineU32(data, 8)) + 12
+    if !widevineFits(data, offset, 0) return .Err(false)
+    .Ok(widevineSlice(data, offset, data.Length - offset))
+}
+
+fn widevineEnd(data WidevineBytes) Result<usize, i32> {
+    if data.Length < 22 return .Err(1)
+    var offset = data.Length - 22
+    const zipEndSignature u32 = 101010256
+    while widevineU32(data, offset) != zipEndSignature {
+        if offset == 0 || data.Length - offset > 65557 return .Err(1)
+        offset -= 1
+    }
+    .Ok(offset)
+}
+
+fn widevineEntry(data WidevineBytes, offset usize) WidevineZipEntry {
+    WidevineZipEntry {
+        Method = widevineU16(data, offset + 10)
+        CRC = widevineU32(data, offset + 16)
+        PackedSize = usize.From(widevineU32(data, offset + 20))
+        Size = usize.From(widevineU32(data, offset + 24))
+        Local = usize.From(widevineU32(data, offset + 42))
+    }
+}
+
+fn widevineCentralName(data WidevineBytes, offset usize) Result<usize, i32> {
+    if !widevineFits(data, offset, 46) return .Err(1)
+    const zipDirectorySignature u32 = 33639248
+    if widevineU32(data, offset) != zipDirectorySignature return .Err(1)
+    const length = usize.From(widevineU16(data, offset + 28))
+    if !widevineFits(data, offset + 46, length) return .Err(1)
+    .Ok(length)
+}
+
+fn widevineEntryMatches(
+    data WidevineBytes,
+    offset usize,
+    length usize,
+    name *const u8
+) bool {
+    if devtoolsLength(name) != length return false
+    const entry = widevineSlice(data, offset + 46, length)
+    compareBytes(entry.Data, name, length) == 0
+}
+
+fn widevineFindEntry(
+    data WidevineBytes,
+    name *const u8
+) Result<WidevineZipEntry, i32> {
+    const end = widevineEnd(data) else error { return .Err(error) }
+    const count = widevineU16(data, end + 10)
+    var offset = usize.From(widevineU32(data, end + 16))
+    var index u32 = 0
+    while index < count {
+        const length = widevineCentralName(data, offset) else error {
+            return .Err(error)
+        }
+        if widevineEntryMatches(data, offset, length, name) {
+            return .Ok(widevineEntry(data, offset))
+        }
+        const extra = usize.From(widevineU16(data, offset + 30))
+        const note = usize.From(widevineU16(data, offset + 32))
+        offset += 46 + length + extra + note
+        index += 1
+    }
+    .Err(2)
+}
+
+fn widevinePacked(
+    data WidevineBytes,
+    entry WidevineZipEntry
+) Result<WidevineBytes, i32> {
+    if !widevineFits(data, entry.Local, 30) return .Err(1)
+    const zipLocalSignature u32 = 67324752
+    if widevineU32(data, entry.Local) != zipLocalSignature return .Err(1)
+    const name = usize.From(widevineU16(data, entry.Local + 26))
+    const extra = usize.From(widevineU16(data, entry.Local + 28))
+    const start = entry.Local + 30 + name + extra
+    if !widevineFits(data, start, entry.PackedSize) return .Err(1)
+    .Ok(widevineSlice(data, start, entry.PackedSize))
+}
+
+fn widevineInflateInto(
+    decoder *void,
+    input WidevineBytes,
+    output *u8,
+    length usize
+) bool {
+    // SAFETY: each cursor is advanced by the bounded GConverter result.
+    unsafe {
+        var inOffset usize = 0
+        var outOffset usize = 0
+        while outOffset < length {
+            var read usize = 0
+            var written usize = 0
+            const status = widevineConvert(decoder, input.Data + inOffset,
+                input.Length - inOffset, output + outOffset, length - outOffset,
+                1, &read, &written, null<*void>())
+            inOffset += read
+            outOffset += written
+            if status == 2 return outOffset == length
+            if status == 0 || (read == 0 && written == 0) break
+        }
+    }
+    false
+}
+
+fn widevineInflate(input WidevineBytes, size usize) *void {
+    // SAFETY: the decoder receives an owned writable allocation of size bytes.
+    unsafe {
+        var allocated = size
+        if allocated == 0 { allocated = 1 }
+        const data = widevineTryAllocate(allocated)
+        if isNull(data) return null<*void>()
+        const decoder = widevineDecompressor(2)
+        const valid = widevineInflateInto(decoder, input, data, size)
+        nativeUnref(decoder)
+        const buffer = pointerCast<*void>(data)
+        if valid { return extensionTakeBytes(buffer, size) }
+        nativeFree(buffer)
+        return null<*void>()
+    }
+}
+
+fn widevineCRC(data WidevineBytes) u32 {
+    // Reflected CRC-32 polynomial, processed four bits at a time.
+    const table [16]u32 = [
+        0, 498536548, 997073096, 651767980,
+        1994146192, 1802195444, 1303535960, 1342533948,
+        3988292384, 4027552580, 3604390888, 3412177804,
+        2607071920, 2262029012, 2685067896, 3183342108
+    ]
+    // SAFETY: each cursor is within the byte span and each index is a nibble.
+    unsafe {
+        var state u32 = 4294967295
+        var index usize = 0
+        while index < data.Length {
+            state = state ^ u32.From(*(data.Data + index))
+            state = (state >> 4) ^ table[usize.From(state & 15)]
+            state = (state >> 4) ^ table[usize.From(state & 15)]
+            index += 1
+        }
+        return state ^ 4294967295
+    }
+}
+
+fn widevineEntryBytes(
+    packed WidevineBytes,
+    entry WidevineZipEntry
+) Result<*void, i32> {
+    if entry.Method == 0 {
+        if packed.Length != entry.Size return .Err(1)
+        return .Ok(frameBytes(packed.Data, packed.Length))
+    }
+    if entry.Method != 8 return .Err(3)
+    const bytes = widevineInflate(packed, entry.Size)
+    if isNull(bytes) return .Err(1)
+    .Ok(bytes)
+}
+
+fn widevineBytesView(bytes *void) WidevineBytes {
+    var length usize = 0
+    const data = devtoolsBytes(bytes, &length)
+    WidevineBytes { Data = data Length = length }
+}
+
+/// Extract one named ZIP entry and check its CRC before returning a GBytes.
+/// SAFETY: input and name are borrowed; the result belongs to the caller.
+extern c fn ExtractWidevineZip(
+    data *const u8,
+    length usize,
+    name *const u8,
+    &failure i32
+) *void as fotone_widevine_unzip {
+    const input = WidevineBytes { Data = data Length = length }
+    const bytes = widevineUnzip(input, name) else error {
+        failure = error
+        // SAFETY: NULL reports a rejected archive.
+        unsafe { return null<*void>() }
+    }
+    failure = 0
+    bytes
+}
+
+fn widevineUnzip(input WidevineBytes, name *const u8) Result<*void, i32> {
+    const entry = widevineFindEntry(input, name) else error {
+        return .Err(error)
+    }
+    const packed = widevinePacked(input, entry) else error {
+        return .Err(error)
+    }
+    const bytes = widevineEntryBytes(packed, entry) else error {
+        return .Err(error)
+    }
+    if widevineCRC(widevineBytesView(bytes)) != entry.CRC {
+        devtoolsUnrefBytes(bytes)
+        return .Err(4)
+    }
+    .Ok(bytes)
+}
+
+/// Point to the ZIP data following a valid CRX3 container header.
+/// SAFETY: input borrows length bytes and output remains valid with input.
+extern c fn WidevineArchiveOffset(
+    data *const u8,
+    length usize,
+    &offset usize
+) bool as fotone_widevine_archive_offset {
+    const input = WidevineBytes { Data = data Length = length }
+    const zip = widevineArchive(input) else { return false }
+    offset = length - zip.Length
+    true
+}

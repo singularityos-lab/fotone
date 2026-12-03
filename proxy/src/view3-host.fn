@@ -1,0 +1,233 @@
+package fotone.proxy
+
+extern c fn proxyNewDisplay(name *const u8) *void as fotone_display_new
+extern c fn proxyEnvironment(
+    name *const u8,
+    value *const u8,
+    overwrite i32
+) i32 as g_setenv
+extern c fn proxyConnectDisplay(display *void, errorOut **void) i32
+as wpe_display_connect
+extern c fn proxyClearError(errorOut **void) void as g_clear_error
+extern c fn proxyCreateToplevel(display *void, views u32) *void
+as wpe_display_create_toplevel
+extern c fn proxyFrameFunc(
+    viewObject *void,
+    callback extern c fn(*void, *void, *void) void,
+    context *void,
+    destroy *void
+) void as fotone_view_set_frame_func
+extern c fn proxyAddScript(manager *void, script *void)
+void as webkit_user_content_manager_add_script
+extern c fn proxyNewScript(
+    text *const u8,
+    frames u32,
+    when u32,
+    allow *void,
+    block *void
+) *void as webkit_user_script_new
+extern c fn proxyDropScript(script *void) void as webkit_user_script_unref
+extern c fn proxyJoinText(first *const u8, ...) *u8 as g_strconcat
+extern c fn proxy3PrintStart(
+    widget *void,
+    web *void,
+    parent *void,
+    settings *void,
+    setup *void,
+    dialog bool,
+    done extern c fn(*void, i32) void,
+    data *void,
+    snapshot *void,
+    finishNative *void
+) void as fotone_print_start_with
+
+/// Prefix of GError used to display a failed WPE connection.
+@layout(c)
+struct ProxyGLibError {
+    /// Error category.
+    Domain u32
+    /// Category-specific error code.
+    Code i32
+    /// NUL-terminated native description.
+    Message *const u8
+}
+
+fn connectProxy3Display(display *void, &errors [*void]) void {
+    // SAFETY: GLib owns writes to the GError result through the local vector.
+    unsafe {
+        const problem = errors.pointer
+        if proxyConnectDisplay(display, problem) != 0 { return }
+        const message = if isNull(*problem) { cString("unknown error") }
+            else { (*pointerCast<*ProxyGLibError>(*problem)).Message }
+        engineLog(cString("Fotone"), 16, cString("fotone display: %s"),
+            message)
+        proxyClearError(problem)
+    }
+}
+
+fn startProxy3Display() *void {
+    // SAFETY: this path owns the display and any error produced at connect.
+    unsafe {
+        const name = null<*const u8>()
+        const display = proxyNewDisplay(name)
+        discard proxyEnvironment(cString("JSC_thresholdForJITAfterWarmUp"),
+            cString("250"), 0)
+        discard proxyEnvironment(cString(
+            "JSC_thresholdForOptimizeAfterWarmUp"), cString("500"), 0)
+        discard proxyEnvironment(cString(
+            "JSC_thresholdForFTLOptimizeAfterWarmUp"), cString("50000"), 0)
+        var problem [1]*void = [null<*void>()]
+        connectProxy3Display(display, &problem)
+        return display
+    }
+}
+
+/// Borrow the GTK3 host's shared WPE display.
+/// SAFETY: the display remains process-owned.
+extern c fn ProxyView3Display() *void as fotone_proxy3_display {
+    // SAFETY: the GTK3 loader owns the display and only creates it once.
+    unsafe {
+        const owner = engineSymbolOwner()
+        const key = cString("fotone-proxy-gtk3-display")
+        const existing = engineGetData(owner, key)
+        if !isNull(existing) { return existing }
+        const display = startProxy3Display()
+        engineSetData(owner, key, display)
+        return display
+    }
+}
+
+fn proxy3EngineUserContent(web *void) *void {
+    // SAFETY: this WPE symbol borrows the live WebKitWebView.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_user_content_manager"))
+        const call = pointerCast<extern c fn(*void) *void>(address)
+        return call(web)
+    }
+}
+
+fn proxy3PrintHook(object *void, web *void) void {
+    // SAFETY: the manager owns its added script and callback.
+    unsafe {
+        const manager = proxy3EngineUserContent(web)
+        if isNull(manager) { return }
+        const address = engineSymbol(cString(
+            "webkit_user_content_manager_register_script_message_handler"))
+        const call = pointerCast<extern c fn(*void, *const u8, *void)
+            i32>(address)
+        const none = null<*void>()
+        if call(manager, cString("fotonePrint"), none) == 0 { return }
+        const text = proxyJoinText(
+            cString("window.print = function () { window.webkit."),
+            cString("messageHandlers.fotonePrint.postMessage(0); };"),
+            null<*const u8>())
+        const script = proxyNewScript(text, 0, 0, none, none)
+        engineFree(text)
+        proxyAddScript(manager, script)
+        proxyDropScript(script)
+        const handler extern c fn(*void, *void, *void) void =
+            view3PrintRequested
+        discard relayConnectNotify(manager,
+            cString("script-message-received::fotonePrint"),
+            pointerCast<extern c fn(*void, *const ParamSpec, *void) void>(
+                handler), object, none, 0)
+    }
+}
+
+fn emitView3Print(object *void, operation *void) bool {
+    // SAFETY: the signal retains neither the view nor the held print request.
+    unsafe {
+        const ids = view3SignalIDs(view3Table(), false)
+        const handled = pointerCast<*i32>(engineAllocate(sizeOf<i32>()))
+        proxySignalEmit(object, *(ids + 26), 0, operation, handled)
+        const accepted = *handled != 0
+        engineFree(handled)
+        return accepted
+    }
+}
+
+extern c fn view3PrintRequested(manager *void, payload *void, object *void)
+void as fotone_proxy3_print_requested {
+    const operation = NewPrintOperation(object)
+    if isNull(operation) { return }
+    // SAFETY: GTK borrows the operation until the signal and dialog return.
+    unsafe {
+        if !emitView3Print(object, operation) {
+            discard RunPrintDialog(operation, null<*void>())
+        }
+    }
+    engineUnref(operation)
+}
+
+fn gtk3ToplevelObject(object *void) *void {
+    // SAFETY: GTK3 borrows the live widget for the toplevel lookup.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_get_toplevel"))
+        const call = pointerCast<extern c fn(*void) *void>(address)
+        return call(object)
+    }
+}
+
+fn gtk3IsToplevel(object *void) bool {
+    // SAFETY: GTK3 borrows the checked non-null widget.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_is_toplevel"))
+        const call = pointerCast<extern c fn(*void) i32>(address)
+        return call(object) != 0
+    }
+}
+
+fn gtk3PrintWindow(object *void, parent *void) *void {
+    if !isNull(parent) { return parent }
+    const root = gtk3ToplevelObject(object)
+    if !isNull(root) && gtk3IsToplevel(root) { return root }
+    parent
+}
+
+/// Dispatch printing through the WPE snapshot using GTK3's printer.
+/// SAFETY: the widget and callback follow the matching GTK3 print ABI.
+extern c fn ProxyView3Print(
+    object *void,
+    parent *void,
+    settings *void,
+    setup *void,
+    dialog bool,
+    done extern c fn(*void, i32) void,
+    data *void
+) bool as fotone_proxy3_print {
+    if !view3IsView(object) { return false }
+    // SAFETY: resolution bypasses the GTK-facing snapshot exports.
+    unsafe {
+        const web = (*view3Data(object)).Web
+        if isNull(web) { return false }
+        const window = gtk3PrintWindow(object, parent)
+        const snapshot = engineSymbol(cString("webkit_web_view_get_snapshot"))
+        const finishNative = engineSymbol(cString(
+            "webkit_web_view_get_snapshot_finish"))
+        proxy3PrintStart(object, web, window, settings, setup, dialog, done,
+            data, snapshot, finishNative)
+        return true
+    }
+}
+
+fn proxy3EngineView(web *void) *void {
+    // SAFETY: the engine borrows its already constructed WPE view.
+    unsafe {
+        const address = engineSymbol(cString("webkit_web_view_get_wpe_view"))
+        const call = pointerCast<extern c fn(*void) *void>(address)
+        return call(web)
+    }
+}
+
+fn connectView3Presentation(&data ProxyView3Data, display *void, object *void)
+void {
+    data.Top = proxyCreateToplevel(display, 1)
+    data.View = proxy3EngineView(data.Web)
+    // SAFETY: the view is retained by the engine object in data.Web.
+    unsafe {
+        if !isNull(data.View) {
+            proxyFrameFunc(data.View, ProxyView3Frame, object, null<*void>())
+        }
+    }
+}

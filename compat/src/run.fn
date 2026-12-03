@@ -1,0 +1,279 @@
+package fotone.compat
+
+import std.format as format
+
+/// View and main-loop data retained through the native callbacks.
+struct RunPage {
+    /// Loaded WebKit library.
+    Library *void
+    /// Selected WebKit page.
+    View *void
+    /// GMainLoop owned through runPage.
+    Loop *void
+    /// Failsafe timeout source.
+    Timeout u32
+    /// Optional screenshot timeout source.
+    Shot u32
+    /// WebKit reported load finished.
+    Finished bool
+    /// JavaScript request already started.
+    Evaluating bool
+}
+
+/// GLib GValue representation on the supported Linux targets.
+struct PropValue {
+    /// Type, or zero before initialization.
+    Kind usize
+    /// First value slot.
+    First u64
+    /// Second value slot.
+    Second u64
+}
+
+/// Owned pointer returned by a native call.
+struct NativeOut {
+    /// GError or file contents.
+    Value *void
+}
+
+/// Public GLib error layout.
+struct RunError {
+    /// Error domain.
+    Domain u32
+    /// Error code.
+    Code i32
+    /// Native error message.
+    Message *const u8
+}
+
+extern c fn setSize(window *void, width i32, height i32)
+void as gtk_window_set_default_size
+extern c fn instanceName(object *void) *const u8 as g_type_name_from_instance
+extern c fn loopNew(context *void, running i32) *void as g_main_loop_new
+extern c fn loopRun(loop *void) void as g_main_loop_run
+extern c fn loopQuit(loop *void) void as g_main_loop_quit
+extern c fn loopFree(loop *void) void as g_main_loop_unref
+extern c fn timerAfter(
+    interval u32,
+    callback extern c fn(*RunPage) i32,
+    state *RunPage
+) u32 as g_timeout_add
+extern c fn timerRemove(id u32) i32 as g_source_remove
+extern c fn environment(key *const u8) *const u8 as g_getenv
+extern c fn readFile(
+    path *const u8,
+    &value NativeOut,
+    size *void,
+    errorOut *void
+) i32 as g_file_get_contents
+extern c fn valueInit(&value PropValue, kind usize) *void as g_value_init
+extern c fn valueUnset(&value PropValue) void as g_value_unset
+extern c fn readProp(object *void, name *const u8, &out PropValue)
+void as g_object_get_property
+extern c fn dupString(&value PropValue) *u8 as g_value_dup_string
+extern c fn freeError(errorValue *void) void as g_error_free
+extern c fn decimal(buffer *u8, size i32, pattern *const u8, value f64)
+*u8 as g_ascii_formatd
+
+fn property(object *void, name *const u8) *u8 {
+    // SAFETY: these WebKit properties have string values.
+    unsafe {
+        var value = PropValue { Kind = 0 First = 0 Second = 0 }
+        discard valueInit(&value, 64)
+        readProp(object, name, &value)
+        const result = dupString(&value)
+        valueUnset(&value)
+        return result
+    }
+}
+
+fn finishResult(
+    web *void,
+    result *void,
+    finish extern c fn(*void, *void, *void) *void,
+    &errorValue [*void]
+) *void {
+    // SAFETY: the error output is one writable pointer-sized slot.
+    unsafe { return finish(web, result, errorValue.pointer) }
+}
+
+fn printResult(web *void, result *void, library *void) void {
+    // SAFETY: the two symbols are called through their declared ABI.
+    unsafe {
+        const name = cString("webkit_web_view_evaluate_javascript_finish")
+        const finish = pointerCast<extern c fn(*void, *void, *void) *void>(
+            symbol(library, name))
+        const integer = pointerCast<extern c fn(*void) i32>(
+            symbol(library, cString("jsc_value_to_int32")))
+        var failure [1]*void = [null<*void>()]
+        const value = finishResult(web, result, finish, &failure)
+        if !isNull(value) {
+            output("run eval " + format.I64(i64.From(integer(value))) + "\n")
+            objectUnref(value)
+            return
+        }
+        if isNull(failure[0]) { output("run eval error unknown\n") }
+        else {
+            const errorValue = *pointerCast<*RunError>(failure[0])
+            output("run eval error " + fiText(errorValue.Message) + "\n")
+            freeError(failure[0])
+        }
+    }
+}
+
+fn printPage(state *RunPage) void {
+    // SAFETY: the WebKit page is retained by the live GTK window.
+    unsafe {
+        const page = (*state).View
+        const title = property(page, cString("title"))
+        const uri = property(page, cString("uri"))
+        output("run title " + fiText(title) + "\n")
+        output("run uri " + fiText(uri) + "\n")
+        freeValue(title)
+        freeValue(uri)
+        const library = (*state).Library
+        const set = pointerCast<extern c fn(*void, f64) void>(
+            symbol(library, cString("webkit_web_view_set_zoom_level")))
+        const zoom = pointerCast<extern c fn(*void) f64>(
+            symbol(library, cString("webkit_web_view_get_zoom_level")))
+        const back = pointerCast<extern c fn(*void) i32>(
+            symbol(library, cString("webkit_web_view_can_go_back")))
+        set(page, 1.5)
+        const buffer = contentsAlloc(64)
+        discard decimal(buffer, 64, cString("%.2f"), zoom(page))
+        output("run zoom " + fiText(buffer) + "\n")
+        freeValue(buffer)
+        output("run back " + format.I64(i64.From(back(page))) + "\n")
+    }
+}
+
+/// SAFETY: the main loop holds this callback's live page and state.
+extern c fn Evaluated(web *void, result *void, state *RunPage)
+void as fotone_compat_evaluated {
+    // SAFETY: data remains allocated until the run loop exits.
+    unsafe {
+        printResult(web, result, (*state).Library)
+        printPage(state)
+        if tryScreenshot(state) return
+        loopQuit((*state).Loop)
+    }
+}
+
+fn evaluate(state *RunPage) void {
+    // SAFETY: the callback borrows the live state and its WebKit page.
+    unsafe {
+        const current = *state
+        if current.Evaluating || !current.Finished return
+        const title = property(current.View, cString("title"))
+        if isNull(title) return
+        freeValue(title)
+        (*state).Evaluating = true
+        const address = symbol(current.Library,
+            cString("webkit_web_view_evaluate_javascript"))
+        const call = pointerCast<extern c fn(*void, *const u8, isize,
+            *void, *void, *void, extern c fn(*void, *void, *RunPage) void,
+            *RunPage) void>(address)
+        const none = null<*void>()
+        call(current.View, cString("6*7"), -1, none, none, none,
+            Evaluated, state)
+    }
+}
+
+extern c fn connectSignal(
+    object *void,
+    signal *const u8,
+    callback extern c fn() void,
+    state *RunPage,
+    destroy *void,
+    flags u32
+) usize as g_signal_connect_data
+extern c fn signalDisconnect(object *void, id usize)
+void as g_signal_handler_disconnect
+
+/// SAFETY: GTK supplies a live page and its RunPage context.
+extern c fn TitleChanged(page *void, spec *void, state *RunPage)
+void as fotone_compat_title_changed {
+    evaluate(state)
+}
+
+/// SAFETY: WebKit supplies a live page, load event and RunPage context.
+extern c fn LoadChanged(page *void, event i32, state *RunPage)
+void as fotone_compat_load_changed {
+    output("run load " + format.I64(i64.From(event)) + "\n")
+    if event != 3 return
+    // SAFETY: the RunPage context is live while its load handler is attached.
+    unsafe { (*state).Finished = true }
+    evaluate(state)
+}
+
+/// SAFETY: GLib supplies the live context held by the running main loop.
+extern c fn Timeout(state *RunPage) i32 as fotone_compat_timeout {
+    output("run timeout\n")
+    // SAFETY: this callback owns the timer slot and signals its active loop.
+    unsafe {
+        (*state).Timeout = 0
+        loopQuit((*state).Loop)
+    }
+    0
+}
+
+fn observePage(page *void, state *RunPage) void {
+    // SAFETY: both callbacks match their native signal parameter types.
+    unsafe {
+        const none = null<*void>()
+        const load extern c fn(*void, i32, *RunPage) void = LoadChanged
+        const title extern c fn(*void, *void, *RunPage) void = TitleChanged
+        const loaded = connectSignal(page, cString("load-changed"),
+            pointerCast<extern c fn() void>(load), state, none, 0)
+        const notified = connectSignal(page, cString("notify::title"),
+            pointerCast<extern c fn() void>(title), state, none, 0)
+        (*state).Timeout = timerAfter(30000, Timeout, state)
+        loadHTML(state)
+        loopRun((*state).Loop)
+        signalDisconnect(page, loaded)
+        signalDisconnect(page, notified)
+        if (*state).Timeout != 0 { discard timerRemove((*state).Timeout) }
+        if (*state).Shot != 0 { discard timerRemove((*state).Shot) }
+    }
+}
+
+fn loadHTML(state *RunPage) void {
+    // SAFETY: the native call copies the optional GLib-owned HTML.
+    unsafe {
+        const name = environment(cString("FOTONE_COMPAT_HTML"))
+        const none = null<*void>()
+        var contents = NativeOut { Value = none }
+        if !isNull(name) { discard readFile(name, &contents, none, none) }
+        const html = if isNull(contents.Value) {
+            cString("<title>fotone</title><p>compat</p>")
+        } else { pointerCast<*const u8>(contents.Value) }
+        const load = pointerCast<extern c fn(*void, *const u8, *const u8) void>(
+            symbol((*state).Library, cString("webkit_web_view_load_html")))
+        load((*state).View, html, cString("https://compat.invalid/"))
+        freeValue(contents.Value)
+    }
+}
+
+fn runPage(library *void) i32 {
+    // SAFETY: all native widgets and the event loop belong to this thread.
+    unsafe {
+        const address = symbol(library, cString("webkit_web_view_new"))
+        if isNull(address) return 1
+        gtkStart()
+        const create = pointerCast<extern c fn() *void>(address)
+        const window = gtkCreate()
+        const page = create()
+        setSize(window, 640, 480)
+        output("run widget " + fiText(instanceName(page)) + "\n")
+        gtkAttach(window, page)
+        const state = pointerCast<*RunPage>(contentsAlloc(sizeOf<RunPage>()))
+        *state = RunPage { Library = library View = page
+            Loop = loopNew(null<*void>(), 0) Timeout = 0 Shot = 0
+            Finished = false Evaluating = false }
+        observePage(page, state)
+        gtkClose(window)
+        loopFree((*state).Loop)
+        freeValue(state)
+        return 0
+    }
+}

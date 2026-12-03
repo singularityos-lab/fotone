@@ -24,23 +24,26 @@ fn measurePage(
     cache String,
     warm bool
 ) Report {
-    var output = ""
-    var error = ""
     var status i32 = 0
     const uri = "file://" + dir + "/" + page
-    if !spawnViewer(viewer, uri, cache, &output, &error, &status) {
+    const output = spawnViewer(viewer, uri, cache, &status) else error {
         err(error)
         return .Failed
     }
     const last = lastLine(output)
-    const parsed = json.Parse(last) else {
-        err(page + " exited with " + format.I32(status) + ": " + last)
+    const reportPrefix = page + " exited with " + format.I32(status) + ": "
+    const report = last.Text() else {
+        reportError(reportPrefix, last)
+        return .NoReport
+    }
+    const parsed = json.Parse(report) else {
+        reportError(reportPrefix, last)
         return .NoReport
     }
     match parsed {
         Object(obj): {
-            var report = obj
-            ingest(&metrics, &report, warm)
+            var sample = obj
+            ingest(&metrics, &sample, warm)
             .Done
         }
         _: .Failed

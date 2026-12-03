@@ -1,0 +1,122 @@
+package fotone.im
+
+
+/// GLib GValue, initialized and cleared through GLib.
+struct ImValue {
+    /// Runtime type, or zero before initialization.
+    Kind usize
+    /// First value slot.
+    First u64
+    /// Second value slot.
+    Second u64
+}
+
+/// Native value tuple for the instance and signal parameters.
+struct ImValues {
+    /// Instance.
+    Instance ImValue
+    /// First parameter.
+    First ImValue
+    /// Second parameter.
+    Second ImValue
+}
+
+/// Single property name passed by address to GObject.
+struct ImPropertyName {
+    /// NUL-terminated property name.
+    Name *const u8
+}
+
+extern c fn valueInit(&value ImValue, kind usize) *void as g_value_init
+extern c fn valueInstance(&value ImValue, instance *void)
+void as g_value_init_from_instance
+extern c fn valueUnset(&value ImValue) void as g_value_unset
+extern c fn valueSetInt(&value ImValue, number i32) void as g_value_set_int
+extern c fn valueSetUInt(&value ImValue, number u32) void as g_value_set_uint
+extern c fn valueSetEnum(&value ImValue, number i32) void as g_value_set_enum
+extern c fn valueSetFlags(&value ImValue, number u32) void as g_value_set_flags
+extern c fn valueSetString(&value ImValue, text *const u8)
+void as g_value_set_static_string
+extern c fn valueSetObject(&value ImValue, object *void)
+void as g_value_set_object
+extern c fn wpeViewType() usize as wpe_view_get_type
+extern c fn purposeType() usize as gtk_input_purpose_get_type
+extern c fn hintType() usize as gtk_input_hints_get_type
+extern c fn setProperty(object *void, name *const u8, &value ImValue)
+void as g_object_set_property
+extern c fn freezeNotify(object *void) void as g_object_freeze_notify
+extern c fn thawNotify(object *void) void as g_object_thaw_notify
+extern c fn newObject(
+    kind usize,
+    count u32,
+    &name ImPropertyName,
+    &value ImValue
+) *void as g_object_new_with_properties
+extern c fn addWeak(object *void, slot **void)
+void as g_object_add_weak_pointer
+extern c fn removeWeak(object *void, slot **void)
+void as g_object_remove_weak_pointer
+extern c fn disconnectMatched(
+    object *void,
+    mask u32,
+    id u32,
+    detail u32,
+    closure *void,
+    callback *void,
+    data *void
+) u32 as g_signal_handlers_disconnect_matched
+
+fn emptyValue() ImValue {
+    ImValue { Kind = 0 First = 0 Second = 0 }
+}
+
+fn createContext(kind usize, owner *void) *void {
+    // SAFETY: the initialized value retains the view during construction.
+    unsafe {
+        var name = ImPropertyName { Name = cString("view") }
+        var value = emptyValue()
+        discard valueInit(&value, wpeViewType())
+        valueSetObject(&value, owner)
+        const context = newObject(kind, 1, &name, &value)
+        valueUnset(&value)
+        return context
+    }
+}
+
+fn watchWidget(state *State, active bool) void {
+    // SAFETY: state is live while GLib holds the weak pointer slot.
+    unsafe {
+        const widget = (*state).Widget
+        const slot = pointerCast<**void>(pointerCast<*u8>(state) +
+            sizeOf<*void>())
+        if active { addWeak(widget, slot) }
+        else { removeWeak(widget, slot) }
+    }
+}
+
+fn disconnectGtk(gtk *void, context *void) void {
+    // SAFETY: the match data is the context passed to each GTK handler.
+    unsafe {
+        const none = null<*void>()
+        discard disconnectMatched(gtk, 16, 0, 0, none, none, context)
+    }
+}
+
+fn setPurpose(gtk *void, purpose u32, hints u32) void {
+    // SAFETY: the enum and flags types match the live GTK properties.
+    unsafe {
+        const number = i32.From(purpose) else { panic("invalid input purpose") }
+        var purposeValue = emptyValue()
+        var hintValue = emptyValue()
+        discard valueInit(&purposeValue, purposeType())
+        discard valueInit(&hintValue, hintType())
+        valueSetEnum(&purposeValue, number)
+        valueSetFlags(&hintValue, hints)
+        freezeNotify(gtk)
+        setProperty(gtk, cString("input-purpose"), &purposeValue)
+        setProperty(gtk, cString("input-hints"), &hintValue)
+        thawNotify(gtk)
+        valueUnset(&hintValue)
+        valueUnset(&purposeValue)
+    }
+}

@@ -1,0 +1,100 @@
+package fotone.webview
+
+fn isRegexPunctuation(byte u8) bool {
+    const punctuation [12]u8 = [46, 43, 63, 40, 41, 91, 93, 123, 125,
+        36, 124, 92]
+    for literal in punctuation {
+        if byte == literal return true
+    }
+    false
+}
+
+fn writeRuleEscape(out *void, byte u8) void {
+    // SAFETY: the caller passes only supported ASCII.
+    unsafe {
+        // The extra slash belongs to the outer JSON string.
+        discard devtoolsAppendBytes(out, cString("\\\\"), -1)
+        if byte == 92 {
+            discard devtoolsAppendBytes(out, cString("\\\\"), -1)
+        } else {
+            const literal = i8.From(byte) else { return }
+            discard devtoolsAppendChar(out, literal)
+        }
+    }
+}
+
+fn writeRuleCharacter(out *void, byte u8, terminalSeparator bool) bool {
+    if byte < 32 || byte >= 128 return false
+    // SAFETY: all strings and the appended single ASCII byte are valid.
+    unsafe {
+        if byte == 42 {
+            discard devtoolsAppendBytes(out, cString(".*"), -1)
+            return true
+        }
+        if byte == 94 {
+            const separator = if terminalSeparator {
+                cString("([^a-zA-Z0-9_.%-].*)?$")
+            } else { cString("[^a-zA-Z0-9_.%-]") }
+            discard devtoolsAppendBytes(out, separator, -1)
+            return true
+        }
+        if byte == 34 {
+            discard devtoolsAppendBytes(out, cString("\\\""), -1)
+            return true
+        }
+        if isRegexPunctuation(byte) { writeRuleEscape(out, byte) }
+        else {
+            const literal = i8.From(byte) else { return false }
+            discard devtoolsAppendChar(out, literal)
+        }
+        return true
+    }
+}
+
+fn writeRuleStart(out *void, filter *const u8, length usize) usize {
+    // SAFETY: the first byte is readable; the second is checked separately.
+    unsafe {
+        if *filter != 124 return 0
+        if length >= 2 && *(filter + 1) == 124 {
+            const prefix = cString("^[a-z][a-z0-9+.-]*://([^/?#]*\\\\.)?")
+            discard devtoolsAppendBytes(out, prefix, -1)
+            return 2
+        }
+        discard devtoolsAppendBytes(out, cString("^"), -1)
+        return 1
+    }
+}
+
+fn writeRuleBody(out *void, filter *const u8, start usize, end usize) bool {
+    // SAFETY: each byte in the half-open interval belongs to the input.
+    unsafe {
+        var index = start
+        while index < end {
+            if !writeRuleCharacter(out, *(filter + index), false) return false
+            index += 1
+        }
+        return true
+    }
+}
+
+/// Append the JSON-escaped WebKit pattern for a DNR URL filter.
+/// SAFETY: filter borrows length bytes and out is a writable GString.
+extern c fn WriteRulePattern(out *void, filter *const u8, length usize)
+bool as fotone_rule_pattern {
+    // SAFETY: an empty input is handled before any pointer is read.
+    unsafe {
+        if length == 0 {
+            discard devtoolsAppendBytes(out, cString(".*"), -1)
+            return true
+        }
+        const start = writeRuleStart(out, filter, length)
+        if start == length return true
+        const last = *(filter + (length - 1))
+        if !writeRuleBody(out, filter, start, length - 1) return false
+        if last == 124 {
+            discard devtoolsAppendBytes(out, cString("$"), -1)
+            return true
+        }
+        return writeRuleCharacter(out, last, true)
+    }
+}

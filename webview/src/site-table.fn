@@ -1,0 +1,230 @@
+package fotone.webview
+
+import std.text as text
+
+/// One configured website exception and its owned GLib entries.
+struct SiteRule {
+    /// Stable source table and line index.
+    ID usize
+    /// Optional autoplay override.
+    Autoplay i32
+    /// Optional terminated user agent override.
+    Agent *u8
+    /// Owned list of explicit byte spans.
+    Domains *PointerArray
+    /// Owned list of native settings properties.
+    Settings *PointerArray
+}
+
+/// A domain with an explicit length.
+struct SiteDomain {
+    /// Owned UTF-8 bytes.
+    Data *u8
+    /// Number of bytes in the original rule.
+    Length usize
+}
+
+/// One named setting to apply to WebKitSettings.
+struct SiteProperty {
+    /// Owned property name.
+    Name *u8
+    /// Expected GType of the property.
+    Kind usize
+    /// Boolean or unsigned number.
+    Number u32
+    /// Owned string for string-valued properties.
+    Data *u8
+}
+
+/// Process-lifetime configuration cached on the WebKitSettings type.
+struct SiteTable {
+    /// Owned ordered rules shared by the UI thread.
+    Rules *PointerArray
+    /// Whether file discovery has already run.
+    Loaded bool
+}
+
+extern c fn siteConfigHome() *const u8 as g_get_user_config_dir
+
+/// Release an owned configured domain.
+/// SAFETY: item is an initialized SiteDomain allocated by GLib.
+extern c fn ReleaseSiteDomain(item *void) void as fotone_release_site_domain {
+    // SAFETY: the domain owns its byte buffer.
+    unsafe {
+        nativeFree((*pointerCast<*SiteDomain>(item)).Data)
+        nativeFree(item)
+    }
+}
+
+/// Release an owned property override.
+/// SAFETY: item is an initialized SiteProperty allocated by GLib.
+extern c fn ReleaseSiteProperty(item *void) void
+as fotone_release_site_property {
+    // SAFETY: the property owns its name and optional value.
+    unsafe {
+        const property = pointerCast<*SiteProperty>(item)
+        nativeFree((*property).Name)
+        nativeFree((*property).Data)
+        nativeFree(item)
+    }
+}
+
+/// Release a rule and its nested allocations.
+/// SAFETY: item is an initialized SiteRule allocated by GLib.
+extern c fn ReleaseSiteRule(item *void) void as fotone_release_site_rule {
+    // SAFETY: the rule owns both arrays and the optional agent.
+    unsafe {
+        const site = pointerCast<*SiteRule>(item)
+        nativeFree((*site).Agent)
+        ruleArrayFree((*site).Domains)
+        ruleArrayFree((*site).Settings)
+        nativeFree(item)
+    }
+}
+
+fn addSite(rules *PointerArray, id usize, autoplay i32) *SiteRule {
+    // SAFETY: GLib allocation is aligned and retained by the rule array.
+    unsafe {
+        const item = nativeAllocate(sizeOf<SiteRule>())
+        const site = pointerCast<*SiteRule>(item)
+        *site = SiteRule { ID = id Autoplay = autoplay Agent = null<*u8>()
+            Domains = ruleArray(ReleaseSiteDomain)
+            Settings = ruleArray(ReleaseSiteProperty) }
+        ptrArrayAdd(rules, item)
+        return site
+    }
+}
+
+fn addDomain(site *SiteRule, name String) void {
+    // SAFETY: the rule array owns the initialized domain record.
+    unsafe {
+        const item = nativeAllocate(sizeOf<SiteDomain>())
+        *pointerCast<*SiteDomain>(item) = SiteDomain {
+            Data = copyNativeBuffer(name)
+            Length = usize.From(text.ByteLen(name))
+        }
+        ptrArrayAdd((*site).Domains, item)
+    }
+}
+
+fn setAgent(site *SiteRule, agent String) void {
+    // SAFETY: the newly populated rule owns the copied native string.
+    unsafe { (*site).Agent = copyNativeBuffer(agent) }
+}
+
+fn addProperty(site *SiteRule, property SiteProperty) void {
+    // SAFETY: the rule array takes ownership of the copied record.
+    unsafe {
+        const item = nativeAllocate(sizeOf<SiteProperty>())
+        *pointerCast<*SiteProperty>(item) = property
+        ptrArrayAdd((*site).Settings, item)
+    }
+}
+
+fn addBool(site *SiteRule, name String, value bool) void {
+    const number u32 = if value { 1 } else { 0 }
+    // SAFETY: this record uses a null pointer for the unused text field.
+    unsafe {
+        addProperty(site, SiteProperty { Name = copyNativeBuffer(name)
+            Kind = 20 Number = number Data = null<*u8>() })
+    }
+}
+
+fn addUint(site *SiteRule, name String, value u32) void {
+    // SAFETY: this record uses a null pointer for the unused text field.
+    unsafe {
+        addProperty(site, SiteProperty { Name = copyNativeBuffer(name)
+            Kind = 28 Number = value Data = null<*u8>() })
+    }
+}
+
+fn addString(site *SiteRule, name String, value String) void {
+    addProperty(site, SiteProperty { Name = copyNativeBuffer(name)
+        Kind = 64 Number = 0 Data = copyNativeBuffer(value) })
+}
+
+fn matchesSite(site *SiteRule, host *const u8, length usize) bool {
+    // SAFETY: the live rule contains only initialized domain records.
+    unsafe {
+        const domains = (*site).Domains
+        const count = ptrArrayLength(domains)
+        var index usize = 0
+        while index < count {
+            const item = ptrArrayAt(domains, index)
+            const rule = *pointerCast<*SiteDomain>(item)
+            if matchesDomain(rule.Data, rule.Length, host, length) {
+                return true
+            }
+            index += 1
+        }
+    }
+    false
+}
+
+fn siteID(site *SiteRule) usize {
+    if isNull(site) return 0
+    // SAFETY: the non-null rule came from the live table.
+    unsafe { return (*site).ID }
+}
+
+fn readSiteFile(rules *PointerArray, path *const u8, table usize) bool {
+    // SAFETY: GLib returns an owned byte span and validates its exact size.
+    unsafe {
+        const none = null<*void>()
+        var input = DevtoolsText { Data = null<*u8>() }
+        var length usize = 0
+        if devtoolsRead(path, &input, &length, none) == 0 return false
+        var loaded = false
+        if length == 0 || nativeValidUTF8(input.Data, length, none) != 0 {
+            const arch = if widevineArm64() { "aarch64" } else { "x86_64" }
+            loaded = loadSiteTable(rules, copyNativeText(input.Data, length),
+                table, arch)
+        }
+        nativeFree(input.Data)
+        return loaded
+    }
+}
+
+fn discoverSiteRules(rules *PointerArray) void {
+    // SAFETY: GLib retains the environment string and directory vector.
+    unsafe {
+        const override = devtoolsEnvironment(cString("FOTONE_SITE_EXCEPTIONS"))
+        if !isNull(override) {
+            discard readSiteFile(rules, override, 0)
+            return
+        }
+        const file = cString("site-exceptions.json")
+        const app = cString("fotone")
+        const user = nativePath(siteConfigHome(), app, file)
+        var table usize = if readSiteFile(rules, user, 0) { 1 } else { 0 }
+        nativeFree(user)
+        var dirs = devtoolsSystemData()
+        while !isNull((*dirs).Path) && table < 8 {
+            const path = nativePath((*dirs).Path, app, file)
+            if readSiteFile(rules, path, table) { table += 1 }
+            nativeFree(path)
+            dirs += 1
+        }
+    }
+}
+
+fn configuredSiteRules() *PointerArray {
+    // SAFETY: WebView navigation accesses this type data on the UI thread.
+    unsafe {
+        const kind = siteSettingsType()
+        const key = authnKey(cString("fotone-site-table"))
+        var state = pointerCast<*SiteTable>(permissionData(kind, key))
+        if isNull(state) {
+            const data = nativeAllocate(sizeOf<SiteTable>())
+            state = pointerCast<*SiteTable>(data)
+            *state = SiteTable { Rules = ruleArray(ReleaseSiteRule)
+                Loaded = false }
+            permissionSetData(kind, key, data)
+        }
+        if !(*state).Loaded {
+            (*state).Loaded = true
+            discoverSiteRules((*state).Rules)
+        }
+        return (*state).Rules
+    }
+}

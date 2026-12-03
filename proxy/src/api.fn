@@ -1,0 +1,1487 @@
+package fotone.proxy
+
+/// Forward the download get web view operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyDownloadGetWebView(
+    download *void
+) *void as webkit_download_get_web_view {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_download_get_web_view"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return engineWrap(call(download))
+    }
+}
+
+/// Forward the find controller get web view operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyFindControllerGetWebView(
+    findController *void
+) *void as webkit_find_controller_get_web_view {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_find_controller_get_web_view"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return engineWrap(call(findController))
+    }
+}
+
+/// Forward the uri scheme request get web view operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyUriSchemeRequestGetWebView(
+    request *void
+) *void as webkit_uri_scheme_request_get_web_view {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_uri_scheme_request_get_web_view"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return engineWrap(call(request))
+    }
+}
+
+/// Forward the web view call async javascript function operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewCallAsyncJavascriptFunction(
+    webView *void,
+    body *const u8,
+    length isize,
+    arguments *void,
+    worldName *const u8,
+    sourceUri *const u8,
+    cancellable *void,
+    nativeCallback extern c fn(*void, *void, *void) void,
+    userData *void
+) void as webkit_web_view_call_async_javascript_function {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        var completion = nativeCallback
+        var userContext = userData
+        if !isNull(nativeCallback) {
+            userContext = wrapEngineAsync(nativeCallback, userData, web)
+            completion = engineAsyncDone
+        }
+        const address = engineSymbol(cString(
+            "webkit_web_view_call_async_javascript_function"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8, isize, *void, *const u8, *const u8, *void,
+            extern c fn(*void, *void, *void) void, *void
+        ) void>(address)
+        call(web, body, length, arguments, worldName, sourceUri,
+            cancellable, completion, userContext)
+    }
+}
+
+/// Forward the web view call async javascript function finish operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewCallAsyncJavascriptFunctionFinish(
+    webView *void,
+    nativeResult *void,
+    error *void
+) *void as webkit_web_view_call_async_javascript_function_finish {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_call_async_javascript_function_finish"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *void
+        ) *void>(address)
+        return call(web, nativeResult, error)
+    }
+}
+
+/// Forward the web view can execute editing command operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewCanExecuteEditingCommand(
+    webView *void,
+    command *const u8,
+    cancellable *void,
+    nativeCallback extern c fn(*void, *void, *void) void,
+    userData *void
+) void as webkit_web_view_can_execute_editing_command {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        var completion = nativeCallback
+        var userContext = userData
+        if !isNull(nativeCallback) {
+            userContext = wrapEngineAsync(nativeCallback, userData, web)
+            completion = engineAsyncDone
+        }
+        const address = engineSymbol(cString(
+            "webkit_web_view_can_execute_editing_command"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8, *void, extern c fn(*void, *void, *void) void,
+            *void
+        ) void>(address)
+        call(web, command, cancellable, completion, userContext)
+    }
+}
+
+/// Forward the web view can execute editing command finish operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewCanExecuteEditingCommandFinish(
+    webView *void,
+    nativeResult *void,
+    error *void
+) i32 as webkit_web_view_can_execute_editing_command_finish {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_can_execute_editing_command_finish"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *void
+        ) i32>(address)
+        return call(web, nativeResult, error)
+    }
+}
+
+/// Forward the web view can go back operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewCanGoBack(
+    webView *void
+) i32 as webkit_web_view_can_go_back {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_can_go_back"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) i32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view can go forward operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewCanGoForward(
+    webView *void
+) i32 as webkit_web_view_can_go_forward {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_can_go_forward"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) i32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view can show mime type operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewCanShowMimeType(
+    webView *void,
+    mimeType *const u8
+) i32 as webkit_web_view_can_show_mime_type {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_can_show_mime_type"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8
+        ) i32>(address)
+        return call(web, mimeType)
+    }
+}
+
+/// Forward the web view download uri operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewDownloadUri(
+    webView *void,
+    uri *const u8
+) *void as webkit_web_view_download_uri {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_download_uri"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8
+        ) *void>(address)
+        return call(web, uri)
+    }
+}
+
+/// Forward the web view evaluate javascript operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewEvaluateJavascript(
+    webView *void,
+    script *const u8,
+    length isize,
+    worldName *const u8,
+    sourceUri *const u8,
+    cancellable *void,
+    nativeCallback extern c fn(*void, *void, *void) void,
+    userData *void
+) void as webkit_web_view_evaluate_javascript {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        var completion = nativeCallback
+        var userContext = userData
+        if !isNull(nativeCallback) {
+            userContext = wrapEngineAsync(nativeCallback, userData, web)
+            completion = engineAsyncDone
+        }
+        const address = engineSymbol(cString(
+            "webkit_web_view_evaluate_javascript"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8, isize, *const u8, *const u8, *void,
+            extern c fn(*void, *void, *void) void, *void
+        ) void>(address)
+        call(web, script, length, worldName, sourceUri, cancellable,
+            completion, userContext)
+    }
+}
+
+/// Forward the web view evaluate javascript finish operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewEvaluateJavascriptFinish(
+    webView *void,
+    nativeResult *void,
+    error *void
+) *void as webkit_web_view_evaluate_javascript_finish {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_evaluate_javascript_finish"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *void
+        ) *void>(address)
+        return call(web, nativeResult, error)
+    }
+}
+
+/// Forward the web view execute editing command operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewExecuteEditingCommand(
+    webView *void,
+    command *const u8
+) void as webkit_web_view_execute_editing_command {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_execute_editing_command"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8
+        ) void>(address)
+        call(web, command)
+    }
+}
+
+/// Forward the web view execute editing command with argument operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewExecuteEditingCommandWithArgument(
+    webView *void,
+    command *const u8,
+    argument *const u8
+) void as webkit_web_view_execute_editing_command_with_argument {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_execute_editing_command_with_argument"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8, *const u8
+        ) void>(address)
+        call(web, command, argument)
+    }
+}
+
+/// Forward the web view get automation presentation type operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetAutomationPresentationType(
+    webView *void
+) u32 as webkit_web_view_get_automation_presentation_type {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_automation_presentation_type"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) u32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get back forward list operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetBackForwardList(
+    webView *void
+) *void as webkit_web_view_get_back_forward_list {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_back_forward_list"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get camera capture state operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetCameraCaptureState(
+    webView *void
+) u32 as webkit_web_view_get_camera_capture_state {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_camera_capture_state"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) u32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get context operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetContext(
+    webView *void
+) *void as webkit_web_view_get_context {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_context"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get custom charset operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetCustomCharset(
+    webView *void
+) *const u8 as webkit_web_view_get_custom_charset {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_custom_charset"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *const u8>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get default content security policy operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetDefaultContentSecurityPolicy(
+    webView *void
+) *const u8 as webkit_web_view_get_default_content_security_policy {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_default_content_security_policy"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *const u8>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get display capture state operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetDisplayCaptureState(
+    webView *void
+) u32 as webkit_web_view_get_display_capture_state {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_display_capture_state"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) u32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get editor state operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetEditorState(
+    webView *void
+) *void as webkit_web_view_get_editor_state {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_editor_state"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get estimated load progress operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetEstimatedLoadProgress(
+    webView *void
+) f64 as webkit_web_view_get_estimated_load_progress {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_estimated_load_progress"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) f64>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get find controller operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetFindController(
+    webView *void
+) *void as webkit_web_view_get_find_controller {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_find_controller"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get input method context operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetInputMethodContext(
+    webView *void
+) *void as webkit_web_view_get_input_method_context {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_input_method_context"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get is muted operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetIsMuted(
+    webView *void
+) i32 as webkit_web_view_get_is_muted {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_is_muted"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) i32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get is web process responsive operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetIsWebProcessResponsive(
+    webView *void
+) i32 as webkit_web_view_get_is_web_process_responsive {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_is_web_process_responsive"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) i32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get main resource operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetMainResource(
+    webView *void
+) *void as webkit_web_view_get_main_resource {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_main_resource"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get microphone capture state operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetMicrophoneCaptureState(
+    webView *void
+) u32 as webkit_web_view_get_microphone_capture_state {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_microphone_capture_state"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) u32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get network session operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetNetworkSession(
+    webView *void
+) *void as webkit_web_view_get_network_session {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_network_session"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get page id operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetPageId(
+    webView *void
+) u64 as webkit_web_view_get_page_id {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_page_id"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) u64>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get session state operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetSessionState(
+    webView *void
+) *void as webkit_web_view_get_session_state {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_session_state"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get settings operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetSettings(
+    webView *void
+) *void as webkit_web_view_get_settings {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_settings"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get snapshot operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetSnapshot(
+    webView *void,
+    region u32,
+    options u32,
+    cancellable *void,
+    nativeCallback extern c fn(*void, *void, *void) void,
+    userData *void
+) void as webkit_web_view_get_snapshot {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        var completion = nativeCallback
+        var userContext = userData
+        if !isNull(nativeCallback) {
+            userContext = wrapEngineAsync(nativeCallback, userData, web)
+            completion = engineAsyncDone
+        }
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_snapshot"))
+        const call = pointerCast<extern c fn(
+            *void, u32, u32, *void, extern c fn(*void, *void, *void) void,
+            *void
+        ) void>(address)
+        call(web, region, options, cancellable, completion, userContext)
+    }
+}
+
+/// Forward the web view get title operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetTitle(
+    webView *void
+) *const u8 as webkit_web_view_get_title {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_title"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *const u8>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get tls info operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetTlsInfo(
+    webView *void,
+    certificate *void,
+    errors *void
+) i32 as webkit_web_view_get_tls_info {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_tls_info"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *void
+        ) i32>(address)
+        return call(web, certificate, errors)
+    }
+}
+
+/// Forward the web view get uri operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetUri(
+    webView *void
+) *const u8 as webkit_web_view_get_uri {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_uri"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *const u8>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get user content manager operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetUserContentManager(
+    webView *void
+) *void as webkit_web_view_get_user_content_manager {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_user_content_manager"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get web extension mode operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetWebExtensionMode(
+    webView *void
+) u32 as webkit_web_view_get_web_extension_mode {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_web_extension_mode"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) u32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get website policies operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetWebsitePolicies(
+    webView *void
+) *void as webkit_web_view_get_website_policies {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_website_policies"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get window properties operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetWindowProperties(
+    webView *void
+) *void as webkit_web_view_get_window_properties {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_window_properties"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view get zoom level operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGetZoomLevel(
+    webView *void
+) f64 as webkit_web_view_get_zoom_level {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_zoom_level"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) f64>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view go back operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGoBack(
+    webView *void
+) void as webkit_web_view_go_back {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_go_back"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) void>(address)
+        call(web)
+    }
+}
+
+/// Forward the web view go forward operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGoForward(
+    webView *void
+) void as webkit_web_view_go_forward {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_go_forward"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) void>(address)
+        call(web)
+    }
+}
+
+/// Forward the web view go to back forward list item operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewGoToBackForwardListItem(
+    webView *void,
+    listItem *void
+) void as webkit_web_view_go_to_back_forward_list_item {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_go_to_back_forward_list_item"))
+        const call = pointerCast<extern c fn(
+            *void, *void
+        ) void>(address)
+        call(web, listItem)
+    }
+}
+
+/// Forward the web view is controlled by automation operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewIsControlledByAutomation(
+    webView *void
+) i32 as webkit_web_view_is_controlled_by_automation {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_is_controlled_by_automation"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) i32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view is editable operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewIsEditable(
+    webView *void
+) i32 as webkit_web_view_is_editable {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_is_editable"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) i32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view is immersive mode enabled operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewIsImmersiveModeEnabled(
+    webView *void
+) i32 as webkit_web_view_is_immersive_mode_enabled {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_is_immersive_mode_enabled"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) i32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view is loading operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewIsLoading(
+    webView *void
+) i32 as webkit_web_view_is_loading {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_is_loading"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) i32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view is playing audio operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewIsPlayingAudio(
+    webView *void
+) i32 as webkit_web_view_is_playing_audio {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_is_playing_audio"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) i32>(address)
+        return call(web)
+    }
+}
+
+/// Forward the web view leave immersive mode operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewLeaveImmersiveMode(
+    webView *void
+) void as webkit_web_view_leave_immersive_mode {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_leave_immersive_mode"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) void>(address)
+        call(web)
+    }
+}
+
+/// Forward the web view load alternate html operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewLoadAlternateHtml(
+    webView *void,
+    content *const u8,
+    contentUri *const u8,
+    baseUri *const u8
+) void as webkit_web_view_load_alternate_html {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_load_alternate_html"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8, *const u8, *const u8
+        ) void>(address)
+        call(web, content, contentUri, baseUri)
+    }
+}
+
+/// Forward the web view load bytes operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewLoadBytes(
+    webView *void,
+    bytes *void,
+    mimeType *const u8,
+    encoding *const u8,
+    baseUri *const u8
+) void as webkit_web_view_load_bytes {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_load_bytes"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *const u8, *const u8, *const u8
+        ) void>(address)
+        call(web, bytes, mimeType, encoding, baseUri)
+    }
+}
+
+/// Forward the web view load html operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewLoadHtml(
+    webView *void,
+    content *const u8,
+    baseUri *const u8
+) void as webkit_web_view_load_html {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_load_html"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8, *const u8
+        ) void>(address)
+        call(web, content, baseUri)
+    }
+}
+
+/// Forward the web view load plain text operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewLoadPlainText(
+    webView *void,
+    plainText *const u8
+) void as webkit_web_view_load_plain_text {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_load_plain_text"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8
+        ) void>(address)
+        call(web, plainText)
+    }
+}
+
+/// Forward the web view load request operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewLoadRequest(
+    webView *void,
+    request *void
+) void as webkit_web_view_load_request {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_load_request"))
+        const call = pointerCast<extern c fn(
+            *void, *void
+        ) void>(address)
+        call(web, request)
+    }
+}
+
+/// Forward the web view load uri operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewLoadUri(
+    webView *void,
+    uri *const u8
+) void as webkit_web_view_load_uri {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_load_uri"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8
+        ) void>(address)
+        call(web, uri)
+    }
+}
+
+/// Forward the web view reload operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewReload(
+    webView *void
+) void as webkit_web_view_reload {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_reload"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) void>(address)
+        call(web)
+    }
+}
+
+/// Forward the web view reload bypass cache operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewReloadBypassCache(
+    webView *void
+) void as webkit_web_view_reload_bypass_cache {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_reload_bypass_cache"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) void>(address)
+        call(web)
+    }
+}
+
+/// Forward the web view restore session state operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewRestoreSessionState(
+    webView *void,
+    nativeState *void
+) void as webkit_web_view_restore_session_state {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_restore_session_state"))
+        const call = pointerCast<extern c fn(
+            *void, *void
+        ) void>(address)
+        call(web, nativeState)
+    }
+}
+
+/// Forward the web view save operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSave(
+    webView *void,
+    saveMode u32,
+    cancellable *void,
+    nativeCallback extern c fn(*void, *void, *void) void,
+    userData *void
+) void as webkit_web_view_save {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        var completion = nativeCallback
+        var userContext = userData
+        if !isNull(nativeCallback) {
+            userContext = wrapEngineAsync(nativeCallback, userData, web)
+            completion = engineAsyncDone
+        }
+        const address = engineSymbol(cString(
+            "webkit_web_view_save"))
+        const call = pointerCast<extern c fn(
+            *void, u32, *void, extern c fn(*void, *void, *void) void, *void
+        ) void>(address)
+        call(web, saveMode, cancellable, completion, userContext)
+    }
+}
+
+/// Forward the web view save finish operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSaveFinish(
+    webView *void,
+    nativeResult *void,
+    error *void
+) *void as webkit_web_view_save_finish {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_save_finish"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *void
+        ) *void>(address)
+        return call(web, nativeResult, error)
+    }
+}
+
+/// Forward the web view save to file operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSaveToFile(
+    webView *void,
+    file *void,
+    saveMode u32,
+    cancellable *void,
+    nativeCallback extern c fn(*void, *void, *void) void,
+    userData *void
+) void as webkit_web_view_save_to_file {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        var completion = nativeCallback
+        var userContext = userData
+        if !isNull(nativeCallback) {
+            userContext = wrapEngineAsync(nativeCallback, userData, web)
+            completion = engineAsyncDone
+        }
+        const address = engineSymbol(cString(
+            "webkit_web_view_save_to_file"))
+        const call = pointerCast<extern c fn(
+            *void, *void, u32, *void, extern c fn(*void, *void, *void) void,
+            *void
+        ) void>(address)
+        call(web, file, saveMode, cancellable, completion, userContext)
+    }
+}
+
+/// Forward the web view save to file finish operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSaveToFileFinish(
+    webView *void,
+    nativeResult *void,
+    error *void
+) i32 as webkit_web_view_save_to_file_finish {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_save_to_file_finish"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *void
+        ) i32>(address)
+        return call(web, nativeResult, error)
+    }
+}
+
+/// Forward the web view send message to page operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSendMessageToPage(
+    webView *void,
+    message *void,
+    cancellable *void,
+    nativeCallback extern c fn(*void, *void, *void) void,
+    userData *void
+) void as webkit_web_view_send_message_to_page {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        var completion = nativeCallback
+        var userContext = userData
+        if !isNull(nativeCallback) {
+            userContext = wrapEngineAsync(nativeCallback, userData, web)
+            completion = engineAsyncDone
+        }
+        const address = engineSymbol(cString(
+            "webkit_web_view_send_message_to_page"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *void, extern c fn(*void, *void, *void) void, *void
+        ) void>(address)
+        call(web, message, cancellable, completion, userContext)
+    }
+}
+
+/// Forward the web view send message to page finish operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSendMessageToPageFinish(
+    webView *void,
+    nativeResult *void,
+    error *void
+) *void as webkit_web_view_send_message_to_page_finish {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_send_message_to_page_finish"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *void
+        ) *void>(address)
+        return call(web, nativeResult, error)
+    }
+}
+
+/// Forward the web view set camera capture state operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSetCameraCaptureState(
+    webView *void,
+    nativeState u32
+) void as webkit_web_view_set_camera_capture_state {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_camera_capture_state"))
+        const call = pointerCast<extern c fn(
+            *void, u32
+        ) void>(address)
+        call(web, nativeState)
+    }
+}
+
+/// Forward the web view set cors allowlist operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSetCorsAllowlist(
+    webView *void,
+    allowlist *const *const u8
+) void as webkit_web_view_set_cors_allowlist {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_cors_allowlist"))
+        const call = pointerCast<extern c fn(
+            *void, *const *const u8
+        ) void>(address)
+        call(web, allowlist)
+    }
+}
+
+/// Forward the web view set custom charset operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSetCustomCharset(
+    webView *void,
+    charset *const u8
+) void as webkit_web_view_set_custom_charset {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_custom_charset"))
+        const call = pointerCast<extern c fn(
+            *void, *const u8
+        ) void>(address)
+        call(web, charset)
+    }
+}
+
+/// Forward the web view set display capture state operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSetDisplayCaptureState(
+    webView *void,
+    nativeState u32
+) void as webkit_web_view_set_display_capture_state {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_display_capture_state"))
+        const call = pointerCast<extern c fn(
+            *void, u32
+        ) void>(address)
+        call(web, nativeState)
+    }
+}
+
+/// Forward the web view set editable operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSetEditable(
+    webView *void,
+    editable i32
+) void as webkit_web_view_set_editable {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_editable"))
+        const call = pointerCast<extern c fn(
+            *void, i32
+        ) void>(address)
+        call(web, editable)
+    }
+}
+
+/// Forward the web view set input method context operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSetInputMethodContext(
+    webView *void,
+    nativeContext *void
+) void as webkit_web_view_set_input_method_context {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_input_method_context"))
+        const call = pointerCast<extern c fn(
+            *void, *void
+        ) void>(address)
+        call(web, nativeContext)
+    }
+}
+
+/// Forward the web view set is muted operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSetIsMuted(
+    webView *void,
+    muted i32
+) void as webkit_web_view_set_is_muted {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_is_muted"))
+        const call = pointerCast<extern c fn(
+            *void, i32
+        ) void>(address)
+        call(web, muted)
+    }
+}
+
+/// Forward the web view set microphone capture state operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSetMicrophoneCaptureState(
+    webView *void,
+    nativeState u32
+) void as webkit_web_view_set_microphone_capture_state {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_microphone_capture_state"))
+        const call = pointerCast<extern c fn(
+            *void, u32
+        ) void>(address)
+        call(web, nativeState)
+    }
+}
+
+/// Forward the web view set settings operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSetSettings(
+    webView *void,
+    settings *void
+) void as webkit_web_view_set_settings {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_settings"))
+        const call = pointerCast<extern c fn(
+            *void, *void
+        ) void>(address)
+        call(web, settings)
+    }
+}
+
+/// Forward the web view set zoom level operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewSetZoomLevel(
+    webView *void,
+    zoomLevel f64
+) void as webkit_web_view_set_zoom_level {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_zoom_level"))
+        const call = pointerCast<extern c fn(
+            *void, f64
+        ) void>(address)
+        call(web, zoomLevel)
+    }
+}
+
+/// Forward the web view stop loading operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewStopLoading(
+    webView *void
+) void as webkit_web_view_stop_loading {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_stop_loading"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) void>(address)
+        call(web)
+    }
+}
+
+/// Forward the web view terminate web process operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewTerminateWebProcess(
+    webView *void
+) void as webkit_web_view_terminate_web_process {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_terminate_web_process"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) void>(address)
+        call(web)
+    }
+}
+
+/// Forward the web view try close operation.
+/// SAFETY: all native pointers follow the WebKit API contract.
+extern c fn ProxyWebViewTryClose(
+    webView *void
+) void as webkit_web_view_try_close {
+    // SAFETY: the versioned symbol uses the matching WPE signature.
+    unsafe {
+        const web = engineUnwrap(webView)
+        const address = engineSymbol(cString(
+            "webkit_web_view_try_close"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) void>(address)
+        call(web)
+    }
+}

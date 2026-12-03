@@ -1,0 +1,156 @@
+package fotone.ocdm
+
+/// The selected content-decryption backend and optional certificate.
+@layout(c)
+struct OcdmSystem {
+    /// ClearKey is zero and Widevine is one.
+    Kind u32
+    /// Optional owned server certificate.
+    Certificate *u8
+    /// Size of the certificate.
+    CertificateSize usize
+}
+
+extern c fn allocateOcdm(bytes usize) *void as g_try_malloc
+extern c fn zeroOcdm(bytes usize) *void as g_try_malloc0
+extern c fn copyOcdm(out *void, input *const void, size usize) *void as memcpy
+extern c fn asciiPrefix(left *const u8, right *const u8, count usize) i32
+    as g_ascii_strncasecmp
+
+fn stringLength(value *const u8) usize {
+    // SAFETY: value is a readable NUL-terminated native string.
+    unsafe {
+        var count usize = 0
+        while *(value + count) != 0 { count += 1 }
+        return count
+    }
+}
+
+fn systemKind(key *const u8) i32 {
+    if isNull(key) return -1
+    // SAFETY: the C caller supplies a NUL-terminated key system name.
+    unsafe {
+        const name = match nativeText(key, stringLength(key)) {
+            Some(value): value
+            None: { return -1 }
+        }
+        if name == "org.w3.clearkey" return 0
+        if name == "com.widevine.alpha" && WidevineAvailable() return 1
+        return -1
+    }
+}
+
+fn mimeEnd(mime *const u8, size usize) usize {
+    // SAFETY: size covers the complete native MIME string.
+    unsafe {
+        var end usize = 0
+        while end < size && *(mime + end) != 59 { end += 1 }
+        while end != 0 && *(mime + end - 1) == 32 { end -= 1 }
+        return end
+    }
+}
+
+fn mimeIs(mime *const u8, size usize, known *const u8) bool {
+    size == stringLength(known) && asciiPrefix(mime, known, size) == 0
+}
+
+fn knownVideo(mime *const u8, size usize) bool {
+    // SAFETY: the MIME names have static NUL-terminated storage.
+    unsafe {
+        return mimeIs(mime, size, cString("video/mp4")) ||
+            mimeIs(mime, size, cString("video/webm")) ||
+            mimeIs(mime, size, cString("video/x-h264")) ||
+            mimeIs(mime, size, cString("video/x-vp9"))
+    }
+}
+
+fn knownAudio(mime *const u8, size usize) bool {
+    // SAFETY: the MIME names have static NUL-terminated storage.
+    unsafe {
+        return mimeIs(mime, size, cString("audio/mp4")) ||
+            mimeIs(mime, size, cString("audio/webm")) ||
+            mimeIs(mime, size, cString("audio/mpeg")) ||
+            mimeIs(mime, size, cString("audio/x-opus"))
+    }
+}
+
+fn supportedMime(kind i32, mime *const u8) bool {
+    // SAFETY: MIME is null or a readable NUL-terminated string.
+    unsafe {
+        if isNull(mime) { return true }
+        const size = stringLength(mime)
+        if size == 0 { return true }
+        const end = mimeEnd(mime, size)
+        var start usize = 0
+        while start < end && *(mime + start) == 32 { start += 1 }
+        const base = mime + start
+        const length = end - start
+        if !knownVideo(base, length) && !knownAudio(base, length) return false
+        return kind == 0 || WidevineAvailable()
+    }
+}
+
+/// Check whether the installed backend supports the key system and MIME type.
+/// SAFETY: inputs are null or NUL-terminated strings.
+extern c fn IsTypeSupported(key *const u8, mime *const u8) u32
+    as opencdm_is_type_supported {
+    const kind = systemKind(key)
+    if kind < 0 || !supportedMime(kind, mime) return 2147483650
+    0
+}
+
+/// Create the selected OpenCDM system.
+/// SAFETY: key is null or a NUL-terminated string.
+extern c fn CreateSystem(key *const u8) *void as opencdm_create_system {
+    // SAFETY: zeroOcdm returns owned storage aligned for OcdmSystem.
+    unsafe {
+        const kind = u32.From(systemKind(key)) else { return null<*void>() }
+        const raw = zeroOcdm(sizeOf<OcdmSystem>())
+        if isNull(raw) { return raw }
+        const system = pointerCast<*OcdmSystem>(raw)
+        (*system).Kind = kind
+        return raw
+    }
+}
+
+/// Release an owned OpenCDM system and its certificate.
+/// SAFETY: all sessions using the system have already been destroyed.
+extern c fn DestroySystem(raw *void) u32 as opencdm_destruct_system {
+    if isNull(raw) { return 2147942487 }
+    // SAFETY: the caller transferred its system and certificate allocation.
+    unsafe {
+        const system = pointerCast<*OcdmSystem>(raw)
+        ocdmFree((*system).Certificate)
+        ocdmFree(raw)
+    }
+    0
+}
+
+/// Report whether the system accepts server certificates.
+/// SAFETY: raw is null or a live OpenCDM system.
+extern c fn SupportsCertificate(raw *const OcdmSystem) bool
+    as opencdm_system_supports_server_certificate {
+    // SAFETY: a non-null system remains live through this call.
+    unsafe { return !isNull(raw) && (*raw).Kind == 1 }
+}
+
+/// Replace the server certificate with an owned copy.
+/// SAFETY: raw is a live system and certificate has size readable bytes.
+extern c fn SetCertificate(raw *OcdmSystem, certificate *const u8, size u32)
+u32 as opencdm_system_set_server_certificate {
+    if isNull(raw) { return 2147942487 }
+    // SAFETY: an allocation failure leaves the previous certificate intact.
+    unsafe {
+        if (*raw).Kind != 1 { return 2147483654 }
+        const length = usize.From(size)
+        const bytes usize = if length == 0 { 1 } else { length }
+        const content = allocateOcdm(bytes)
+        if isNull(content) { return 2147483653 }
+        if length != 0 { discard copyOcdm(content, certificate, length) }
+        ocdmFree((*raw).Certificate)
+        (*raw).Certificate = pointerCast<*u8>(content)
+        // SAFETY: both fields belong to the same live system.
+        unsafe { (*raw).CertificateSize = length }
+        return 0
+    }
+}

@@ -1,0 +1,345 @@
+package fotone.webview
+
+/// Once-initialized type ID for the GTK widget.
+@layout(c)
+struct WidgetType {
+    /// Registered GType, or zero during initial registration.
+    Value usize
+}
+
+/// Public GLib type query.
+struct SitTypeInfo {
+    /// Registered type.
+    Kind usize
+    /// Registered name.
+    Name *const u8
+    /// Native class size.
+    ClassBytes u32
+    /// Native instance size.
+    InstanceBytes u32
+}
+
+extern c fn widgetTypeInfo(kind usize, &info SitTypeInfo) void as g_type_query
+
+extern c fn widgetTypeEnter(slot *WidgetType) i32 as g_once_init_enter
+extern c fn widgetTypeLeave(slot *WidgetType, value usize)
+void as g_once_init_leave
+extern c fn widgetParentType() usize as gtk_widget_get_type
+extern c fn widgetTypeName(name *const u8) *const u8 as g_intern_static_string
+extern c fn widgetRegister(
+    parent usize,
+    name *const u8,
+    classSize u32,
+    classInit extern c fn(*void, *void) void,
+    instanceSize u32,
+    instanceInit extern c fn(*void, *void) void,
+    flags u32
+) usize as g_type_register_static_simple
+
+/// Register the subclass and its GTK accessibility interface once.
+/// SAFETY: slot has static duration; sizes and callbacks match GTK's ABI.
+extern c fn RegisterWidget(
+    slot *WidgetType,
+    stateSize u32,
+    classInit extern c fn(*void, *void) void,
+    instanceInit extern c fn(*void, *void) void
+) usize as fotone_widget_register {
+    // SAFETY: GLib serializes initialization and publishes the type ID.
+    unsafe {
+        if widgetTypeEnter(slot) != 0 {
+            const parent = widgetParentType()
+            var info = SitTypeInfo { Kind = 0 Name = null<*const u8>()
+                ClassBytes = 0 InstanceBytes = 0 }
+            widgetTypeInfo(parent, &info)
+            const typeID = widgetRegister(parent,
+                widgetTypeName(cString("SitWebView")), info.ClassBytes,
+                classInit, info.InstanceBytes + stateSize, instanceInit, 0)
+            implementAccessible(typeID)
+            widgetTypeLeave(slot, typeID)
+        }
+        return (*slot).Value
+    }
+}
+
+extern c fn widgetFocusable(widget *void, enabled i32)
+void as gtk_widget_set_focusable
+extern c fn widgetExpandX(widget *void, enabled i32)
+void as gtk_widget_set_hexpand
+extern c fn widgetExpandY(widget *void, enabled i32)
+void as gtk_widget_set_vexpand
+extern c fn widgetLegacyController() *void as gtk_event_controller_legacy_new
+extern c fn widgetFocusController() *void as gtk_event_controller_focus_new
+extern c fn widgetAddController(widget *void, controller *void)
+void as gtk_widget_add_controller
+extern c fn widgetDisplayType() usize as wpe_display_get_type
+extern c fn widgetTakeObject(&value SignalValue, object *void)
+void as g_value_take_object
+
+fn widgetObjectValue(&value SignalValue, kind usize, object *void) void {
+    // SAFETY: GLib owns one reference to a live object or receives null.
+    unsafe {
+        discard eventValue(&value, kind)
+        if !isNull(object) { widgetTakeObject(&value, nativeRef(object)) }
+    }
+}
+
+fn widgetNewPage(display *void) *void {
+    // SAFETY: the initialized GValue holds the display during construction.
+    unsafe {
+        const none = null<*const u8>()
+        var names = WidgetPropertyNames {
+            First = cString("display") Second = none Third = none
+        }
+        var values = emptyWidgetValues()
+        widgetObjectValue(&values.First, widgetDisplayType(), display)
+        const page = widgetNewObject(permissionViewType(), 1, &names, &values)
+        eventUnset(&values.First)
+        return page
+    }
+}
+extern c fn widgetNetworkSessionType() usize
+as webkit_network_session_get_type
+
+fn widgetPageWithObject(
+    display *void,
+    key *const u8,
+    kind usize,
+    object *void
+) *void {
+    // SAFETY: the GValues retain both arguments during construction.
+    unsafe {
+        var names = WidgetPropertyNames {
+            First = cString("display") Second = key Third = null<*const u8>()
+        }
+        var values = emptyWidgetValues()
+        widgetObjectValue(&values.First, widgetDisplayType(), display)
+        widgetObjectValue(&values.Second, kind, object)
+        const page = widgetNewObject(permissionViewType(), 2, &names, &values)
+        eventUnset(&values.Second)
+        eventUnset(&values.First)
+        return page
+    }
+}
+
+/// Construct a WebKit view with the application's network session.
+/// SAFETY: display and session are live references or null.
+extern c fn NewWebappView(display *void, session *void) *void
+as fotone_webapp_create_view {
+    // SAFETY: the property name has static lifetime.
+    unsafe {
+        return widgetPageWithObject(display, cString("network-session"),
+            widgetNetworkSessionType(), session)
+    }
+}
+
+extern c fn widgetNewToplevel(display *void, maximum u32) *void
+as wpe_display_create_toplevel
+extern c fn widgetWPEView(web *void) *void as webkit_web_view_get_wpe_view
+extern c fn widgetFrameCallback(
+    target *void,
+    callback extern c fn(*void, *void, *void) void,
+    context *void,
+    destroy *void
+) void as fotone_view_set_frame_func
+extern c fn widgetPlugCallback(
+    target *void,
+    callback extern c fn(*void, *const u8, *void) void,
+    context *void,
+    destroy *void
+) void as fotone_view_set_accessible_func
+extern c fn widgetCursorCallback(
+    target *void,
+    callback extern c fn() void,
+    context *void
+) void as fotone_view_set_cursor_func
+extern c fn widgetFullscreenCallback(
+    top *void,
+    callback extern c fn(*void, i32, *void) i32,
+    context *void,
+    destroy *void
+) void as fotone_toplevel_set_fullscreen_func
+extern c fn widgetChooseFiles(web *void, request *void, widget *void) i32
+as fotone_files_choose
+extern c fn widgetAttachFiles(web *void, script *const u8, frames u32, at u32)
+void as fotone_files_attach
+
+fn widgetBindWPE(target *void, widget *void, frames *WebFrames) void {
+    // SAFETY: WPE borrows the widget and its embedded frame state.
+    unsafe {
+        const none = null<*void>()
+        const cursor extern c fn(*void, *const u8, *void, u32, u32, u32,
+            u32, u32, *void) void = WebViewCursor
+        widgetFrameCallback(target, WebViewFrame, frames, none)
+        widgetPlugCallback(target, AccessiblePlugged, widget, none)
+        widgetCursorCallback(target, pointerCast<extern c fn() void>(cursor),
+            frames)
+    }
+}
+
+fn widgetBindToplevel(top *void, widget *void) void {
+    // SAFETY: the widget owns the toplevel and its callback lifetime.
+    unsafe { widgetFullscreenCallback(top, FullscreenRequest, widget,
+        null<*void>()) }
+}
+
+fn widgetDetachView(target *void) void {
+    // SAFETY: disposal unbinds callbacks before releasing the widget.
+    unsafe {
+        const none = null<*void>()
+        const frame = pointerCast<extern c fn(*void, *void, *void) void>(none)
+        const plug = pointerCast<
+            extern c fn(*void, *const u8, *void) void>(none)
+        widgetFrameCallback(target, frame, none, none)
+        widgetPlugCallback(target, plug, none, none)
+        widgetCursorCallback(target, pointerCast<extern c fn() void>(none),
+            none)
+        outputSetToplevel(target, none)
+    }
+}
+
+fn widgetDetachToplevel(top *void) void {
+    // SAFETY: disposal removes the callback from the live toplevel.
+    unsafe {
+        const none = null<*void>()
+        const fullscreen = pointerCast<extern c fn(*void, i32, *void) i32>(none)
+        widgetFullscreenCallback(top, fullscreen, none, none)
+    }
+}
+
+fn widgetSignal(
+    object *void,
+    signal *const u8,
+    handler extern c fn() void,
+    widget *void,
+    flags i32
+) void {
+    // SAFETY: the signal supplies the typed arguments for its GCallback.
+    unsafe {
+        discard formSignal(object, signal, handler, pointerCast<*Form>(widget),
+            null<*void>(), flags)
+    }
+}
+
+/// Initialize the widget and install its GTK input controllers.
+/// SAFETY: GTK supplies a live instance and the matching callback entry points.
+extern c fn InitWidget(
+    widget *void,
+    passwords *i32,
+    event extern c fn() void,
+    enter extern c fn() void,
+    leave extern c fn() void
+) void as fotone_widget_init {
+    // SAFETY: the widget assumes ownership of each controller.
+    unsafe {
+        widgetFocusable(widget, 1)
+        *passwords = 1
+        widgetExpandX(widget, 1)
+        widgetExpandY(widget, 1)
+        const legacy = widgetLegacyController()
+        widgetSignal(legacy, cString("event"), event, widget, 0)
+        widgetAddController(widget, legacy)
+        const focus = widgetFocusController()
+        widgetSignal(focus, cString("enter"), enter, widget, 0)
+        widgetSignal(focus, cString("leave"), leave, widget, 0)
+        widgetAddController(widget, focus)
+    }
+}
+
+fn connectPage(
+    page *void,
+    widget *void,
+    load extern c fn() void,
+    menu extern c fn() void
+) void {
+    // SAFETY: callbacks match their corresponding native signal signatures.
+    unsafe {
+        const dialog extern c fn(*void, *void, *void) i32 = ScriptDialog
+        const files extern c fn(*void, *void, *void) i32 = widgetChooseFiles
+        const auth extern c fn(*void, *void, *void) i32 = Authenticate
+        const note extern c fn(*void, *void, *void) i32 = ShowNotification
+        const permit extern c fn(*void, *void, *void) i32 = PermissionRequest
+        const options extern c fn(*void, *void, *const OptionRect, *void)
+            i32 = ShowOptionMenu
+        const submit extern c fn(*void, *void, *void) void
+            = NavigationSubmit
+        widgetSignal(page, cString("load-changed"), load, widget, 0)
+        widgetSignal(page, cString("script-dialog"),
+            pointerCast<extern c fn() void>(dialog), widget, 1)
+        widgetSignal(page, cString("run-file-chooser"),
+            pointerCast<extern c fn() void>(files), widget, 1)
+        widgetSignal(page, cString("authenticate"),
+            pointerCast<extern c fn() void>(auth), widget, 1)
+        widgetSignal(page, cString("show-option-menu"),
+            pointerCast<extern c fn() void>(options), widget, 1)
+        widgetSignal(page, cString("context-menu"), menu, widget, 1)
+        widgetSignal(page, cString("show-notification"),
+            pointerCast<extern c fn() void>(note), widget, 1)
+        widgetSignal(page, cString("permission-request"),
+            pointerCast<extern c fn() void>(permit), widget, 0)
+        widgetSignal(page, cString("submit-form"),
+            pointerCast<extern c fn() void>(submit), widget, 1)
+    }
+}
+
+/// Bind the native page, WPE view, input method, scripts and lifecycle.
+/// SAFETY: slots and state are owned by the constructing widget. Both scripts
+/// are terminated strings kept alive while WebKit copies their contents.
+extern c fn AttachWidget(
+    widget *void,
+    display *void,
+    web *WidgetSlot,
+    viewTarget *WidgetSlot,
+    toplevel *WidgetSlot,
+    output *DisplayWindow,
+    frames *WebFrames,
+    life *Lifecycle,
+    transparent i32,
+    inspector bool,
+    load extern c fn() void,
+    menu extern c fn() void,
+    printHook *const u8,
+    widevine *const u8,
+    files *const u8
+) void as fotone_widget_attach {
+    // SAFETY: the widget owns the page and the WPE state through disposal.
+    unsafe {
+        if isNull((*web).Value) { (*web).Value = widgetNewPage(display) }
+        const page = (*web).Value
+        HookSites(page)
+        DisplayWebFeatures(page)
+        const top = widgetNewToplevel(display, 1)
+        (*toplevel).Value = top
+        const target = widgetWPEView(page)
+        (*viewTarget).Value = target
+        var surface = *output
+        surface.Widget = widget
+        surface.Display = display
+        surface.Target = target
+        surface.Toplevel = top
+        *output = surface
+        var state = *frames
+        state.Widget = widget
+        state.Target = target
+        state.Life = pointerCast<*void>(life)
+        *frames = state
+        if !isNull(target) {
+            widgetStore(target, cString("sit-widget"), widget)
+            displayIMBind(inputMethod(target), widget)
+            widgetBindWPE(target, widget, frames)
+        }
+        connectPage(page, widget, load, menu)
+        HookPrint(page, widget, printHook)
+        const manager = eventManager(page)
+        if !isNull(manager) {
+            TrackRuleManager(manager)
+            TrackExtensionManager(manager)
+        }
+        if inspector { DevtoolsApply(page) }
+        widgetStore(page, cString("fotone-widget"), widget)
+        HookWidevine(page, widevine)
+        widgetAttachFiles(page, files, 1, 0)
+        widgetBindToplevel(top, widget)
+        if transparent != 0 { WindowBackground(page, widget, true) }
+        TrackLifecycle(widget, life)
+    }
+}

@@ -1,0 +1,285 @@
+package fotone.proxy.legacy
+
+/// Directory overrides attached to the legacy website data manager.
+@layout(c)
+struct ProxyLegacyDirs {
+    /// GTK3 directory strings in public property order.
+    Paths [11]*u8
+    /// Whether to create an ephemeral network session.
+    Ephemeral bool
+}
+
+fn legacyPathSlot(data *ProxyLegacyDirs) **u8 {
+    // SAFETY: Paths is the leading pointer array in the native record.
+    unsafe { return pointerCast<**u8>(data) }
+}
+
+extern c fn legacyFreeDirs(raw *void) void as fotone_proxy_legacy_dirs_free {
+    // SAFETY: the manager owns each copied path and the enclosing allocation.
+    unsafe {
+        const paths = legacyPathSlot(pointerCast<*ProxyLegacyDirs>(raw))
+        var index usize = 0
+        while index < 11 {
+            free(*(paths + index))
+            index += 1
+        }
+        free(raw)
+    }
+}
+
+/// Allocate the directory state for the variadic constructor's arguments.
+/// SAFETY: release the state with the matching free or constructor call.
+extern c fn LegacyNewDirs() *void as fotone_proxy_legacy_dirs_new {
+    allocate(sizeOf<ProxyLegacyDirs>())
+}
+
+fn legacyCacheDirectoryIndex(name *const u8) i32 {
+    // SAFETY: name points to a NUL-terminated native property name.
+    unsafe {
+        if legacyTextCompare(name, cString("hsts-cache-directory")) == 0 {
+            return 6
+        }
+        if legacyTextCompare(name, cString("itp-directory")) == 0 {
+            return 7
+        }
+        if legacyTextCompare(name, cString(
+            "service-worker-registrations-directory")) == 0 {
+            return 8
+        }
+        if legacyTextCompare(name, cString("dom-cache-directory")) == 0 {
+            return 9
+        }
+        if legacyTextCompare(name, cString(
+            "offline-application-cache-directory")) == 0 {
+            return 10
+        }
+        return -1
+    }
+}
+
+fn legacyDirectoryIndex(name *const u8) i32 {
+    // SAFETY: name points to a NUL-terminated native property name.
+    unsafe {
+        if legacyTextCompare(name, cString("base-data-directory")) == 0 {
+            return 0
+        }
+        if legacyTextCompare(name, cString("base-cache-directory")) == 0 {
+            return 1
+        }
+        if legacyTextCompare(name, cString("local-storage-directory")) == 0 {
+            return 2
+        }
+        if legacyTextCompare(name, cString("disk-cache-directory")) == 0 {
+            return 3
+        }
+        if legacyTextCompare(name, cString("indexeddb-directory")) == 0 {
+            return 4
+        }
+        if legacyTextCompare(name, cString("websql-directory")) == 0 {
+            return 5
+        }
+        return legacyCacheDirectoryIndex(name)
+    }
+}
+
+/// Return the native va_arg category for the legacy property.
+/// SAFETY: name points to a NUL-terminated native property name.
+extern c fn LegacyDirKind(name *const u8) i32
+    as fotone_proxy_legacy_dirs_kind {
+    // SAFETY: the shim calls this before consuming any argument.
+    unsafe {
+        if legacyDirectoryIndex(name) >= 0 { return 1 }
+        if legacyTextCompare(name, cString("is-ephemeral")) == 0 { return 2 }
+        if legacyTextCompare(name, cString("origin-storage-ratio")) == 0 ||
+            legacyTextCompare(name, cString("total-storage-ratio")) == 0 {
+            return 3
+        }
+        return 0
+    }
+}
+
+/// Store a copied path in the constructor's native state.
+/// SAFETY: raw belongs to this constructor and the strings are NUL-terminated.
+extern c fn LegacySetDir(raw *void, name *const u8, path *const u8)
+void as fotone_proxy_legacy_dirs_set {
+    const index = usize.From(legacyDirectoryIndex(name)) else { return }
+    // SAFETY: the index is bounded by the fixed path table.
+    unsafe {
+        const slot = legacyPathSlot(pointerCast<*ProxyLegacyDirs>(raw)) + index
+        free(*slot)
+        *slot = legacyTextCopy(path)
+    }
+}
+
+/// Set ephemeral mode on the new directory state.
+/// SAFETY: raw is a live directory option record.
+extern c fn LegacySetEphemeral(raw *void, enabled i32) void
+    as fotone_proxy_legacy_dirs_ephemeral {
+    // SAFETY: only the constructor mutates this not-yet-published record.
+    unsafe { (*pointerCast<*ProxyLegacyDirs>(raw)).Ephemeral = enabled != 0 }
+}
+
+fn baseLegacyDir(dirs **u8, index usize, fallback usize) *u8 {
+    // SAFETY: both indices are in the live directory pointer table.
+    unsafe {
+        const current = *(dirs + index)
+        if !isNull(current) { return legacyTextCopy(current) }
+        const path = *(dirs + fallback)
+        if isNull(path) { return path }
+        return legacyPathParent(path)
+    }
+}
+
+fn newLegacySession(data *ProxyLegacyDirs) *void {
+    // SAFETY: this constructor owns the temporary copies it passes to WPE.
+    unsafe {
+        if (*data).Ephemeral { return legacySessionTemporary() }
+        const paths = legacyPathSlot(data)
+        const storage = baseLegacyDir(paths, 0, 2)
+        const cache = baseLegacyDir(paths, 1, 3)
+        const connection = legacySessionNew(storage, cache)
+        free(storage)
+        free(cache)
+        return connection
+    }
+}
+
+/// Build the website data manager and attach the constructor's state.
+/// SAFETY: ownership of raw transfers to this function.
+extern c fn LegacyCreateManager(raw *void) *void
+    as fotone_proxy_legacy_dirs_create {
+    // SAFETY: the manager either takes the references or we free them.
+    unsafe {
+        const dirs = pointerCast<*ProxyLegacyDirs>(raw)
+        const connection = newLegacySession(dirs)
+        if isNull(connection) {
+            legacyFreeDirs(raw)
+            return connection
+        }
+        const manager = legacySessionData(connection)
+        if isNull(manager) {
+            release(connection)
+            legacyFreeDirs(raw)
+            return manager
+        }
+        discard retain(manager)
+        legacyDataSet(manager, cString("fotone-network-session"),
+            connection, release)
+        legacyDataSet(manager, cString("fotone-legacy-dirs"), raw,
+            legacyFreeDirs)
+        return manager
+    }
+}
+
+/// Create the legacy temporary website data manager.
+/// SAFETY: caller runs on the browser toolkit thread.
+extern c fn LegacyEphemeralManager() *void
+    as webkit_website_data_manager_new_ephemeral {
+    const dirs = LegacyNewDirs()
+    LegacySetEphemeral(dirs, 1)
+    LegacyCreateManager(dirs)
+}
+
+fn legacyManagerSession(manager *void) *void {
+    if isNull(manager) { return legacySessionDefault() }
+    // SAFETY: the manager retains the associated WPE network session.
+    unsafe {
+        const attached = legacyDataGet(
+            manager, cString("fotone-network-session"))
+        if !isNull(attached) { return attached }
+        return legacySessionDefault()
+    }
+}
+
+fn unwrapLegacyDir(manager *void, index usize, suffix *const u8) *const u8 {
+    // SAFETY: the manager owns the cached string for its remaining lifetime.
+    unsafe {
+        const none = null<*const u8>()
+        if isNull(manager) { return none }
+        const raw = legacyDataGet(manager, cString("fotone-legacy-dirs"))
+        if isNull(raw) { return none }
+        const paths = legacyPathSlot(pointerCast<*ProxyLegacyDirs>(raw))
+        const slot = paths + index
+        if !isNull(*slot) { return *slot }
+        const base = if index == 3 || index == 10 { *(paths + 1) }
+            else { *paths }
+        if isNull(base) { return none }
+        const result = legacyJoinPath(base, suffix, none)
+        *slot = result
+        return result
+    }
+}
+
+/// Borrow the manager's legacy disk cache directory.
+/// SAFETY: manager is null or a valid website data manager.
+extern c fn LegacyDiskCacheDir(manager *void) *const u8
+    as webkit_website_data_manager_get_disk_cache_directory {
+    // SAFETY: the fallback subdirectory is a static native string.
+    unsafe { return unwrapLegacyDir(manager, 3, cString("WebKitCache")) }
+}
+
+/// Borrow the manager's legacy dom cache directory.
+/// SAFETY: manager is null or a valid website data manager.
+extern c fn LegacyDomCacheDir(manager *void) *const u8
+    as webkit_website_data_manager_get_dom_cache_directory {
+    // SAFETY: the fallback subdirectory is a static native string.
+    unsafe { return unwrapLegacyDir(manager, 9, cString("CacheStorage")) }
+}
+
+/// Borrow the manager's legacy hsts cache directory.
+/// SAFETY: manager is null or a valid website data manager.
+extern c fn LegacyHstsCacheDir(manager *void) *const u8
+    as webkit_website_data_manager_get_hsts_cache_directory {
+    // SAFETY: the fallback subdirectory is a static native string.
+    unsafe { return unwrapLegacyDir(manager, 6, cString("hsts-storage")) }
+}
+
+/// Borrow the manager's legacy indexeddb directory.
+/// SAFETY: manager is null or a valid website data manager.
+extern c fn LegacyIndexeddbDir(manager *void) *const u8
+    as webkit_website_data_manager_get_indexeddb_directory {
+    // SAFETY: the fallback subdirectory is a static native string.
+    unsafe {
+        return unwrapLegacyDir(manager, 4, cString("databases/indexeddb"))
+    }
+}
+
+/// Borrow the manager's legacy itp directory.
+/// SAFETY: manager is null or a valid website data manager.
+extern c fn LegacyItpDir(manager *void) *const u8
+    as webkit_website_data_manager_get_itp_directory {
+    // SAFETY: the fallback subdirectory is a static native string.
+    unsafe { return unwrapLegacyDir(manager, 7, cString("itp")) }
+}
+
+/// Borrow the manager's legacy local storage directory.
+/// SAFETY: manager is null or a valid website data manager.
+extern c fn LegacyLocalStorageDir(manager *void) *const u8
+    as webkit_website_data_manager_get_local_storage_directory {
+    // SAFETY: the fallback subdirectory is a static native string.
+    unsafe { return unwrapLegacyDir(manager, 2, cString("localstorage")) }
+}
+
+/// Borrow the manager's legacy offline application cache directory.
+/// SAFETY: manager is null or a valid website data manager.
+extern c fn LegacyOfflineApplicationCacheDir(manager *void) *const u8
+    as webkit_website_data_manager_get_offline_application_cache_directory {
+    // SAFETY: the fallback subdirectory is a static native string.
+    unsafe { return unwrapLegacyDir(manager, 10, cString("applications")) }
+}
+
+/// Borrow the manager's legacy service worker registrations directory.
+/// SAFETY: manager is null or a valid website data manager.
+extern c fn LegacyServiceWorkerRegistrationsDir(manager *void) *const u8
+    as webkit_website_data_manager_get_service_worker_registrations_directory {
+    // SAFETY: the fallback subdirectory is a static native string.
+    unsafe { return unwrapLegacyDir(manager, 8, cString("serviceworkers")) }
+}
+
+/// Borrow the manager's legacy websql directory.
+/// SAFETY: manager is null or a valid website data manager.
+extern c fn LegacyWebsqlDir(manager *void) *const u8
+    as webkit_website_data_manager_get_websql_directory {
+    // SAFETY: the fallback subdirectory is a static native string.
+    unsafe { return unwrapLegacyDir(manager, 5, cString("databases")) }
+}

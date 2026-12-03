@@ -1,0 +1,249 @@
+package fotone.files
+
+import std.format as format
+import std.text as text
+
+extern c fn createFile(path *const u8) *void as g_file_new_for_path
+extern c fn releaseObject(object *void) void as g_object_unref
+extern c fn fileInfo(
+    file *void,
+    attributes *const u8,
+    flags i32,
+    cancel *void,
+    errorOut *void
+) *void as g_file_query_info
+extern c fn fileSize(info *void) i64 as g_file_info_get_size
+extern c fn u64Attribute(info *void, name *const u8)
+    u64 as g_file_info_get_attribute_uint64
+extern c fn u32Attribute(info *void, name *const u8)
+    u32 as g_file_info_get_attribute_uint32
+/// Native buffer returned by GLib's file loader.
+struct FileBytes {
+    /// Owned file contents.
+    Data *u8
+    /// Number of initialized bytes.
+    Size usize
+}
+
+/// Native output slot for GLib's allocated byte buffer.
+struct FileData {
+    /// Buffer returned on a successful read.
+    Data *u8
+}
+
+extern c fn readContents(
+    path *const u8,
+    &data FileData,
+    &size usize,
+    errorOut *void
+) i32 as g_file_get_contents
+
+fn loadFile(path *const u8, &out FileBytes) bool {
+    // SAFETY: GIO initializes both slots with its owned file contents.
+    unsafe {
+        var data = FileData { Data = null<*u8>() }
+        var size usize = 0
+        const ok = readContents(path, &data, &size, null<*void>()) != 0
+        out = FileBytes { Data = data.Data Size = size }
+        return ok
+    }
+}
+
+extern c fn saveFile(
+    path *const u8,
+    data *const u8,
+    size isize,
+    flags i32,
+    mode i32,
+    errorOut *void
+) i32 as g_file_set_contents_full
+extern c fn basename(path *const u8) *u8 as g_path_get_basename
+extern c fn nativeType(
+    name *const u8,
+    data *const u8,
+    size usize,
+    uncertain *void
+) *u8 as g_content_type_guess
+extern c fn mimeType(contentType *const u8)
+    *u8 as g_content_type_get_mime_type
+extern c fn nameEquals(left *const u8, right *const u8) i32 as g_strcmp0
+extern c fn base64Encode(data *const u8, size usize) *u8 as g_base64_encode
+extern c fn base64Decode(value *const u8, &size usize)
+    *u8 as g_base64_decode
+extern c fn duplicateBytes(data *const u8, size usize) *u8 as g_strndup
+extern c fn startBuffer(initial *const u8) *void as g_string_new
+extern c fn appendC(builder *void, value *const u8) *void as g_string_append
+extern c fn appendByte(builder *void, value u8) *void as g_string_append_c
+extern c fn appendBytes(builder *void, value *const u8, length isize)
+    *void as g_string_append_len
+
+fn appendText(builder *void, value String) void {
+    // SAFETY: the string buffer is live until GLib copies its bytes.
+    unsafe {
+        const length = isize.From(text.ByteLen(value)) else { return }
+        const buffer = copyFileText(value)
+        if isNull(buffer) return
+        discard appendBytes(builder, buffer, length)
+        freePath(buffer)
+    }
+}
+extern c fn finishBuffer(builder *void, freeSegment i32)
+    *u8 as g_string_free
+extern c fn validUtf8(value *const u8, size isize) *u8 as g_utf8_make_valid
+
+fn mismatch() *u8 {
+    reply("{\"error\":\"TypeMismatchError\",\"message\":" +
+        "\"The path supplied exists, but was " +
+        "not an entry of requested type.\"}")
+}
+
+fn denied() *u8 {
+    reply("{\"error\":\"NotAllowedError\",\"message\":" +
+        "\"The request is not allowed by the user agent or the platform " +
+        "in the current context.\"}")
+}
+
+fn notFound() *u8 {
+    reply("{\"error\":\"NotFoundError\",\"message\":" +
+        "\"A requested file or directory could not be found at the time " +
+        "an operation was processed.\"}")
+}
+
+fn tooLarge() *u8 {
+    reply("{\"error\":\"NotReadableError\",\"message\":" +
+        "\"The file is too large to read.\"}")
+}
+
+fn readFailed() *u8 {
+    reply("{\"error\":\"NotReadableError\",\"message\":" +
+        "\"The requested file could not be read.\"}")
+}
+
+fn writeFailed() *u8 {
+    reply("{\"error\":\"NoModificationAllowedError\",\"message\":" +
+        "\"The file could not be written.\"}")
+}
+
+fn hexDigit(value u8) u8 {
+    if value < 10 return value + 48
+    value + 87
+}
+
+fn jsonByte(builder *void, value u8) void {
+    // SAFETY: the live GLib builder copies the escaped bytes.
+    unsafe {
+        if value == 34 || value == 92 {
+            appendByte(builder, 92)
+            appendByte(builder, value)
+            return
+        }
+        if value < 32 {
+            appendC(builder, cString("\\u00"))
+            appendByte(builder, hexDigit(value >> 4))
+            appendByte(builder, hexDigit(value & 15))
+            return
+        }
+        appendByte(builder, value)
+    }
+}
+
+fn appendJsonString(builder *void, value *const u8, size isize) void {
+    // SAFETY: value spans size bytes or is terminated when size is -1.
+    unsafe {
+        appendByte(builder, 34)
+        const valid = validUtf8(value, size)
+        var cursor = valid
+        while *cursor != 0 {
+            jsonByte(builder, *cursor)
+            cursor = cursor + 1
+        }
+        freePath(valid)
+        appendByte(builder, 34)
+    }
+}
+
+fn appendMime(builder *void, mime *const u8) void {
+    // SAFETY: the MIME result is null or a terminated GLib string.
+    unsafe {
+        if isNull(mime) ||
+            nameEquals(mime, cString("application/octet-stream")) == 0 {
+            appendC(builder, cString("\"\""))
+            return
+        }
+        appendJsonString(builder, mime, -1)
+    }
+}
+
+fn readReply(path *const u8, data *const u8, size usize, modified u64) *u8 {
+    // SAFETY: inputs live through the native copies, each result is owned.
+    unsafe {
+        const name = basename(path)
+        const content = nativeType(name, null<*const u8>(), 0, null<*void>())
+        const mime = mimeType(content)
+        const encoded = base64Encode(data, size)
+        const builder = startBuffer(cString("{\"modified\":"))
+        appendText(builder, format.U64(modified))
+        appendC(builder, cString(",\"type\":"))
+        appendMime(builder, mime)
+        appendC(builder, cString(",\"data\":\""))
+        appendC(builder, encoded)
+        appendC(builder, cString("\"}"))
+        freePath(encoded)
+        freePath(mime)
+        freePath(content)
+        freePath(name)
+        return finishBuffer(builder, 0)
+    }
+}
+
+/// Read the granted file and return a GLib-owned JSON reply.
+/// SAFETY: grant holds a live, NUL-terminated snapshot of the granted path.
+extern c fn Read(&grant Grant) *u8 as fotone_files_read {
+    if grant.Directory return mismatch()
+    // SAFETY: the file and info are owned and all borrowed data is live.
+    unsafe {
+        const file = createFile(grant.Path)
+        const info = fileInfo(file, cString(
+            "standard::size,time::modified,time::modified-usec"),
+            0, null<*void>(), null<*void>())
+        releaseObject(file)
+        if isNull(info) return notFound()
+        if fileSize(info) > 268435456 {
+            releaseObject(info)
+            return tooLarge()
+        }
+        const seconds = u64Attribute(info, cString("time::modified"))
+        const micros = u32Attribute(info, cString("time::modified-usec"))
+        releaseObject(info)
+        var data = FileBytes { Data = null<*u8>() Size = 0 }
+        if !loadFile(grant.Path, &data) return readFailed()
+        const result = readReply(grant.Path, data.Data, data.Size,
+            seconds * 1000 + u64.From(micros) / 1000)
+        freePath(data.Data)
+        return result
+    }
+}
+
+/// Decode base64 and replace the granted writable file.
+/// SAFETY: grant owns its path snapshot, and data is readable for size bytes.
+/// The returned JSON string is freed with g_free.
+extern c fn Save(&grant Grant, data *const u8, size usize)
+    *u8 as fotone_files_save {
+    if grant.Directory return mismatch()
+    if !grant.Write return denied()
+    // SAFETY: GLib owns the terminated input copy and decoded buffer.
+    unsafe {
+        const encoded = duplicateBytes(data, size)
+        var decodedSize usize = 0
+        const decoded = base64Decode(encoded, &decodedSize)
+        freePath(encoded)
+        const length = isize.From(decodedSize) else {
+            freePath(decoded)
+            return writeFailed()
+        }
+        const ok = saveFile(grant.Path, decoded, length, 1, 420, null<*void>())
+        freePath(decoded)
+        if ok == 0 return writeFailed()
+        return reply("{}")
+    }
+}

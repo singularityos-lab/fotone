@@ -1,0 +1,139 @@
+package fotone.proxy
+
+extern c fn proxySessionEphemeral(connection *void) i32
+as webkit_network_session_is_ephemeral
+
+/// Return whether the GTK3 hosting view uses an ephemeral network session.
+/// SAFETY: object is a live GTK3 proxy instance.
+extern c fn ProxyView3Ephemeral(object *void) bool
+    as fotone_proxy3_ephemeral {
+    // SAFETY: the WebKit view retains its network session.
+    unsafe {
+        const web = (*view3Data(object)).Web
+        if isNull(web) { return false }
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_network_session"))
+        const call = pointerCast<extern c fn(*void) *void>(address)
+        const connection = call(web)
+        return !isNull(connection) && proxySessionEphemeral(connection) != 0
+    }
+}
+
+/// Borrow the GTK3 view's cached favicon surface.
+/// SAFETY: object is a live GTK3 proxy.
+extern c fn ProxyView3Icon(object *void) *void as fotone_proxy3_icon {
+    // SAFETY: the proxy retains this surface until the page icon list changes.
+    unsafe {
+        const data = view3Data(object)
+        if !isNull((*data).Icon) { return (*data).Icon }
+        const web = (*data).Web
+        if isNull(web) { return null<*void>() }
+        const address = engineSymbol(cString("webkit_web_view_get_page_icons"))
+        const call = pointerCast<extern c fn(*void) *void>(address)
+        const list = call(web)
+        if isNull(list) { return list }
+        const icon = ProxyView3Image(BestPageIcon(list))
+        (*data).Icon = icon
+        return icon
+    }
+}
+
+extern c fn view3DropIcon(object *void) void as fotone_proxy3_drop_icon {
+    // SAFETY: the private state owns the old icon and clears its cache slot.
+    unsafe {
+        const data = view3Data(object)
+        const icon = (*data).Icon
+        if !isNull(icon) { proxyCairoFree(icon) }
+        (*data).Icon = null<*void>()
+    }
+}
+
+extern c fn view3ReadTheme(object *void, value *void) void
+    as fotone_proxy3_read_theme {
+    // SAFETY: GObject copies the temporary boxed color before it is freed.
+    unsafe {
+        const raw = engineAllocate(sizeOf<ProxyEngineColor>())
+        const output = pointerCast<*ProxyEngineColor>(raw)
+        const set = ProxyView3Theme(object, output) != 0
+        const boxed = if set { raw } else { null<*void>() }
+        signalSetBoxed(pointerCast<*PropertyValue>(value), boxed)
+        engineFree(raw)
+    }
+}
+
+/// Read the GTK3 proxy's background color.
+/// SAFETY: object is live and target points to a native double-precision RGBA.
+extern c fn ProxyView3Background(object *void, target *ProxyEngineColor)
+void as fotone_proxy3_background {
+    // SAFETY: WPE and GTK3 share this four-double output layout.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_background_color"))
+        const call = pointerCast<extern c fn(*void, *ProxyEngineColor) void>(
+            address)
+        call((*view3Data(object)).Web, target)
+    }
+}
+
+/// Read the GTK3 proxy's optional theme color.
+/// SAFETY: object is live and target points to a native double-precision RGBA.
+extern c fn ProxyView3Theme(object *void, target *ProxyEngineColor) i32
+    as fotone_proxy3_theme {
+    // SAFETY: WPE and GTK3 share this four-double output layout.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_theme_color"))
+        const call = pointerCast<extern c fn(*void, *ProxyEngineColor) i32>(
+            address)
+        return call((*view3Data(object)).Web, target)
+    }
+}
+
+/// Set the GTK3 proxy's background color through the native engine.
+/// SAFETY: object is live and rgba points to a native double-precision RGBA.
+extern c fn ProxyView3SetBackground(
+    object *void,
+    rgba *const ProxyEngineColor
+) void as fotone_proxy3_set_background {
+    // SAFETY: WPE and GTK3 share this four-double input layout.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_web_view_set_background_color"))
+        const call = pointerCast<extern c fn(
+            *void, *const ProxyEngineColor
+        ) void>(address)
+        call((*view3Data(object)).Web, rgba)
+    }
+}
+
+fn copyView3Surface(surface *void) *void {
+    const copy = proxyCairoNew(0, proxyCairoWidth(surface),
+        proxyCairoHeight(surface))
+    const context = proxyCairoContext(copy)
+    proxyCairoSet(context, surface, 0.0, 0.0)
+    proxyCairoPaint(context)
+    proxyCairoContextFree(context)
+    copy
+}
+
+/// Complete the snapshot and return the GTK3 caller's owned Cairo surface.
+/// SAFETY: result and errorOut follow the native WebKit async ABI.
+extern c fn ProxyView3Snapshot(object *void, result *void, errorOut *void)
+*void as fotone_proxy3_snapshot {
+    // SAFETY: the engine returns one owned image reference.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_web_view_get_snapshot_finish"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *void
+        ) *void>(address)
+        const image = call((*view3Data(object)).Web, result, errorOut)
+        if isNull(image) { return image }
+        const surface = ProxyView3Image(image)
+        engineUnref(image)
+        if isNull(surface) { return surface }
+        const copy = copyView3Surface(surface)
+        proxyCairoFree(surface)
+        return copy
+    }
+}

@@ -1,0 +1,203 @@
+package fotone.ocdm
+
+/// Native GstMapInfo, including its private storage.
+@layout(c)
+struct GstMapBlock {
+    /// Mapped GstMemory.
+    Memory *void
+    /// GStreamer access flags.
+    Flags u32
+    /// Mapped bytes.
+    Data *u8
+    /// Readable or writable size.
+    Size usize
+    /// Total available capacity.
+    Maximum usize
+    /// GStreamer memory implementation data.
+    UserData [4]*void
+    /// GStreamer ABI reservation.
+    Reserved [4]*void
+}
+
+/// Buffer mapping and its unmap state.
+struct GstMapping {
+    /// GStreamer buffer borrowed for the operation.
+    Buffer *void
+    /// Native mapping metadata.
+    Info GstMapBlock
+    /// Whether a matching unmap is required.
+    Mapped bool
+}
+
+/// Native GstProtectionMeta prefix through the structure pointer.
+@layout(c)
+struct GstProtection {
+    /// Inherited GstMeta flags.
+    Flags u32
+    /// Inherited GstMetaInfo pointer.
+    Meta *const void
+    /// Protection properties for the current sample.
+    Info *const void
+}
+
+/// Media cipher selection read from GstProtectionMeta.
+@layout(c)
+struct GstCipher {
+    /// Zero for CTR, one for CBCS.
+    Mode i32
+    /// Encrypted blocks per CBCS cycle.
+    Crypt u32
+    /// Unencrypted blocks per CBCS cycle.
+    Skip u32
+}
+
+/// Mapped media and subsample input borrowed by the session.
+@layout(c)
+struct GstDecryptInput {
+    /// Key ID bytes.
+    Kid *const u8
+    /// Key identifier length.
+    KidSize usize
+    /// Initialization vector bytes.
+    IV *const u8
+    /// Length of the initialization vector.
+    IVSize usize
+    /// Writable media sample.
+    Data *u8
+    /// Length of the media sample.
+    Size usize
+    /// Parsed subsamples or null when the whole sample is protected.
+    Subs *const CencSubsample
+    /// Number of parsed subsamples.
+    Count usize
+    /// Selected cipher and pattern.
+    Cipher GstCipher
+}
+
+extern c fn mapBuffer(buffer *void, &info GstMapBlock, flags u32) i32
+    as gst_buffer_map
+extern c fn unmapBuffer(buffer *void, &info GstMapBlock) void
+    as gst_buffer_unmap
+extern c fn protectionType() usize as gst_protection_meta_api_get_type
+extern c fn getProtection(buffer *void, kind usize) *const GstProtection
+    as gst_buffer_get_meta
+extern c fn structureString(info *const void, name *const u8) *const u8
+    as gst_structure_get_string
+extern c fn structureUint(info *const void, name *const u8, &out u32) i32
+    as gst_structure_get_uint
+extern c fn compareAscii(left *const u8, right *const u8) i32
+    as g_ascii_strcasecmp
+extern c fn allocateSubsamples(count usize, size usize) *CencSubsample
+    as g_try_malloc_n
+extern c fn ocdmFree(value *void) void as g_free
+
+fn gstMap(buffer *void, flags u32) GstMapping {
+    // SAFETY: GstMapInfo begins zeroed and GLib initializes the mapped fields.
+    unsafe {
+        const none = null<*void>()
+        const empty = [none, none, none, none]
+        var info = GstMapBlock { Memory = none Flags = 0 Data = null<*u8>()
+            Size = 0 Maximum = 0 UserData = empty Reserved = empty }
+        const mapped = !isNull(buffer) && mapBuffer(buffer, &info, flags) != 0
+        if !mapped {
+            info.Data = null<*u8>()
+            info.Size = 0
+        }
+        return GstMapping { Buffer = buffer Info = info Mapped = mapped }
+    }
+}
+
+fn gstUnmap(&map GstMapping) void {
+    if map.Mapped { unmapBuffer(map.Buffer, &map.Info) }
+}
+
+fn gstCipher(buffer *void) GstCipher {
+    var cipher = GstCipher { Mode = 0 Crypt = 0 Skip = 0 }
+    const meta = getProtection(buffer, protectionType())
+    if isNull(meta) { return cipher }
+    // SAFETY: the live GstBuffer owns the metadata and its properties.
+    unsafe {
+        const info = (*meta).Info
+        if isNull(info) { return cipher }
+        const mode = structureString(info, cString("cipher-mode"))
+        if !isNull(mode) && compareAscii(mode, cString("cbcs")) == 0 {
+            cipher.Mode = 1
+        }
+        discard structureUint(info, cString("crypt_byte_block"), &cipher.Crypt)
+        discard structureUint(info, cString("skip_byte_block"), &cipher.Skip)
+        return cipher
+    }
+}
+
+fn processGstSample(
+    session *void,
+    &input GstDecryptInput,
+    table GstMapping
+) u32 {
+    if input.Count > 512 || input.Count > table.Info.Size / 6 {
+        return 2147483652
+    }
+    // SAFETY: the temporary table is owned until decryption returns.
+    unsafe {
+        if input.Count == 0 {
+            return decryptMappedSession(session, &input)
+        }
+        const subs = allocateSubsamples(input.Count, sizeOf<CencSubsample>())
+        if isNull(subs) { return 2147483653 }
+        discard ParseCencSubsamples(table.Info.Data, table.Info.Size,
+            input.Count, subs, input.Count)
+        input.Subs = subs
+        const result = decryptMappedSession(session, &input)
+        ocdmFree(subs)
+        return result
+    }
+}
+
+/// Decrypt a named OpenCDM session's GStreamer sample.
+/// SAFETY: each supplied buffer and the session remain live through the call.
+extern c fn GStreamerDecrypt(
+    session *void,
+    buffer *void,
+    subSamples *void,
+    subCount u32,
+    iv *void,
+    keyId *void,
+    unused u32
+) u32 as opencdm_gstreamer_session_decrypt {
+    if isNull(session) { return 2147483651 }
+    if isNull(buffer) { return 2147483652 }
+    const mode = gstCipher(buffer)
+    var kid = gstMap(keyId, 1)
+    var inputIV = gstMap(iv, 1)
+    var table = gstMap(subSamples, 1)
+    var data = gstMap(buffer, 3)
+    const result = gstDecryptBuffers(session, mode, kid, inputIV, table,
+        data, usize.From(subCount))
+    gstUnmap(&data)
+    gstUnmap(&table)
+    gstUnmap(&inputIV)
+    gstUnmap(&kid)
+    result
+}
+
+fn gstDecryptBuffers(
+    session *void,
+    mode GstCipher,
+    kid GstMapping,
+    iv GstMapping,
+    table GstMapping,
+    data GstMapping,
+    count usize
+) u32 {
+    if !data.Mapped { return 2147483652 }
+    // SAFETY: mappings keep all of the descriptor's storage alive.
+    unsafe {
+        var input = GstDecryptInput {
+            Kid = kid.Info.Data KidSize = kid.Info.Size
+            IV = iv.Info.Data IVSize = iv.Info.Size
+            Data = data.Info.Data Size = data.Info.Size
+            Subs = null<*const CencSubsample>() Count = count Cipher = mode
+        }
+        return processGstSample(session, &input, table)
+    }
+}

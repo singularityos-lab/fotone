@@ -39,10 +39,77 @@ extern c fn CreateHttp3Client(&input Http3Setup) bool as fotone_http3_create {
     ) == 0
 }
 
-extern c fn handshakeStart(conn usize) u64 as fotone_h3_handshake_start
-extern c fn setHandshakeTime(conn usize, duration u64) void
-    as fotone_h3_set_handshake_time
-extern c fn createHttp3(conn usize) bool as fotone_stream_create_http3
+/// Callback table checked against the pinned nghttp3 headers.
+@layout(c)
+struct Http3Callbacks {
+    /// Acknowledge sent bytes.
+    Acked extern c fn(*void, i64, u64, *void, *void) i32
+    /// Release a closed stream.
+    Close extern c fn(*void, i64, u64, *void, *void) i32
+    /// Deliver received data.
+    Data extern c fn(*void, i64, *const u8, usize, *void, *void) i32
+    /// Restore receive credit for deferred bytes.
+    Deferred extern c fn(*void, i64, usize, *void, *void) i32
+    /// No begin-headers callback is needed.
+    BeginHeaders *void
+    /// Deliver a received header.
+    Header extern c fn(*void, i64, i32, *const void, *const void, u8,
+        *void, *void) i32
+    /// Unused header/trailer and stop-sending callbacks.
+    HeaderTail [5]*void
+    /// Complete a received response.
+    End extern c fn(*void, i64, *void, *void) i32
+    /// Unused callbacks after end-stream in ABI version 2.
+    Tail [6]*void
+}
+
+/// Stack records borrowed by the native HTTP/3 constructor.
+@layout(c)
+struct Http3Bootstrap {
+    /// Native callback table.
+    Callbacks Http3Callbacks
+    /// Native settings, initialized by nghttp3.
+    Settings [8]u64
+}
+
+
+fn createWithRecords(conn usize, &bootstrap [Http3Bootstrap]) bool {
+    // SAFETY: pointers into the stack records live through the constructor.
+    unsafe {
+        const source = pointerCast<*u8>(bootstrap.pointer)
+        var input = Http3Setup {
+            User = transportAddress(conn) Output = http3Slot(conn)
+            Callbacks = source + offsetOf<Http3Bootstrap>("Callbacks")
+            Settings = source + offsetOf<Http3Bootstrap>("Settings")
+            CallbacksVersion = 2 SettingsVersion = 3
+        }
+        return CreateHttp3Client(&input)
+    }
+}
+
+fn http3Callbacks() Http3Callbacks {
+    // SAFETY: null entries keep the unused native callbacks disabled.
+    unsafe {
+        const none = null<*void>()
+        return Http3Callbacks {
+            Acked = AckedRequest Close = CloseResponse Data = ReceiveBody
+            Deferred = DeferredConsume BeginHeaders = none
+            Header = ReceiveHeader
+            HeaderTail = [none, none, none, none, none] End = EndResponse
+            Tail = [none, none, none, none, none, none]
+        }
+    }
+}
+
+/// Create the HTTP/3 client for the authenticated connection.
+extern c fn createHttp3(conn usize) bool as fotone_stream_create_http3 {
+    const records = Http3Bootstrap {
+        Callbacks = http3Callbacks() Settings = [0, 0, 0, 0, 0, 0, 0, 0]
+    }
+    var bootstrap [1]Http3Bootstrap = [records]
+    createWithRecords(conn, &bootstrap)
+}
+
 extern c fn openUnidirectional(conn *void, &stream i64, data *void) i32
     as ngtcp2_conn_open_uni_stream
 extern c fn bindControl(conn *void, stream i64) i32

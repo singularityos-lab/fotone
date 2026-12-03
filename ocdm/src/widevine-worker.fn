@@ -1,0 +1,309 @@
+package fotone.ocdm
+
+/// Object shared with a native CDM job trampoline.
+@layout(c)
+struct CDMJob {
+    /// Invokes the operation and releases it if asynchronously owned.
+    Run extern c fn(*void) void
+    /// Set when a synchronous call can return.
+    Done bool
+    /// Whether the callback frees the allocation.
+    Owned bool
+    /// Next queued operation.
+    Next *void
+}
+
+/// Scheduled timer callback.
+@layout(c)
+struct CDMTimer {
+    /// Deadline on the monotonic clock.
+    Deadline i64
+    /// Opaque CDM timer context.
+    Context *void
+    /// Whether this slot contains a timer.
+    Active bool
+}
+
+/// Process-wide FIFO and the timers it services.
+@layout(c)
+struct CDMQueue {
+    /// Serializes the queue and timer slots.
+    Lock OcdmMutex
+    /// Signals that a job or timer is ready.
+    Ready OcdmCond
+    /// Signals synchronous job completion.
+    Finished OcdmCond
+    /// Oldest job waiting to run.
+    Head *CDMJob
+    /// Most recently queued job.
+    Tail *CDMJob
+    /// One worker thread for all CDM calls.
+    Thread *void
+    /// Timers in insertion-slot order.
+    Timers [64]CDMTimer
+}
+
+extern c fn allocateWorker(size usize) *void as g_malloc0
+extern c fn createCDMThread(
+    name *const u8,
+    run extern c fn(*void) *void,
+    context *void
+) *void as g_thread_new
+extern c fn currentCDMThread() *void as g_thread_self
+extern c fn wakeCDMWorker(condition *OcdmCond) void as g_cond_signal
+extern c fn waitCDMWorker(condition *OcdmCond, lock *OcdmMutex) void
+    as g_cond_wait
+
+fn processCDMQueue() *CDMQueue {
+    // SAFETY: the process-owned GVfs instance retains the live worker state.
+    unsafe {
+        const owner = registryOwner()
+        const key = cString("fotone-ocdm-widevine-worker")
+        const existing = registryData(owner, key)
+        if !isNull(existing) { return pointerCast<*CDMQueue>(existing) }
+        const fresh = allocateWorker(sizeOf<CDMQueue>())
+        const none = null<*void>()
+        if publishRegistry(owner, key, none, fresh, none, none) != 0 {
+            return pointerCast<*CDMQueue>(fresh)
+        }
+        ocdmFree(fresh)
+        return pointerCast<*CDMQueue>(registryData(owner, key))
+    }
+}
+
+fn lockCDMQueue(q *CDMQueue) void {
+    // SAFETY: q owns the process-wide mutex storage.
+    unsafe { nativeRegistryLock(&(*q).Lock) }
+}
+
+fn unlockCDMQueue(q *CDMQueue) void {
+    // SAFETY: caller holds this queue's lock.
+    unsafe { nativeRegistryUnlock(&(*q).Lock) }
+}
+
+fn queueMutex(q *CDMQueue) *OcdmMutex {
+    // SAFETY: the queue remains live while its mutex is borrowed.
+    unsafe {
+        const raw = pointerCast<*u8>(q)
+        return pointerCast<*OcdmMutex>(raw + offsetOf<CDMQueue>("Lock"))
+    }
+}
+
+fn queueReady(q *CDMQueue) *OcdmCond {
+    // SAFETY: the queue remains live while its condition is borrowed.
+    unsafe {
+        const raw = pointerCast<*u8>(q)
+        return pointerCast<*OcdmCond>(raw + offsetOf<CDMQueue>("Ready"))
+    }
+}
+
+fn queueDone(q *CDMQueue) *OcdmCond {
+    // SAFETY: the queue remains live while its condition is borrowed.
+    unsafe {
+        const raw = pointerCast<*u8>(q)
+        return pointerCast<*OcdmCond>(raw + offsetOf<CDMQueue>("Finished"))
+    }
+}
+
+fn startCDMWorker(q *CDMQueue) void {
+    // SAFETY: the caller holds the lock until the worker has been published.
+    unsafe {
+        if isNull((*q).Thread) {
+            (*q).Thread = createCDMThread(cString("fotone-cdm"),
+                runCDMWorker, q)
+        }
+    }
+}
+
+fn enqueueCDMJob(q *CDMQueue, &queue CDMQueue, job *CDMJob) void {
+    // SAFETY: the locked caller keeps the job alive until it is serviced.
+    unsafe {
+        (*job).Next = null<*void>()
+        const previous = queue.Tail
+        if isNull(previous) {
+            queue.Head = job
+        } else {
+            (*previous).Next = job
+        }
+        queue.Tail = job
+        wakeCDMWorker(queueReady(q))
+    }
+}
+
+fn dequeueCDMJob(&queue CDMQueue) *CDMJob {
+    const job = queue.Head
+    if isNull(job) { return job }
+    // SAFETY: the queue owns access to the live head until it is detached.
+    unsafe {
+        queue.Head = pointerCast<*CDMJob>((*job).Next)
+        if isNull(queue.Head) { queue.Tail = null<*CDMJob>() }
+        return job
+    }
+}
+
+fn callCDMJob(job *CDMJob) void {
+    // SAFETY: the trampoline receives the same live job that was submitted.
+    unsafe {
+        const run = (*job).Run
+        run(job)
+    }
+}
+
+fn executeCDMJob(q *CDMQueue, job *CDMJob) void {
+    // SAFETY: an async trampoline may free job, so copy its ownership first.
+    unsafe {
+        const owned = (*job).Owned
+        unlockCDMQueue(q)
+        callCDMJob(job)
+        lockCDMQueue(q)
+        if !owned {
+            (*job).Done = true
+            const ready = queueDone(q)
+            signalRegistry(&(*ready))
+        }
+    }
+}
+
+fn timerSlots(q *CDMQueue) *CDMTimer {
+    // SAFETY: all 64 slots are inline in the live queue.
+    unsafe {
+        const raw = pointerCast<*u8>(q)
+        return pointerCast<*CDMTimer>(raw + offsetOf<CDMQueue>("Timers"))
+    }
+}
+
+fn earlierTimer(best *CDMTimer, candidate *CDMTimer) bool {
+    // SAFETY: the caller holds the mutex across timer selection.
+    unsafe {
+        return (*candidate).Active &&
+            (isNull(best) || (*candidate).Deadline < (*best).Deadline)
+    }
+}
+
+fn nextCDMTimer(q *CDMQueue) *CDMTimer {
+    // SAFETY: timerSlots provides 64 entries protected by the queue mutex.
+    unsafe {
+        const slots = timerSlots(q)
+        var best = null<*CDMTimer>()
+        var i usize = 0
+        while i < 64 {
+            const timer = slots + i
+            if earlierTimer(best, timer) { best = timer }
+            i += 1
+        }
+        return best
+    }
+}
+
+fn runCDMTimer(q *CDMQueue, timer *CDMTimer) void {
+    // SAFETY: this timer is detached under lock before invoking the CDM.
+    unsafe {
+        const context = (*timer).Context
+        // SAFETY: the worker holds the timer slot exclusively under the lock.
+        unsafe { (*timer).Active = false }
+        unlockCDMQueue(q)
+        widevineFireTimer(context)
+        lockCDMQueue(q)
+    }
+}
+
+fn serveCDMQueue(q *CDMQueue) void {
+    // SAFETY: this worker owns the lock while selecting work.
+    unsafe {
+        const job = dequeueCDMJob(&(*q))
+        if !isNull(job) {
+            executeCDMJob(q, job)
+            return
+        }
+        const timer = nextCDMTimer(q)
+        if isNull(timer) {
+            waitCDMWorker(queueReady(q), queueMutex(q))
+            return
+        }
+        if (*timer).Deadline <= registryNow() {
+            runCDMTimer(q, timer)
+            return
+        }
+        discard waitRegistry(queueReady(q), queueMutex(q), (*timer).Deadline)
+    }
+}
+
+extern c fn runCDMWorker(raw *void) *void as fotone_ocdm_widevine_worker {
+    // SAFETY: the process owns the worker queue for the lifetime of the thread.
+    unsafe {
+        const q = pointerCast<*CDMQueue>(raw)
+        lockCDMQueue(q)
+        while true { serveCDMQueue(q) }
+        return null<*void>()
+    }
+}
+
+/// Run a job synchronously, including calls made within the worker.
+/// SAFETY: the caller keeps the job live until this function returns.
+extern c fn RunWidevineJob(job *CDMJob) void
+    as fotone_ocdm_widevine_run_job {
+    // SAFETY: a synchronous job is borrowed until its completion flag is set.
+    unsafe {
+        const q = processCDMQueue()
+        lockCDMQueue(q)
+        if (*q).Thread == currentCDMThread() {
+            unlockCDMQueue(q)
+            callCDMJob(job)
+            return
+        }
+        startCDMWorker(q)
+        enqueueCDMJob(q, &(*q), job)
+        while !(*job).Done { waitCDMWorker(queueDone(q), queueMutex(q)) }
+        unlockCDMQueue(q)
+    }
+}
+
+/// Schedule a job whose trampoline owns the allocation.
+/// SAFETY: the job remains live until its trampoline runs.
+extern c fn PostWidevineJob(job *CDMJob) void
+    as fotone_ocdm_widevine_post_job {
+    // SAFETY: enqueue publishes the owned job under the queue mutex.
+    unsafe {
+        const q = processCDMQueue()
+        lockCDMQueue(q)
+        startCDMWorker(q)
+        enqueueCDMJob(q, &(*q), job)
+        unlockCDMQueue(q)
+    }
+}
+
+fn placeCDMTimer(q *CDMQueue, deadline i64, context *void) void {
+    // SAFETY: the caller holds the lock while selecting a free timer slot.
+    unsafe {
+        const slots = timerSlots(q)
+        var i usize = 0
+        while i < 64 {
+            const timer = slots + i
+            if !(*timer).Active {
+                *timer = CDMTimer { Deadline = deadline Context = context
+                    Active = true }
+                wakeCDMWorker(queueReady(q))
+                return
+            }
+            i += 1
+        }
+    }
+}
+
+/// Schedule a monotonic CDM timer in milliseconds.
+/// SAFETY: context is an opaque token retained by the CDM.
+extern c fn ScheduleWidevineTimer(delay i64, context *void) void
+    as fotone_ocdm_widevine_schedule_timer {
+    const q = processCDMQueue()
+    lockCDMQueue(q)
+    const millis i64 = if delay < 0 { 0 } else { delay }
+    const now = registryNow()
+    const maxDeadline i64 = 9223372036854775807
+    const deadline = if millis > (maxDeadline - now) / 1000 {
+        maxDeadline
+    } else {
+        now + millis * 1000
+    }
+    placeCDMTimer(q, deadline, context)
+    unlockCDMQueue(q)
+}

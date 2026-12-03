@@ -1,0 +1,162 @@
+package fotone.webview
+
+import std.format as format
+import std.text as text
+
+extern c fn notificationApp() *void as g_application_get_default
+extern c fn notificationGetId(note *void) u64 as webkit_notification_get_id
+extern c fn notificationTitle(note *void) *const u8
+    as webkit_notification_get_title
+extern c fn notificationBody(note *void) *const u8
+    as webkit_notification_get_body
+extern c fn notificationClick(note *void) void as webkit_notification_clicked
+extern c fn notificationHash(key *const void) u32 as g_int64_hash
+extern c fn notificationEqual(a *const u8, b *const u8) i32 as g_int64_equal
+extern c fn notificationLookup(table *void, &id u64) *void
+    as g_hash_table_lookup
+extern c fn notificationRemove(table *void, &id u64) i32
+    as g_hash_table_remove
+extern c fn notificationTarget(value *void) u64 as g_variant_get_uint64
+extern c fn notificationVariant(id u64) *void as g_variant_new_uint64
+extern c fn notificationFindAction(app *void, name *const u8)
+    *void as g_action_map_lookup_action
+extern c fn notificationAddAction(app *void, entry *void)
+    void as g_action_map_add_action
+extern c fn notificationNew(title *const u8) *void as g_notification_new
+extern c fn notificationSetBody(note *void, body *const u8)
+    void as g_notification_set_body
+extern c fn notificationSetTarget(note *void, name *const u8, parameter *void)
+    void as g_notification_set_default_action_and_target_value
+extern c fn notificationSend(app *void, name *const u8, note *void)
+    void as g_application_send_notification
+extern c fn notificationWithdraw(app *void, name *const u8)
+    void as g_application_withdraw_notification
+
+fn notificationTable(create bool) *void {
+    // SAFETY: this WebKit type slot is used on the GTK thread.
+    unsafe {
+        const kind = permissionViewType()
+        const key = authnKey(cString("fotone-webview-notifications"))
+        var table = permissionData(kind, key)
+        if isNull(table) && create {
+            table = permissionNewTable(notificationHash, notificationEqual,
+                nativeFree, nativeUnref)
+            permissionSetData(kind, key, table)
+        }
+        return table
+    }
+}
+
+fn notificationName(id u64) *u8 {
+    // SAFETY: the returned NUL-terminated string owns its GString data.
+    unsafe {
+        const name = devtoolsString(cString("fotone-"))
+        const digits = format.U64(id)
+        var i u64 = 0
+        while i < text.ByteLen(digits) {
+            const digit = text.ByteAt(digits, i) else { break }
+            const byte = i8.From(digit) else { break }
+            discard devtoolsAppendChar(name, byte)
+            i += 1
+        }
+        return pointerCast<*u8>(devtoolsFreeString(name, 0))
+    }
+}
+
+/// Forward the desktop notification action to its live WebKit notification.
+/// SAFETY: parameter is a uint64 GVariant supplied by the registered action.
+extern c fn NotificationClicked(entry *void, parameter *void, data *void)
+    void as fotone_notification_clicked {
+    discard entry
+    discard data
+    // SAFETY: the lookup borrows the note, then this call retains it.
+    unsafe {
+        const table = notificationTable(false)
+        if isNull(table) { return }
+        var id = notificationTarget(parameter)
+        const note = notificationLookup(table, &id)
+        if isNull(note) { return }
+        discard nativeRef(note)
+        notificationClick(note)
+        nativeUnref(note)
+    }
+}
+
+/// Withdraw the desktop notification and release the stored WebKit reference.
+/// SAFETY: note is live for the duration of the WebKit close signal.
+extern c fn NotificationClosed(note *void, data *void)
+    void as fotone_notification_closed {
+    discard data
+    // SAFETY: the note is live and name is freed after GApplication uses it.
+    unsafe {
+        var id = notificationGetId(note)
+        const app = notificationApp()
+        if !isNull(app) {
+            const name = notificationName(id)
+            notificationWithdraw(app, name)
+            nativeFree(name)
+        }
+        const table = notificationTable(false)
+        if !isNull(table) { discard notificationRemove(table, &id) }
+    }
+}
+
+fn ensureNotificationAction(app *void) void {
+    // SAFETY: app is the default GApplication and the action name is static.
+    unsafe {
+        const name = cString("fotone-notification")
+        if !isNull(notificationFindAction(app, name)) { return }
+        const entry = contextAction(name, contextVariantType(cString("t")))
+        const clicked extern c fn(*void, *void, *void)
+            void = NotificationClicked
+        discard optionConnectObject(entry, cString("activate"),
+            pointerCast<extern c fn() void>(clicked), null<*void>(), 0)
+        notificationAddAction(app, entry)
+        nativeUnref(entry)
+    }
+}
+
+fn registerNotification(note *void, id u64) void {
+    // SAFETY: the table takes ownership of the key and one note reference.
+    unsafe {
+        const table = notificationTable(true)
+        const key = pointerCast<*u64>(nativeAllocate(sizeOf<u64>()))
+        *key = id
+        discard nativeTableReplace(table, pointerCast<*void>(key),
+            nativeRef(note))
+        const closed extern c fn(*void, *void) void = NotificationClosed
+        discard optionConnectObject(note, cString("closed"),
+            pointerCast<extern c fn() void>(closed), null<*void>(), 0)
+    }
+}
+
+fn publishNotification(app *void, note *void, id u64) void {
+    // SAFETY: the note owns title and body, which GNotification copies.
+    unsafe {
+        const message = notificationNew(notificationTitle(note))
+        notificationSetBody(message, notificationBody(note))
+        notificationSetTarget(message, cString("app.fotone-notification"),
+            notificationVariant(id))
+        const name = notificationName(id)
+        notificationSend(app, name, message)
+        nativeFree(name)
+        nativeUnref(message)
+    }
+}
+
+/// Publish a WebKit notification through the default GApplication.
+/// SAFETY: note is null or live on the owning WebKit thread.
+extern c fn ShowNotification(web *void, note *void, data *void)
+    i32 as fotone_notification_show {
+    if isNull(note) { return 0 }
+    // SAFETY: the default application and note are borrowed on the UI thread.
+    unsafe {
+        const app = notificationApp()
+        if isNull(app) { return 0 }
+        ensureNotificationAction(app)
+        const id = notificationGetId(note)
+        registerNotification(note, id)
+        publishNotification(app, note, id)
+        return 1
+    }
+}

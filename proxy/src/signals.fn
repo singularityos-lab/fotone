@@ -1,0 +1,305 @@
+package fotone.proxy
+
+/// Fields initialized by g_signal_query.
+struct SignalQuery {
+    /// Signal ID, or zero when absent.
+    ID u32
+    /// Interned signal name.
+    Name *const u8
+    /// Owning type.
+    Owner usize
+    /// Native signal flags.
+    Flags u32
+    /// Signal return type and optional static-scope bit.
+    Returns usize
+    /// Count of argument types.
+    Count u32
+    /// Borrowed native GType vector.
+    Types *void
+}
+
+/// One GType in a native signal parameter array.
+struct SignalType {
+    /// Public GType and optional static-scope bit.
+    Value usize
+}
+
+extern c fn signalID(name *const u8, kind usize) u32 as g_signal_lookup
+extern c fn signalQuery(id u32, &query SignalQuery) void as g_signal_query
+extern c fn signalClosure(kind usize, offset u32) *void
+as g_signal_type_cclosure_new
+extern c fn signalTypeVector(count usize, size usize) *void as g_malloc_n
+extern c fn signalFree(vector *void) void as g_free
+extern c fn engineRectangle() usize as webkit_rectangle_get_type
+extern c fn gtkRectangle() usize as gdk_rectangle_get_type
+extern c fn gtkWidget() usize as gtk_widget_get_type
+extern c fn signalGetObject(value *const void) *void as g_value_get_object
+extern c fn signalSetObject(value *void, object *void) void
+as g_value_set_object
+extern c fn signalTrue(hint *void, result *void, value *const void, data *void)
+i32 as g_signal_accumulator_true_handled
+extern c fn signalMarshal(
+    closure *void,
+    result *void,
+    count u32,
+    params *const void,
+    hint *void,
+    data *void
+) void as g_cclosure_marshal_generic
+extern c fn signalRegister(
+    name *const u8,
+    kind usize,
+    flags u32,
+    closure *void,
+    accumulator extern c fn(*void, *void, *const void, *void) i32,
+    accumulatorData *void,
+    marshal extern c fn(*void, *void, u32, *const void, *void, *void) void,
+    returned usize,
+    count u32,
+    params *void
+) u32 as g_signal_newv
+
+fn mapType(kind usize, engineType usize, proxyType usize) usize {
+    const scope = kind & 1
+    const base = kind - scope
+    if base == engineRectangle() return gtkRectangle() | scope
+    if base == engineType return proxyType | scope
+    kind
+}
+
+/// Accumulate the first non-null GTK view returned by create.
+/// SAFETY: GLib provides the initialized object GValues.
+extern c fn ObjectHandled(
+    hint *void,
+    result *void,
+    value *const void,
+    data *void
+) i32 as fotone_proxy_object_handled {
+    discard hint
+    discard data
+    // SAFETY: the source value holds an optional borrowed GObject.
+    unsafe {
+        const object = signalGetObject(value)
+        signalSetObject(result, object)
+        return if isNull(object) { 1 } else { 0 }
+    }
+}
+
+/// Register a compatible copy of an engine signal on a proxy class.
+/// SAFETY: the class types are live and offset names its native class closure.
+extern c fn CopySignal(
+    name *const u8,
+    engineType usize,
+    proxyType usize,
+    offset u32,
+    create bool
+) u32 as fotone_proxy_copy_signal {
+    // SAFETY: GObject owns the queried descriptor and copies the type array.
+    unsafe {
+        const none = null<*void>()
+        var query = SignalQuery { ID = 0 Name = null<*const u8>()
+            Owner = 0 Flags = 0 Returns = 0 Count = 0 Types = none }
+        signalQuery(signalID(name, engineType), &query)
+        if query.ID == 0 return 0
+        const count = usize.From(query.Count)
+        const vector = if count == 0 { none } else {
+            signalTypeVector(count, sizeOf<SignalType>())
+        }
+        const source = pointerCast<*const SignalType>(query.Types)
+        const types = pointerCast<*SignalType>(vector)
+        var i usize = 0
+        while i < count {
+            const item = mapType((*(source + i)).Value, engineType, proxyType)
+            *(types + i) = SignalType { Value = item }
+            i += 1
+        }
+        const returned = if create { gtkWidget() } else {
+            mapType(query.Returns, engineType, proxyType)
+        }
+        const object extern c fn(*void, *void, *const void, *void)
+            i32 = ObjectHandled
+        const handled extern c fn(*void, *void, *const void, *void)
+            i32 = signalTrue
+        const marshal extern c fn(*void, *void, u32, *const void, *void, *void)
+            void = signalMarshal
+        const empty = pointerCast<
+            extern c fn(*void, *void, *const void, *void) i32>(none)
+        const accumulator = if create { object } else {
+            if query.Returns == 20 { handled } else { empty }
+        }
+        const id = signalRegister(name, proxyType, query.Flags,
+            signalClosure(proxyType, offset), accumulator, none,
+            marshal, returned, query.Count, vector)
+        signalFree(vector)
+        return id
+    }
+}
+
+extern c fn signalIsA(kind usize, parent usize) i32 as g_type_is_a
+extern c fn signalGetBoxed(value *const PropertyValue) *void
+as g_value_get_boxed
+extern c fn signalSetBoxed(value *PropertyValue, boxed *const void) void
+as g_value_set_boxed
+extern c fn signalEmit(
+    args *const PropertyValue,
+    id u32,
+    detail u32,
+    result *PropertyValue
+) void as g_signal_emitv
+
+fn relayArgument(
+    dest *PropertyValue,
+    source *const PropertyValue,
+    engineType usize,
+    proxyType usize,
+    wrap extern c fn(*void) *void
+) void {
+    // SAFETY: dest is zeroed and source belongs to the active signal.
+    unsafe {
+        const kind = (*source).TypeID
+        if kind == engineRectangle() {
+            discard propertyInit(dest, gtkRectangle())
+            signalSetBoxed(dest, signalGetBoxed(source))
+            return
+        }
+        if signalIsA(kind, engineType) != 0 {
+            discard propertyInit(dest, proxyType)
+            const object = signalGetObject(pointerCast<*const void>(source))
+            signalSetObject(pointerCast<*void>(dest), wrap(object))
+            return
+        }
+        discard propertyInit(dest, kind)
+        propertyCopy(source, dest)
+    }
+}
+
+/// Emit the matching GTK signal and adapt object and boxed arguments.
+/// SAFETY: GLib lends source and result. The caller zeros eight args and out.
+extern c fn RelaySignal(
+    proxy *void,
+    engineType usize,
+    proxyType usize,
+    id u32,
+    count u32,
+    source *const PropertyValue,
+    result *PropertyValue,
+    eventType usize,
+    create bool,
+    wrap extern c fn(*void) *void,
+    unwrap extern c fn(*void) *void,
+    args *PropertyValue,
+    out *PropertyValue
+) void as fotone_proxy_relay_signal {
+    if id == 0 return
+    // SAFETY: this emission exclusively owns its generated argument values.
+    unsafe {
+        discard propertyInit(args, proxyType)
+        signalSetObject(pointerCast<*void>(args), proxy)
+        var used usize = 1
+        var i usize = 1
+        while i < usize.From(count) && used < 8 {
+            if i == 2 && eventType != 0 {
+                discard propertyInit(args + used, eventType)
+                used += 1
+            }
+            relayArgument(args + used, source + i, engineType, proxyType, wrap)
+            used += 1
+            i += 1
+        }
+
+        if isNull(result) {
+            signalEmit(args, id, 0, result)
+        } else {
+            var query = SignalQuery { ID = 0 Name = null<*const u8>()
+                Owner = 0 Flags = 0 Returns = 0 Count = 0
+                Types = null<*void>() }
+            signalQuery(id, &query)
+            discard propertyInit(out, query.Returns - (query.Returns & 1))
+            signalEmit(args, id, 0, out)
+            if create {
+                const object = signalGetObject(pointerCast<*const void>(out))
+                signalSetObject(pointerCast<*void>(result), unwrap(object))
+            } else {
+                propertyCopy(out, result)
+            }
+            propertyUnset(out)
+        }
+        i = 0
+        while i < used {
+            propertyUnset(args + i)
+            i += 1
+        }
+    }
+}
+
+extern c fn relayClosure(
+    callback extern c fn() void,
+    context *void,
+    destroy *void
+) *void as g_cclosure_new
+extern c fn relayMetaMarshal(
+    closure *void,
+    context *void,
+    marshal extern c fn(*void, *void, u32, *const void, *void, *void) void
+) void as g_closure_set_meta_marshal
+extern c fn relayConnectClosure(
+    web *void,
+    name *const u8,
+    closure *void,
+    after i32
+) usize as g_signal_connect_closure
+extern c fn relayConnectNotify(
+    web *void,
+    name *const u8,
+    callback extern c fn(*void, *const ParamSpec, *void) void,
+    context *void,
+    destroy *void,
+    flags u32
+) usize as g_signal_connect_data
+
+/// Supply the C closure callback. The meta-marshaller handles emission.
+extern c fn RelayPlaceholder() void as fotone_proxy_relay_placeholder {}
+
+fn connectRelay(
+    web *void,
+    proxy *void,
+    engineType usize,
+    name *const u8,
+    marshal extern c fn(*void, *void, u32, *const void, *void, *void) void
+) u32 {
+    if isNull(name) return 0
+    // SAFETY: the live engine takes ownership of the connected closure.
+    unsafe {
+        const id = signalID(name, engineType)
+        if id == 0 return 0
+        const closure = relayClosure(RelayPlaceholder, proxy, null<*void>())
+        relayMetaMarshal(closure, proxy, marshal)
+        discard relayConnectClosure(web, name, closure, 0)
+        return id
+    }
+}
+
+/// Attach the available engine signals and property notification.
+/// SAFETY: name and ID vectors have count entries. Proxy owns the engine.
+extern c fn ConnectRelays(
+    web *void,
+    proxy *void,
+    engineType usize,
+    names *const PropertyName,
+    ids *u32,
+    count usize,
+    marshal extern c fn(*void, *void, u32, *const void, *void, *void) void,
+    notify extern c fn(*void, *const ParamSpec, *void) void
+) void as fotone_proxy_connect_relays {
+    // SAFETY: GLib adopts each closure when connected to its live engine.
+    unsafe {
+        var i usize = 0
+        while i < count {
+            const name = (*(names + i)).Value
+            *(ids + i) = connectRelay(web, proxy, engineType, name, marshal)
+            i += 1
+        }
+        discard relayConnectNotify(web, cString("notify"), notify,
+            proxy, null<*void>(), 0)
+    }
+}

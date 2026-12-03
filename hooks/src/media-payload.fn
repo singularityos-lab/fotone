@@ -1,0 +1,111 @@
+package fotone.hooks
+
+/// Play request for a local isolated media pipeline.
+@layout(c)
+struct MediaPlay {
+    /// Pipeline flags.
+    Flags u32
+    /// Reserved alignment word.
+    Pad u32
+    /// Announced size of the download.
+    Size u64
+}
+
+/// Control request with an operation and numeric value.
+@layout(c)
+struct MediaControl {
+    /// Daemon operation.
+    Op u32
+    /// Reserved alignment word.
+    Pad u32
+    /// Operation argument.
+    Value f64
+}
+
+fn mediaPart(&vectors [MediaVector], fd i32, kind u32, size u32, count usize)
+bool {
+    // SAFETY: vectors has one writable header slot and count payload slots.
+    unsafe { return SendMediaPacket(fd, kind, size, vectors.pointer, count) }
+}
+
+fn sendMediaBytes(
+    fd i32,
+    kind u32,
+    data *const u8,
+    size u32,
+    tail *const u8,
+    tailSize u32
+) bool {
+    const first = MediaVector { Data = data Length = usize.From(size) }
+    const last = MediaVector { Data = tail Length = usize.From(tailSize) }
+    var vectors [3]MediaVector = [first, first, last]
+    const count usize = if tailSize == 0 { 2 } else { 3 }
+    mediaPart(&vectors, fd, kind, size + tailSize, count)
+}
+
+fn sendPlayRecord(fd i32, &play [MediaPlay]) bool {
+    // SAFETY: play and the caps string are borrowed through sendmsg.
+    unsafe {
+        return sendMediaBytes(fd, 9, pointerCast<*const u8>(play.pointer),
+            16, cString("video/x-raw,format=BGRA"), 24)
+    }
+}
+
+fn sendMediaPlay(fd i32, size u64) bool {
+    var play [1]MediaPlay = [MediaPlay { Flags = 1 Pad = 0 Size = size }]
+    sendPlayRecord(fd, &play)
+}
+
+fn sendControlRecord(fd i32, &record [MediaControl]) void {
+    // SAFETY: record is borrowed through sendmsg.
+    unsafe {
+        discard sendMediaBytes(fd, 12, pointerCast<*const u8>(record.pointer),
+            16, null<*const u8>(), 0)
+    }
+}
+
+fn sendMediaControl(fd i32, op u32, value f64) void {
+    const control = MediaControl { Op = op Pad = 0 Value = value }
+    var record [1]MediaControl = [control]
+    sendControlRecord(fd, &record)
+}
+
+fn sendMediaWithOffset(
+    fd i32,
+    kind u32,
+    &value [u64],
+    data *const u8,
+    size u32
+) bool {
+    // SAFETY: the offset record and body are borrowed through sendmsg.
+    unsafe {
+        return sendMediaBytes(fd, kind, pointerCast<*const u8>(value.pointer),
+            8, data, size)
+    }
+}
+
+fn sendMediaNumber(fd i32, kind u32, value u64) bool {
+    // SAFETY: a zero tail length leaves the single offset vector.
+    unsafe {
+        var record [1]u64 = [value]
+        return sendMediaWithOffset(fd, kind, &record, null<*const u8>(), 0)
+    }
+}
+
+fn sendMediaRange(fd i32, offset u64, range MediaTake) u64 {
+    var sent usize = 0
+    // SAFETY: the caller holds the lock for the borrowed download bytes.
+    unsafe {
+        while sent < range.Length {
+            const remaining = range.Length - sent
+            const length = if remaining < 65520 { remaining } else { 65520 }
+            const size = u32.From(length) else { break }
+            var record [1]u64 = [offset + u64.From(sent)]
+            if !sendMediaWithOffset(fd, 10, &record, range.Data + sent, size) {
+                break
+            }
+            sent += length
+        }
+    }
+    offset + u64.From(sent)
+}

@@ -1,0 +1,272 @@
+package fotone.compat
+
+import std.format as format
+import std.text as text
+
+/// Public prefix of a GParamSpec.
+struct PropertySpec {
+    /// Instance class.
+    Class *void
+    /// Interned property name.
+    Name *const u8
+    /// Property read, write and construction flags.
+    Flags u32
+    /// Property value type.
+    ValueType usize
+    /// Class owning the property.
+    Owner usize
+}
+
+/// Public GLib signal query.
+struct SignalInfo {
+    /// Signal ID.
+    ID u32
+    /// Interned signal name.
+    Name *const u8
+    /// Owning type.
+    Owner usize
+    /// Signal flags.
+    Flags u32
+    /// Return type with its static-scope bit.
+    ReturnType usize
+    /// Argument count.
+    Count u32
+    /// Argument types with their static-scope bits.
+    Parameters *const usize
+}
+
+/// Public GType size query.
+struct NativeType {
+    /// Queried type.
+    Kind usize
+    /// Interned type name.
+    Name *const u8
+    /// Class size.
+    ClassBytes u32
+    /// Instance size.
+    InstanceBytes u32
+}
+
+/// Name and value shared by the GLib enum and flags value records.
+struct NamedValue {
+    /// Numeric value bits.
+    Value u32
+    /// Canonical name.
+    Name *const u8
+    /// Alternate nickname.
+    Nick *const u8
+}
+
+/// Public GEnumClass layout.
+struct NativeEnum {
+    /// Class type.
+    Kind usize
+    /// Minimum enum value.
+    Minimum i32
+    /// Maximum enum value.
+    Maximum i32
+    /// Number of members.
+    Count u32
+    /// Owned member array.
+    Values *NamedValue
+}
+
+/// Public GFlagsClass layout.
+struct NativeFlags {
+    /// Class type.
+    Kind usize
+    /// Mask of supported flags.
+    Mask u32
+    /// Number of members.
+    Count u32
+    /// Owned member array.
+    Values *NamedValue
+}
+
+extern c fn typeName(kind usize) *const u8 as g_type_name
+extern c fn typeParent(kind usize) usize as g_type_parent
+extern c fn typeBase(kind usize) usize as g_type_fundamental
+extern c fn typeFlags(kind usize, flags u32) i32 as g_type_test_flags
+extern c fn typeQuery(kind usize, &value NativeType) void as g_type_query
+extern c fn typeRetainClass(kind usize) *void as g_type_class_ref
+extern c fn typeReleaseClass(nativeClass *void) void as g_type_class_unref
+extern c fn classProperties(nativeClass *void, &count u32) **PropertySpec
+as g_object_class_list_properties
+extern c fn listSignals(kind usize, &count u32) *u32 as g_signal_list_ids
+extern c fn querySignal(id u32, &info SignalInfo) void as g_signal_query
+extern c fn nativeSignalName(id u32) *const u8 as g_signal_name
+extern c fn compareText(a *const u8, b *const u8) i32 as g_strcmp0
+extern c fn sortNative(
+    values *void,
+    count i32,
+    itemSize usize,
+    compare extern c fn(*const void, *const void, *void) i32,
+    data *void
+) void as g_qsort_with_data
+extern c fn splitNames(value *const u8, separator *const u8, max i32)
+**u8 as g_strsplit
+extern c fn dropNames(values **u8) void as g_strfreev
+
+/// SAFETY: GLib supplies pointers to the property pointer elements.
+extern c fn ByProperty(a *const void, b *const void, data *void)
+i32 as fotone_compat_cmp_property {
+    // SAFETY: each slot points to a live GParamSpec.
+    unsafe {
+        const x = *pointerCast<*const *PropertySpec>(a)
+        const y = *pointerCast<*const *PropertySpec>(b)
+        return compareText((*x).Name, (*y).Name)
+    }
+}
+
+/// SAFETY: GLib supplies live guint elements from the signal list.
+extern c fn BySignal(a *const void, b *const void, data *void)
+i32 as fotone_compat_cmp_signal {
+    // SAFETY: both elements remain live until the native sort returns.
+    unsafe {
+        return compareText(nativeSignalName(*pointerCast<*const u32>(a)),
+            nativeSignalName(*pointerCast<*const u32>(b)))
+    }
+}
+
+fn properties(kind usize, nativeClass *void) void {
+    // SAFETY: GLib returns an owned array of borrowed specs.
+    unsafe {
+        var count u32 = 0
+        const list = classProperties(nativeClass, &count)
+        const total = i32.From(count) else { freeValue(list) return }
+        sortNative(list, total, sizeOf<*PropertySpec>(), ByProperty,
+            null<*void>())
+        var i usize = 0
+        while i < usize.From(count) {
+            const item = **(list + i)
+            i += 1
+            if item.Owner != kind continue
+            output("  prop " + fiText(item.Name) + " " +
+                fiText(typeName(item.ValueType)) + " " +
+                format.U64(u64.From(item.Flags & 15)) + "\n")
+        }
+        freeValue(list)
+    }
+}
+
+fn signalType(kind usize) String {
+    // SAFETY: clearing the static-scope bit recovers a GLib type ID.
+    unsafe { return fiText(typeName(kind - (kind & 1))) }
+}
+
+fn describeSignal(id u32) void {
+    // SAFETY: GLib fills the query and owns its parameter type array.
+    unsafe {
+        var q = SignalInfo { ID = 0 Name = null<*const u8>() Owner = 0
+            Flags = 0 ReturnType = 0 Count = 0
+            Parameters = null<*const usize>() }
+        querySignal(id, &q)
+        output("  signal " + fiText(q.Name) + " " + signalType(q.ReturnType) +
+            " " + format.U64(u64.From(q.Flags & 35)) + " (")
+        var i usize = 0
+        while i < usize.From(q.Count) {
+            if i > 0 { output(", ") }
+            output(signalType(*(q.Parameters + i)))
+            i += 1
+        }
+        output(")\n")
+    }
+}
+
+fn signals(kind usize) void {
+    // SAFETY: GLib returns a writable array of signal IDs.
+    unsafe {
+        var count u32 = 0
+        const list = listSignals(kind, &count)
+        const total = i32.From(count) else { freeValue(list) return }
+        sortNative(list, total, sizeOf<u32>(), BySignal, null<*void>())
+        var i usize = 0
+        while i < usize.From(count) { describeSignal(*(list + i)) i += 1 }
+        freeValue(list)
+    }
+}
+
+fn describeValues(list *NamedValue, count usize, signed bool) void {
+    // SAFETY: count bounds the values borrowed from the retained class.
+    unsafe {
+        var i usize = 0
+        while i < count {
+            const item = *(list + i)
+            const bits = i64.From(item.Value)
+            const number = if signed && bits > 2147483647 {
+                format.I64(bits - 4294967296)
+            } else { format.I64(bits) }
+            output("  value " + fiText(item.Name) + " " + number + "\n")
+            i += 1
+        }
+    }
+}
+
+fn classDetails(kind usize, base usize) void {
+    // SAFETY: the retained class owns all data read by this call.
+    unsafe {
+        const nativeClass = typeRetainClass(kind)
+        if base == 48 {
+            const value = *pointerCast<*NativeEnum>(nativeClass)
+            describeValues(value.Values, usize.From(value.Count), true)
+        } else {
+            if base == 52 {
+                const value = *pointerCast<*NativeFlags>(nativeClass)
+                describeValues(value.Values, usize.From(value.Count), false)
+            } else { properties(kind, nativeClass) }
+        }
+        typeReleaseClass(nativeClass)
+    }
+}
+
+fn describe(kind usize) void {
+    // SAFETY: all type data is accessed through GLib's public type API.
+    unsafe {
+        var q = NativeType { Kind = 0 Name = null<*const u8>()
+            ClassBytes = 0 InstanceBytes = 0 }
+        if typeFlags(kind, 1) != 0 { typeQuery(kind, &q) }
+        const parent = typeParent(kind)
+        const label = if parent == 0 { "-" } else { fiText(typeName(parent)) }
+        output("type " + fiText(typeName(kind)) + " parent " + label +
+            " class " + format.U64(u64.From(q.ClassBytes)) +
+            " instance " + format.U64(u64.From(q.InstanceBytes)) + "\n")
+        const base = typeBase(kind)
+        if base == 48 || base == 52 || base == 80 { classDetails(kind, base) }
+        if base == 80 || base == 8 { signals(kind) }
+    }
+}
+
+fn report(library *void) void {
+    // SAFETY: the embedded symbol list and each split name are terminated.
+    unsafe {
+        const entries = splitNames(inventory(), cString("\n"), -1)
+        var count usize = 0
+        var missing u64 = 0
+        while !isNull(*(entries + count)) {
+            const name = *(entries + count)
+            count += 1
+            const length = byteLength(name)
+            if length == 0 || length >= 256 continue
+            if isNull(symbol(library, name)) {
+                output("missing " + fiText(name) + "\n")
+                missing += 1
+            }
+        }
+        output("symbols " + format.U64(namingLines()) +
+            " missing " + format.U64(missing) + "\n")
+        var index usize = 0
+        while index < count {
+            const name = *(entries + index)
+            index += 1
+            const label = fiText(name)
+            if !text.EndsWith(label, "_get_type") || byteLength(name) >= 256 {
+                continue
+            }
+            const address = symbol(library, name)
+            if isNull(address) continue
+            const get = pointerCast<extern c fn() usize>(address)
+            describe(get())
+        }
+        dropNames(entries)
+    }
+}

@@ -1,0 +1,129 @@
+package fotone.hooks
+
+/// Surface geometry shared by both direction conversions.
+@layout(c)
+struct VaPixels {
+    /// Byte offset of chroma within the native surface.
+    Chroma usize
+    /// Native luma stride.
+    PitchY usize
+    /// Native chroma stride.
+    PitchUv usize
+    /// Visible luma columns.
+    Width usize
+    /// Visible luma rows.
+    Height usize
+    /// Visible left edge in the native surface.
+    Left usize
+    /// Visible top edge in the native surface.
+    Top usize
+    /// I420 luma stride.
+    StrideY usize
+    /// I420 U stride.
+    StrideU usize
+    /// I420 V stride.
+    StrideV usize
+}
+
+fn copyVaLuma(
+    target *u8,
+    targetPitch usize,
+    source *const u8,
+    sourcePitch usize,
+    width usize,
+    height usize
+) void {
+    // SAFETY: each surface exposes height rows of at least width bytes.
+    unsafe {
+        var row usize = 0
+        while row < height {
+            discard copyHookBytes(target + row * targetPitch,
+                source + row * sourcePitch, width)
+            row += 1
+        }
+    }
+}
+
+fn interleaveVaRow(out *u8, u *const u8, v *const u8, count usize) void {
+    // SAFETY: both chroma planes borrow count bytes, the destination twice it.
+    unsafe {
+        var target = out
+        var sourceU = u
+        var sourceV = v
+        const end = u + count
+        while sourceU != end {
+            *target = *sourceU
+            target = target + 1
+            *target = *sourceV
+            target = target + 1
+            sourceU = sourceU + 1
+            sourceV = sourceV + 1
+        }
+    }
+}
+
+fn separateVaRow(source *const u8, u *u8, v *u8, count usize) void {
+    // SAFETY: each destination has one byte per interleaved chroma pair.
+    unsafe {
+        var input = source
+        var targetU = u
+        var targetV = v
+        const end = u + count
+        while targetU != end {
+            *targetU = *input
+            input = input + 1
+            *targetV = *input
+            input = input + 1
+            targetU = targetU + 1
+            targetV = targetV + 1
+        }
+    }
+}
+
+/// Upload planar I420 into a pitched NV12 surface.
+/// SAFETY: the caller owns the destination and borrows the three source planes.
+extern c fn UploadVaPixels(
+    target *u8,
+    y *const u8,
+    u *const u8,
+    v *const u8,
+    &plane VaPixels
+) void as fotone_va_upload_nv12 {
+    copyVaLuma(target, plane.PitchY, y, plane.StrideY, plane.Width,
+        plane.Height)
+    // SAFETY: the plane geometry describes the mapped VA and I420 surfaces.
+    unsafe {
+        var row usize = 0
+        while row < plane.Height / 2 {
+            const output = target + plane.Chroma + row * plane.PitchUv
+            interleaveVaRow(output, u + row * plane.StrideU,
+                v + row * plane.StrideV, plane.Width / 2)
+            row += 1
+        }
+    }
+}
+
+/// Copy the visible rectangle of a pitched NV12 surface into I420 planes.
+/// SAFETY: each pointer covers its plane with the supplied pitch and extent.
+extern c fn DownloadVaPixels(
+    source *const u8,
+    y *u8,
+    u *u8,
+    v *u8,
+    &plane VaPixels
+) void as fotone_va_download_i420 {
+    // SAFETY: the crop lies within the mapped source and supplied planes.
+    unsafe {
+        const luma = source + plane.Top * plane.PitchY + plane.Left
+        copyVaLuma(y, plane.StrideY, luma, plane.PitchY, plane.Width,
+            plane.Height)
+        const chroma = source + plane.Chroma + plane.Left
+        var row usize = 0
+        while row < plane.Height / 2 {
+            const input = chroma + (plane.Top / 2 + row) * plane.PitchUv
+            separateVaRow(input, u + row * plane.StrideU,
+                v + row * plane.StrideV, plane.Width / 2)
+            row += 1
+        }
+    }
+}

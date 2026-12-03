@@ -1,0 +1,119 @@
+package fotone.webgpu
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn DeviceCreateXRBinding(device *void) *void
+    as wgpuDeviceCreateXRBinding {
+    // SAFETY: there is no native XR object to return.
+    unsafe { return null<*void>() }
+}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn BindingCreateXRProjectionLayer(
+    binding *void,
+    format u32,
+    depth *u32,
+    usage u32,
+    scale f64
+) *void
+    as wgpuBindingCreateXRProjectionLayer {
+    // SAFETY: there is no native XR object to return.
+    unsafe { return null<*void>() }
+}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn BindingGetViewSubImage(
+    binding *void,
+    layer *void,
+    nativeView *void
+) *void
+    as wgpuBindingGetViewSubImage {
+    // SAFETY: there is no native XR object to return.
+    unsafe { return null<*void>() }
+}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRSubImageGetColorTexture(image *void) *void
+    as wgpuXRSubImageGetColorTexture {
+    // SAFETY: there is no native XR object to return.
+    unsafe { return null<*void>() }
+}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRSubImageGetDepthStencilTexture(image *void) *void
+    as wgpuXRSubImageGetDepthStencilTexture {
+    // SAFETY: there is no native XR object to return.
+    unsafe { return null<*void>() }
+}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRBindingReference(handle *void) void
+    as wgpuXRBindingReference {}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRBindingRelease(handle *void) void
+    as wgpuXRBindingRelease {}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRBindingIsValid(handle *void) u32
+    as wgpuXRBindingIsValid {
+    0
+}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRSubImageReference(handle *void) void
+    as wgpuXRSubImageReference {}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRSubImageRelease(handle *void) void
+    as wgpuXRSubImageRelease {}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRSubImageIsValid(handle *void) u32
+    as wgpuXRSubImageIsValid {
+    0
+}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRProjectionLayerReference(handle *void) void
+    as wgpuXRProjectionLayerReference {}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRProjectionLayerRelease(handle *void) void
+    as wgpuXRProjectionLayerRelease {}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRProjectionLayerIsValid(handle *void) u32
+    as wgpuXRProjectionLayerIsValid {
+    0
+}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRViewReference(handle *void) void
+    as wgpuXRViewReference {}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRViewRelease(handle *void) void
+    as wgpuXRViewRelease {}
+
+/// WebXR is unavailable in this backend.
+/// SAFETY: handles are accepted without being dereferenced.
+extern c fn XRViewIsValid(handle *void) u32
+    as wgpuXRViewIsValid {
+    0
+}

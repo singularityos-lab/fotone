@@ -1,0 +1,190 @@
+package fotone.hooks
+
+fn signedMediaWord(value u64) i64 {
+    const positive = i64.From(value) else {
+        const maximum u64 = 18446744073709551615
+        const magnitude = i64.From(maximum - value) else {
+            return 0
+        }
+        return -1 - magnitude
+    }
+    positive
+}
+
+fn mediaTextLength(data *const u8, size usize) usize {
+    // SAFETY: size bounds every byte of this borrowed message.
+    unsafe {
+        var index usize = 0
+        while index < size {
+            if *(data + index) == 0 { return index }
+            index += 1
+        }
+        return size
+    }
+}
+
+fn receiveMediaNeed(client *MediaClient, body *const u8, size usize) void {
+    if size < 16 { return }
+    // SAFETY: both fields fit the message and the mutex protects the request.
+    unsafe {
+        const offset = cacheWord(body, 8)
+        const length = u32.From(cacheWord(body + 8, 4)) else { return }
+        lockHookState(client)
+        (*client).Need = MediaNeed {
+            Offset = offset Length = length Pending = true
+        }
+        const restart = transitionMediaRequest(client)
+        unlockHookState(client)
+        notifyMediaRestart(client, restart, offset)
+    }
+}
+
+fn receiveMediaCaps(client *MediaClient, body *const u8, size usize) void {
+    // SAFETY: the reader holds the body until both fields are parsed.
+    unsafe {
+        const count = mediaTextLength(body, size)
+        var width u32 = 0
+        var height u32 = 0
+        if !MediaCapsField(body, count, cString("width"), 5, &width) { return }
+        if !MediaCapsField(body, count, cString("height"), 6, &height) {
+            return
+        }
+        lockHookState(client)
+        const changed = updateMediaSize(&(*client), width, height)
+        unlockHookState(client)
+        if changed {
+            const event = (*client).Events
+            const callback = event.Size
+            callback(event.Context, width, height)
+        }
+    }
+}
+
+fn updateMediaSize(&client MediaClient, width u32, height u32) bool {
+    const changed = client.Width != width || client.Height != height
+    client.Width = width
+    client.Height = height
+    changed
+}
+
+fn readFrameInfo(body *const u8) MediaFrameInfo {
+    // SAFETY: the caller checked the full 72-byte frame record.
+    unsafe {
+        return MediaFrameInfo {
+            Id = cacheWord(body, 8)
+            Slot = signedMediaWord(cacheWord(body + 8, 8))
+            Offset = usize.From(cacheWord(body + 24, 8))
+            Length = usize.From(cacheWord(body + 32, 8))
+            Extent = usize.From(cacheWord(body + 40, 8))
+            Pts = cacheWord(body + 48, 8)
+        }
+    }
+}
+
+fn receiveMediaFrame(client *MediaClient, body *const u8, size usize, fd i32)
+void {
+    if size < 72 {
+        closeMediaDescriptor(fd)
+        return
+    }
+    const info = readFrameInfo(body)
+    lockHookState(client)
+    const shown = showMediaFrame(client, info, fd)
+    // SAFETY: client owns the socket, frame state and copied callbacks.
+    unsafe {
+        if !shown { discard sendMediaNumber((*client).Fd, 2, info.Id) }
+        unlockHookState(client)
+        const event = (*client).Events
+        const callback = event.Frame
+        callback(event.Context)
+    }
+}
+
+fn receiveMediaState(client *MediaClient, body *const u8, size usize) void {
+    if size < 24 { return }
+    // SAFETY: the checked message size covers all three state fields.
+    unsafe {
+        const position = signedMediaWord(cacheWord(body, 8))
+        const duration = signedMediaWord(cacheWord(body + 8, 8))
+        const flags = u32.From(cacheWord(body + 16, 4)) else { return }
+        const event = (*client).Events
+        const callback = event.State
+        callback(event.Context, position, duration, flags)
+    }
+}
+
+fn notifyMediaFailure(
+    client *MediaClient,
+    body *const u8,
+    size usize,
+    &buffer [[8]u64]
+) void {
+    // SAFETY: the body is live and buffer has 512 writable bytes.
+    unsafe {
+        const destination = pointerCast<*u8>(buffer.pointer)
+        const textLength = if size > 8 { size - 8 } else { 0 }
+        var written usize = 0
+        if textLength != 0 {
+            const start = body + 8
+            const skip = mediaTextLength(start, textLength)
+            if skip < textLength {
+                const value = start + skip + 1
+                const count = mediaTextLength(value, textLength - skip - 1)
+                written = if count < 511 { count } else { 511 }
+                discard copyHookBytes(destination, value, written)
+            }
+        }
+        *(destination + written) = 0
+        const event = (*client).Events
+        const callback = event.Failed
+        callback(event.Context, destination)
+    }
+}
+
+fn receiveMediaFailure(client *MediaClient, body *const u8, size usize) void {
+    const row [8]u64 = [0, 0, 0, 0, 0, 0, 0, 0]
+    var buffer [8][8]u64 = [row, row, row, row, row, row, row, row]
+    notifyMediaFailure(client, body, size, &buffer)
+}
+
+fn dispatchMedia(
+    client *MediaClient,
+    message MediaReceived,
+    body *const u8
+) void {
+    if message.Kind == 6 {
+        receiveMediaFrame(client, body, message.Length, message.Fd)
+        return
+    }
+    closeMediaDescriptor(message.Fd)
+    match MediaCode.Value(message.Kind) {
+        Value(5): { receiveMediaCaps(client, body, message.Length) }
+        Value(7): {
+            // SAFETY: the client retains and owns the callback table.
+            unsafe {
+                const event = (*client).Events
+                const callback = event.Ended
+                callback(event.Context)
+            }
+        }
+        Value(8): { receiveMediaFailure(client, body, message.Length) }
+        Value(11): { receiveMediaNeed(client, body, message.Length) }
+        Value(13): { receiveMediaState(client, body, message.Length) }
+        _: {}
+    }
+}
+
+/// Read daemon messages until the client socket closes.
+/// SAFETY: context is an owned client retained until its reader joins.
+extern c fn runMediaReader(context *void) *void as fotone_media_reader {
+    // SAFETY: the reader owns the receive buffer until the thread exits.
+    unsafe {
+        const client = pointerCast<*MediaClient>(context)
+        const buffer = (*client).Buffer
+        var message = MediaReceived { Kind = 0 Fd = -1 Length = 0 }
+        while ReceiveMediaPacket((*client).Fd, buffer, 65536, &message) {
+            dispatchMedia(client, message, buffer + 8)
+        }
+        return null<*void>()
+    }
+}

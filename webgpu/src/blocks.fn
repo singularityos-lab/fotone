@@ -1,0 +1,219 @@
+package fotone.webgpu
+
+/// Prefix of the Objective-C Blocks descriptor.
+@layout(c)
+struct BlockDescriptor {
+    /// Reserved field of the native ABI.
+    Reserved usize
+    /// Complete block allocation size.
+    Size usize
+    /// Optional copy helper when the copy/dispose flag is set.
+    Copy *void
+    /// Optional dispose helper when the copy/dispose flag is set.
+    Dispose *void
+}
+
+/// Common prefix shared by stack, heap and global blocks.
+@layout(c)
+struct BlockLiteral {
+    /// Runtime block class address.
+    Class *void
+    /// ABI flags and saturated reference count.
+    Flags i32
+    /// Reserved field of the native ABI.
+    Reserved i32
+    /// Invocation function.
+    Invoke *void
+    /// Borrowed native descriptor.
+    Descriptor *void
+}
+
+/// Prefix of a forwarded by-reference block capture.
+@layout(c)
+struct BlockByref {
+    /// Runtime class address.
+    Class *void
+    /// Current forwarding target.
+    Forward *void
+    /// ABI flags and saturated reference count.
+    Flags i32
+    /// Allocation size, including capture data.
+    Size u32
+    /// Optional helper to retain capture data.
+    Keep *void
+    /// Optional helper to release capture data.
+    Destroy *void
+}
+
+/// Single native pointer used for an object capture assignment.
+@layout(c)
+struct BlockCapture {
+    /// Retained or borrowed capture.
+    Value *void
+}
+
+extern c fn allocateBlock(size usize) *void as malloc
+extern c fn releaseBlock(block *void) void as free
+extern c fn blockMallocClass() *void as fotone_webgpu_malloc_block_class
+extern c fn blockFlags(&flags i32) i32 as g_atomic_int_get
+extern c fn replaceBlockFlags(&flags i32, before i32, after i32)
+i32 as g_atomic_int_compare_and_exchange
+extern c fn abortBlock() void as abort
+
+fn retainFlags(&flags i32) void {
+    while true {
+        const old = blockFlags(&flags)
+        if (old & 65534) == 65534 { return }
+        if replaceBlockFlags(&flags, old, old + 2) != 0 { return }
+    }
+}
+
+fn releaseFlags(&flags i32) bool {
+    while true {
+        const old = blockFlags(&flags)
+        const refs = old & 65534
+        if refs == 65534 || refs == 0 { return false }
+        const last = refs == 2
+        const after = if last { (old - 2) | 1 } else { old - 2 }
+        if replaceBlockFlags(&flags, old, after) != 0 { return last }
+    }
+    false
+}
+
+fn invokeCopyHelper(raw *void, dst *void, src *const void) void {
+    if isNull(raw) { return }
+    // SAFETY: this ABI callback accepts copied and original block addresses.
+    unsafe {
+        const copy = pointerCast<extern c fn(*void, *const void) void>(raw)
+        copy(dst, src)
+    }
+}
+
+fn invokeDisposeHelper(raw *void, source *const void) void {
+    if isNull(raw) { return }
+    // SAFETY: this ABI callback accepts the last retained object address.
+    unsafe {
+        const dispose = pointerCast<extern c fn(*const void) void>(raw)
+        dispose(source)
+    }
+}
+
+/// Retain or copy a native block.
+/// SAFETY: raw is null or a valid native block and its descriptor is live.
+extern c fn BlockCopy(raw *void) *void as fotone_webgpu_block_copy {
+    if isNull(raw) { return raw }
+    // SAFETY: the source block describes the size and optional helper.
+    unsafe {
+        const block = pointerCast<*BlockLiteral>(raw)
+        const flags = blockFlags(&(*block).Flags)
+        if (flags & 16777216) != 0 {
+            retainFlags(&(*block).Flags)
+            return raw
+        }
+        if (flags & 268435456) != 0 { return raw }
+        const info = pointerCast<*BlockDescriptor>((*block).Descriptor)
+        const memory = allocateBlock((*info).Size)
+        if isNull(memory) { return memory }
+        discard copyNative(memory, raw, (*info).Size)
+        const cloned = pointerCast<*BlockLiteral>(memory)
+        (*cloned).Flags = (flags & ~65535) | 16777218
+        const isa = blockMallocClass()
+        (*cloned).Class = isa
+        if (flags & 33554432) != 0 {
+            invokeCopyHelper((*info).Copy, memory, raw)
+        }
+        return memory
+    }
+}
+
+/// Release a retained native block.
+/// SAFETY: raw is null or a live block with a matching retain or copy.
+extern c fn BlockRelease(raw *void) void as fotone_webgpu_block_release {
+    if isNull(raw) { return }
+    // SAFETY: the final release has exclusive ownership of the heap block.
+    unsafe {
+        const block = pointerCast<*BlockLiteral>(raw)
+        const flags = blockFlags(&(*block).Flags)
+        if (flags & 16777216) == 0 || !releaseFlags(&(*block).Flags) { return }
+        if (flags & 33554432) != 0 {
+            const info = pointerCast<*BlockDescriptor>((*block).Descriptor)
+            invokeDisposeHelper((*info).Dispose, raw)
+        }
+        releaseBlock(raw)
+    }
+}
+
+fn forwardByref(&slot BlockByref, memory *void) void {
+    slot.Forward = memory
+}
+
+fn byrefCopy(raw *void) *void {
+    // SAFETY: the capture header owns the forwarding record and declared size.
+    unsafe {
+        const byref = pointerCast<*BlockByref>(raw)
+        const previous = (*byref).Forward
+        const source = pointerCast<*BlockByref>(previous)
+        const flags = blockFlags(&(*source).Flags)
+        if (flags & 16777216) != 0 {
+            retainFlags(&(*source).Flags)
+            return previous
+        }
+        const memory = allocateBlock(usize.From((*source).Size))
+        if isNull(memory) {
+            abortBlock()
+            return memory
+        }
+        const copied = pointerCast<*BlockByref>(memory)
+        const helpers = (flags & 33554432) != 0
+        const size = if helpers { sizeOf<BlockByref>() } else {
+            usize.From((*source).Size)
+        }
+        discard copyNative(memory, previous, size)
+        (*copied).Flags = (flags & ~65535) | 16777220
+        forwardByref(&(*copied), memory)
+        forwardByref(&(*source), memory)
+        if helpers { invokeCopyHelper((*source).Keep, memory, previous) }
+        return memory
+    }
+}
+
+fn byrefRelease(raw *void) void {
+    // SAFETY: last release owns the forwarded allocation and helper.
+    unsafe {
+        const slot = pointerCast<*BlockByref>(raw)
+        const retained = (*slot).Forward
+        const byref = pointerCast<*BlockByref>(retained)
+        const flags = blockFlags(&(*byref).Flags)
+        if (flags & 16777216) == 0 || !releaseFlags(&(*byref).Flags) { return }
+        if (flags & 33554432) != 0 {
+            invokeDisposeHelper((*byref).Destroy, retained)
+        }
+        releaseBlock(retained)
+    }
+}
+
+/// Copy a block capture according to the native runtime flags.
+/// SAFETY: dst is writable and object is null or its declared capture type.
+extern c fn BlockObjectAssign(&dst BlockCapture, object *void, flags i32)
+    void as fotone_webgpu_block_object_assign {
+    if isNull(object) {
+        dst.Value = object
+        return
+    }
+    const kind = flags & 143
+    dst.Value = if kind == 7 {
+        BlockCopy(object)
+    } else {
+        if kind == 8 { byrefCopy(object) } else { object }
+    }
+}
+
+/// Dispose a native block capture.
+/// SAFETY: a retained object matches the kind used for its assignment.
+extern c fn BlockObjectDispose(object *void, flags i32) void
+    as fotone_webgpu_block_object_dispose {
+    if isNull(object) { return }
+    const kind = flags & 143
+    if kind == 7 { BlockRelease(object) }
+    if kind == 8 { byrefRelease(object) }
+}

@@ -1,0 +1,166 @@
+package fotone.hooks
+
+/// Buffered download and its current offset.
+@layout(c)
+struct MediaStream {
+    /// Offset of the first retained byte.
+    Start u64
+    /// Retained byte allocation.
+    Data *u8
+    /// Number of retained bytes.
+    Length usize
+    /// Allocated capacity.
+    Capacity usize
+    /// Offset following the last byte received.
+    End u64
+    /// Whether End is set.
+    EndKnown bool
+    /// Whether further data exceeded the buffer limit.
+    Stopped bool
+}
+
+/// Result of requesting buffered bytes.
+@layout(c)
+struct MediaTake {
+    /// Borrowed bytes for an available range.
+    Data *const u8
+    /// Length of the borrowed range.
+    Length usize
+    /// Bytes, wait, end of file or cache miss.
+    Kind u32
+}
+
+extern c fn resizeHookBuffer(data *void, size usize) *void as realloc
+
+fn growMediaBuffer(&stream MediaStream, capacity usize) *void {
+    // SAFETY: stream owns the original data until growth succeeds.
+    unsafe {
+        if !isNull(stream.Data) {
+            const resized = resizeHookBuffer(stream.Data, capacity)
+            if !isNull(resized) { return resized }
+        }
+        const fresh = reserve(capacity)
+        if isNull(fresh) { return fresh }
+        if stream.Length != 0 {
+            discard copyHookBytes(fresh, stream.Data, stream.Length)
+        }
+        freeBuffer(stream.Data)
+        return fresh
+    }
+}
+
+fn ensureMediaCapacity(&stream MediaStream, needed usize) bool {
+    if needed <= stream.Capacity { return true }
+    const capacity = needed + needed / 2 + 128
+    const grown = growMediaBuffer(&stream, capacity)
+    if isNull(grown) { return false }
+    // SAFETY: the allocator returned a valid byte allocation.
+    unsafe { stream.Data = pointerCast<*u8>(grown) }
+    stream.Capacity = capacity
+    true
+}
+
+/// Append bytes at the current stream end.
+/// SAFETY: the input borrows length readable bytes through this call.
+extern c fn FeedMediaStream(
+    &stream MediaStream,
+    offset u64,
+    data *const u8,
+    length usize
+) u32 as fotone_media_stream_feed {
+    if offset != stream.Start + u64.From(stream.Length) { return 1 }
+    const limit usize = 33554432
+    if length > limit - stream.Length {
+        stream.Stopped = true
+        return 2
+    }
+    if length == 0 { return 0 }
+    const needed = stream.Length + length
+    if !ensureMediaCapacity(&stream, needed) { return 2 }
+    // SAFETY: capacity was reserved for every input byte.
+    unsafe { discard copyHookBytes(stream.Data + stream.Length, data, length) }
+    stream.Length = needed
+    0
+}
+
+fn mediaTakeStatus(&out MediaTake, kind u32) void {
+    // SAFETY: no buffer is borrowed for a non-data outcome.
+    unsafe {
+        out = MediaTake { Data = null<*const u8>() Length = 0 Kind = kind }
+    }
+}
+
+fn takeAtEnd(&stream MediaStream, offset u64, have u64, &out MediaTake) void {
+    if offset == have && stream.EndKnown && stream.End <= offset {
+        mediaTakeStatus(&out, 2)
+        return
+    }
+    if stream.Stopped || offset - have > 1048576 {
+        mediaTakeStatus(&out, 3)
+        return
+    }
+    mediaTakeStatus(&out, 1)
+}
+
+fn boundedMediaLength(want usize, available usize) usize {
+    const max usize = 1048320
+    const known = if want < available { want } else { available }
+    if known > max { return max }
+    known
+}
+
+/// Borrow a bounded range or report the action required to obtain it.
+extern c fn TakeMediaStream(
+    &stream MediaStream,
+    offset u64,
+    length u32,
+    &out MediaTake
+) void as fotone_media_stream_take {
+    if offset < stream.Start {
+        mediaTakeStatus(&out, 3)
+        return
+    }
+    const have = stream.Start + u64.From(stream.Length)
+    if offset >= have {
+        takeAtEnd(&stream, offset, have, &out)
+        return
+    }
+    const index = usize.From(offset - stream.Start)
+    const count = boundedMediaLength(usize.From(length), stream.Length - index)
+    // SAFETY: index and count select a live range in the retained buffer.
+    unsafe {
+        out = MediaTake { Data = stream.Data + index Length = count Kind = 0 }
+    }
+}
+
+/// Keep up to one MiB of data behind the byte most recently served.
+extern c fn ConsumeMediaStream(&stream MediaStream, upto u64) void
+as fotone_media_stream_consume {
+    if upto < stream.Start || upto - stream.Start < 1048576 { return }
+    const available = usize.From(upto - stream.Start - 1048576)
+    const length = if available < stream.Length { available } else {
+        stream.Length
+    }
+    if length == 0 { return }
+    const rest = stream.Length - length
+    // SAFETY: both ranges are part of the same retained allocation.
+    unsafe {
+        discard moveTail(stream.Data, stream.Data + length, rest)
+    }
+    stream.Length = rest
+    stream.Start += u64.From(length)
+}
+
+/// Clear retained bytes while preserving the existing capacity and end marker.
+extern c fn ResetMediaStream(&stream MediaStream, offset u64) void
+as fotone_media_stream_reset {
+    stream.Length = 0
+    stream.Start = offset
+    stream.Stopped = false
+}
+
+/// Release the stream allocation after its reader has stopped.
+extern c fn DisposeMediaStream(&stream MediaStream) void
+as fotone_media_stream_dispose {
+    freeBuffer(stream.Data)
+}

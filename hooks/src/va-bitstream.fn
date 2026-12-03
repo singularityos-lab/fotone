@@ -1,0 +1,191 @@
+package fotone.hooks
+
+/// Borrowed RBSP bytes and a cursor measured from the first bit.
+@layout(c)
+struct VaBitCursor {
+    /// RBSP bytes including the NAL header.
+    Data *const u8
+    /// Byte length.
+    Length usize
+    /// Next bit to consume.
+    Position usize
+}
+
+fn readVaBits(&cursor VaBitCursor, width u32) i64 {
+    var value u32 = 0
+    var remaining = width
+    // SAFETY: the byte index is checked against the borrowed input.
+    unsafe {
+        while remaining != 0 {
+            const offset = cursor.Position / 8
+            if offset >= cursor.Length return -1
+            const used = u32.From(cursor.Position % 8) else { return -1 }
+            const available u32 = 8 - used
+            const count = if remaining < available { remaining } else {
+                available
+            }
+            const byte = u32.From(*(cursor.Data + offset))
+            const mask u32 = (1 << count) - 1
+            const bits = (byte >> (available - count)) & mask
+            value = (value << count) | bits
+            cursor.Position += usize.From(count)
+            remaining -= count
+        }
+    }
+    i64.From(value)
+}
+
+/// Read an unsigned fixed-width value or return -1 at the end of the input.
+/// SAFETY: the cursor holds a live borrow of its input.
+extern c fn ReadVaBits(&cursor VaBitCursor, width u32) i64
+as fotone_vadec_read_bits {
+    if width > 32 return -2
+    readVaBits(&cursor, width)
+}
+
+fn vaExpPrefix(&cursor VaBitCursor) i32 {
+    var zeros i32 = 0
+    while zeros <= 31 {
+        const bit = readVaBits(&cursor, 1)
+        if bit < 0 return -1
+        if bit != 0 return zeros
+        zeros += 1
+    }
+    -2
+}
+
+/// Read an unsigned Exp-Golomb value or return -1/-2 on invalid input.
+/// SAFETY: the cursor holds a live borrow of its input.
+extern c fn ReadVaExp(&cursor VaBitCursor) i64 as fotone_vadec_read_exp {
+    const prefix = vaExpPrefix(&cursor)
+    if prefix <= 0 return i64.From(prefix)
+    const zeros = u32.From(prefix) else { return -2 }
+    const suffix = readVaBits(&cursor, zeros)
+    if suffix < 0 return suffix
+    const base u32 = (1 << zeros) - 1
+    i64.From(base) + suffix
+}
+
+/// Decode a signed Exp-Golomb value, with status separate from the result.
+/// SAFETY: the input lives throughout the call and output is exclusive.
+extern c fn ReadVaSigned(&cursor VaBitCursor, &output i32) i32
+as fotone_vadec_read_signed {
+    const raw = ReadVaExp(&cursor)
+    if raw == -1 return -1
+    if raw < 0 return -2
+    const half = i32.From((raw + 1) / 2) else { return -2 }
+    output = if raw % 2 == 1 { half } else { -half }
+    return 0
+}
+
+fn vaStopBit(byte u32) usize {
+    var value = byte
+    var bit usize = 7
+    while (value & 1) == 0 {
+        value = value >> 1
+        bit -= 1
+    }
+    bit
+}
+
+/// Report whether any payload precedes the RBSP stop bit.
+/// SAFETY: the cursor holds a live borrow of its input.
+extern c fn VaMoreBits(&cursor VaBitCursor) bool as fotone_vadec_more_bits {
+    // SAFETY: the backward scan stops before the first byte.
+    unsafe {
+        var index = cursor.Length
+        while index != 0 {
+            index -= 1
+            const byte = *(cursor.Data + index)
+            if byte != 0 {
+                return cursor.Position < index * 8 + vaStopBit(u32.From(byte))
+            }
+        }
+        return false
+    }
+}
+
+/// Storage for extracting an RBSP and reporting removed raw byte offsets.
+@layout(c)
+struct VaUnescape {
+    /// Destination with room for all input bytes.
+    Bytes *u8
+    /// Optional array for positions of prevention bytes.
+    Removed *usize
+    /// Number of writable positions.
+    Capacity usize
+    /// Copied byte count.
+    Length usize = 0
+    /// Total positions, including any beyond the current capacity.
+    Count usize = 0
+}
+
+fn storeVaRemoval(&result VaUnescape, index usize) void {
+    // SAFETY: records past the caller's capacity are only counted.
+    unsafe {
+        if result.Count < result.Capacity {
+            *(result.Removed + result.Count) = index
+        }
+    }
+    result.Count += 1
+}
+
+extern c fn vaNonzeroBytes(data *const u8, count usize) usize as strnlen
+
+fn copyVaNonzero(data *const u8, available usize, &result VaUnescape) usize {
+    // SAFETY: bounded strnlen reads only the remaining borrowed input.
+    unsafe {
+        const run = vaNonzeroBytes(data, available)
+        discard copyHookBytes(result.Bytes + result.Length, data, run)
+        result.Length += run
+        return run
+    }
+}
+
+/// Remove emulation prevention bytes and retain their raw offsets.
+/// SAFETY: input and destination borrow count disjoint bytes for the call.
+extern c fn UnescapeVa(data *const u8, count usize, &result VaUnescape)
+void as fotone_vadec_unescape {
+    result.Length = 0
+    result.Count = 0
+    var index usize = 0
+    var zeros usize = 0
+    // SAFETY: the caller provided output large enough for the original bytes.
+    unsafe {
+        while index < count {
+            const start = data + index
+            const byte = *start
+            if zeros == 0 && byte != 0 && count - index >= 16 {
+                const run = copyVaNonzero(start, count - index, &result)
+                index += run
+                continue
+            }
+            if zeros >= 2 && byte == 3 {
+                storeVaRemoval(&result, index)
+                zeros = 0
+            } else {
+                *(result.Bytes + result.Length) = byte
+                result.Length += 1
+                zeros = if byte == 0 { zeros + 1 } else { 0 }
+            }
+            index += 1
+        }
+    }
+}
+
+/// Translate an RBSP header length to the original NAL bit offset.
+/// SAFETY: removed borrows count sorted raw offsets for the call.
+extern c fn VaHeaderOffset(bits usize, removed *const usize, count usize)
+usize as fotone_vadec_header_offset {
+    var result = bits
+    var index usize = 0
+    // SAFETY: the offsets are read only inside their borrowed extent.
+    unsafe {
+        while index < count {
+            if *(removed + index) * 8 >= result { break }
+            result += 8
+            index += 1
+        }
+    }
+    result
+}

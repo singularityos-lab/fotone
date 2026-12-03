@@ -1,0 +1,182 @@
+package fotone.hooks
+
+/// Borrowed I420 planes and their strides.
+struct VaEncodeFrame {
+    /// Luma plane.
+    Y *const u8
+    /// Chroma U plane.
+    U *const u8
+    /// Chroma V plane.
+    V *const u8
+    /// Bytes between luma rows.
+    StrideY usize
+    /// Bytes between U rows.
+    StrideU usize
+    /// Bytes between V rows.
+    StrideV usize
+}
+
+/// Per-picture buffer IDs in their submission order.
+struct VaPendingBuffers {
+    /// Only the first Count IDs are owned.
+    Ids [5]u32 = [0, 0, 0, 0, 0]
+    /// Number of successfully created buffers.
+    Count usize = 0
+}
+
+/// Writable pointer slot passed to vaMapBuffer.
+@layout(c)
+struct VaMapping {
+    /// Borrowed native buffer address.
+    Value *void
+}
+
+fn mapVaBuffer(&e VaEncoder, id u32, &data VaMapping) bool {
+    // SAFETY: data borrows one pointer slot writable by libva.
+    unsafe {
+        const map = pointerCast<extern c fn(*void, u32, &VaMapping) i32>(
+            vaEntry(e.Loader, 14))
+        return map(e.Display, id, &data) == 0
+    }
+}
+
+fn uploadVaSurface(&e VaEncoder, frame VaEncodeFrame, image *u8) bool {
+    // SAFETY: VAImage and the mapped NV12 pixels belong to the caller.
+    unsafe {
+        if readVaWord(image, 4) != 842094158 return false
+        const buffer = readVaWord(image, 52)
+        var data = VaMapping { Value = null<*void>() }
+        if !mapVaBuffer(&e, buffer, &data) return false
+        const copied = copyVaSurface(&e, frame, image, data.Value)
+        destroyVaId(e.Loader, e.Display, buffer, 15)
+        return copied
+    }
+}
+
+fn readVaWord(raw *const u8, offset usize) u32 {
+    // SAFETY: the specified field is a naturally aligned u32.
+    unsafe { return *pointerCast<*const u32>(raw + offset) }
+}
+
+fn copyVaSurface(&e VaEncoder, frame VaEncodeFrame, image *u8, data *void)
+bool {
+    if isNull(data) return false
+    const luma = usize.From(readVaWord(image, 80))
+    const chroma = usize.From(readVaWord(image, 84))
+    if chroma < luma return false
+    var plane = VaPixels { Chroma = chroma - luma
+        PitchY = usize.From(readVaWord(image, 68))
+        PitchUv = usize.From(readVaWord(image, 72))
+        Width = usize.From(e.Width) Height = usize.From(e.Height)
+        Left = 0 Top = 0 StrideY = frame.StrideY
+        StrideU = frame.StrideU StrideV = frame.StrideV }
+    // SAFETY: the driver owns the writable NV12 image until unmap.
+    unsafe {
+        const target = pointerCast<*u8>(data) + luma
+        UploadVaPixels(target, frame.Y, frame.U, frame.V, &plane)
+        return true
+    }
+}
+
+fn deriveVaSurface(&e VaEncoder, frame VaEncodeFrame) bool {
+    // SAFETY: scratch fits a 120-byte VAImage until upload and release finish.
+    unsafe {
+        const derive = pointerCast<extern c fn(*void, u32, *u8) i32>(
+            vaEntry(e.Loader, 20))
+        const image = e.Scratch
+        if derive(e.Display, e.Surfaces[0], image) != 0 return false
+        const copied = uploadVaSurface(&e, frame, image)
+        destroyVaId(e.Loader, e.Display, readVaWord(image, 0), 21)
+        return copied
+    }
+}
+
+fn pushVaParameter(
+    &e VaEncoder,
+    &pending VaPendingBuffers,
+    kind i32,
+    length u32,
+    data *const void
+) bool {
+    var id u32 = 4294967295
+    if !createVaBuffer(&e, kind, length, data, &id) return false
+    pending.Ids[pending.Count] = id
+    pending.Count += 1
+    true
+}
+
+fn queueVaRates(&e VaEncoder, &pending VaPendingBuffers) bool {
+    // SAFETY: each call copies its native record from exclusive scratch.
+    unsafe {
+        const record = e.Scratch
+        VaSequence(record, e.Width, e.Height, e.BlocksWide, e.BlocksHigh,
+            e.Bitrate, e.Fps)
+        if !pushVaParameter(&e, &pending, 22, 1132, record) return false
+        discard clearVaBytes(record, 0, 64)
+        vaWord(record, 0, 1)
+        vaWord(record, 4, e.Bitrate)
+        vaWord(record, 8, 100)
+        vaWord(record, 12, 1000)
+        vaWord(record, 16, 26)
+        vaWord(record, 20, 18)
+        if !pushVaParameter(&e, &pending, 27, 64, record) return false
+        discard clearVaBytes(record, 0, 28)
+        vaWord(record, 4, e.Fps)
+        if !pushVaParameter(&e, &pending, 27, 28, record) return false
+        e.RatesPending = false
+        return true
+    }
+}
+
+fn queueVaPicture(&e VaEncoder, &pending VaPendingBuffers, idr bool) bool {
+    // SAFETY: the picture and slice occupy disjoint parts of VA scratch.
+    unsafe {
+        const picture = e.Scratch
+        const slice = picture + 648
+        const previous = if !idr && e.Referenced {
+            e.Surfaces[3 - e.Current]
+        } else { 4294967295 }
+        VaPicture(picture, e.Surfaces[e.Current], previous, e.Coded,
+            e.Frame, idr, e.Referenced)
+        if !pushVaParameter(&e, &pending, 23, 648, picture) return false
+        VaSlice(slice, picture, u32.From(e.BlocksWide) * u32.From(e.BlocksHigh),
+            e.Idr, idr)
+        return pushVaParameter(&e, &pending, 24, 3140, slice)
+    }
+}
+
+fn submitVaPicture(&e VaEncoder, &ids [u32], count i32) bool {
+    // SAFETY: the driver borrows the live context, surface and parameter IDs.
+    unsafe {
+        const begin = pointerCast<extern c fn(*void, u32, u32) i32>(
+            vaEntry(e.Loader, 16))
+        if begin(e.Display, e.Context, e.Surfaces[0]) != 0 return false
+        const render = pointerCast<extern c fn(*void, u32, *u32, i32) i32>(
+            vaEntry(e.Loader, 17))
+        if render(e.Display, e.Context, ids.pointer, count) != 0 return false
+        const finish = pointerCast<extern c fn(*void, u32) i32>(
+            vaEntry(e.Loader, 18))
+        if finish(e.Display, e.Context) != 0 return false
+        const sync = pointerCast<extern c fn(*void, u32) i32>(
+            vaEntry(e.Loader, 19))
+        return sync(e.Display, e.Surfaces[0]) == 0
+    }
+}
+
+fn releaseVaParameters(&e VaEncoder, pending VaPendingBuffers) void {
+    var index usize = 0
+    while index < pending.Count {
+        destroyVaId(e.Loader, e.Display, pending.Ids[index], 13)
+        index += 1
+    }
+}
+
+fn encodeVaPicture(&e VaEncoder, &pending VaPendingBuffers, idr bool) bool {
+    if idr || e.RatesPending {
+        if !queueVaRates(&e, &pending) return false
+    }
+    if !queueVaPicture(&e, &pending, idr) return false
+    const count = i32.From(pending.Count) else { return false }
+    if !submitVaPicture(&e, &pending.Ids, count) return false
+    readVaOutput(&e, idr)
+}

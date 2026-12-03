@@ -1,63 +1,43 @@
+#include <gio/gio.h>
 #include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
 #include <string.h>
 
-typedef struct fdn_string {
-    const char *data;
-    size_t length;
-    uint8_t owned;
-} fdn_string;
-
-static bool setup;
-static bool published;
-
-fdn_string fotone_desktop_span(const fdn_string *input, uint64_t start, uint64_t end)
-{
-    return (fdn_string){ input->data + start, end - start, 0 };
-}
-
-bool fotone_desktop_set_frame(size_t widget, uint32_t mode, uint32_t strength)
-{
-    return widget == 11 && mode == 3 && strength == 60;
-}
-
-bool fotone_desktop_audio_names(fdn_string *name, fdn_string *id)
-{
-    if (!setup)
-        return false;
-    *name = (fdn_string){ "My \"App'", 8, 0 };
-    *id = (fdn_string){ "org.example.App", 15, 0 };
-    return true;
-}
-
-static bool equals(const fdn_string *value, const char *expected)
-{
-    return value->length == strlen(expected) && !memcmp(value->data, expected, value->length);
-}
-
-void fotone_desktop_audio_env(const fdn_string *pipewire, const fdn_string *pulse)
-{
-    published = equals(pipewire, "{ application.name = \"My  App \" application.id = \"org.example.App\" }") &&
-                equals(pulse, "application.name='My  App ' application.id='org.example.App'");
-}
+static GApplication *application;
 
 void fotone_desktop_test_setup(bool available)
 {
-    setup = available;
-    published = false;
+    g_unsetenv("PIPEWIRE_PROPS");
+    g_unsetenv("PULSE_PROP");
+    if (!available) {
+        g_setenv("PIPEWIRE_PROPS", "", 1);
+        return;
+    }
+    g_set_application_name("My \"App'");
+    application = g_application_new("org.example.App", G_APPLICATION_DEFAULT_FLAGS);
+    g_application_set_default(application);
 }
 
 bool fotone_desktop_test_published(void)
 {
-    return published;
+    return g_strcmp0(g_getenv("PIPEWIRE_PROPS"),
+        "{ application.name = \"My  App \" application.id = \"org.example.App\" }") == 0
+        && g_strcmp0(g_getenv("PULSE_PROP"),
+        "application.name='My  App ' application.id='org.example.App'") == 0;
 }
 
-fdn_string fotone_desktop_test_long_name(void)
+void fotone_desktop_test_cleanup(void)
 {
-    static char bytes[129];
-    memset(bytes, 'x', sizeof bytes);
-    bytes[127] = (char)0xc3;
-    bytes[128] = (char)0xa9;
-    return (fdn_string){ bytes, sizeof bytes, 0 };
+    g_application_set_default(NULL);
+    g_clear_object(&application);
+    g_unsetenv("PIPEWIRE_PROPS");
+    g_unsetenv("PULSE_PROP");
+}
+
+const unsigned char *fotone_desktop_test_long_name(void)
+{
+    static unsigned char bytes[130];
+    memset(bytes, 'x', 129);
+    bytes[127] = 0xc3;
+    bytes[128] = 0xa9;
+    return bytes;
 }

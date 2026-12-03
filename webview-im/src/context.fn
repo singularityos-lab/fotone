@@ -1,0 +1,112 @@
+package fotone.im
+
+/// GTK's copy of the last surrounding text and selection.
+struct Surrounding {
+    /// Owned, terminated text, or null until WPE supplies it.
+    Text *u8
+    /// The cursor byte offset.
+    Cursor i32
+    /// The selection anchor byte offset.
+    Anchor i32
+}
+
+/// Cursor rectangle in widget coordinates.
+struct CursorRect {
+    /// Left edge.
+    X i32
+    /// Top edge.
+    Y i32
+    /// Width in pixels.
+    Width i32
+    /// Height in pixels.
+    Height i32
+}
+
+extern c fn duplicateText(data *const u8, size usize) *u8 as g_strndup
+extern c fn freeText(data *void) void as g_free
+extern c fn nativeLength(data *const u8, limit isize) isize as g_utf8_strlen
+extern c fn setSelection(
+    gtk *void,
+    data *const u8,
+    size i32,
+    cursor i32,
+    anchor i32
+) void as gtk_im_context_set_surrounding_with_selection
+extern c fn setArea(gtk *void, &area CursorRect)
+    void as gtk_im_context_set_cursor_location
+extern c fn newUnderline(start u32, stop u32) *void
+    as wpe_input_method_underline_new
+extern c fn prependItem(list *void, item *void) *void as g_list_prepend
+
+/// Save WPE's surrounding text and selection for GTK queries.
+/// SAFETY: gtk is live, data has size bytes and state is exclusive.
+extern c fn SetSurrounding(
+    gtk *void,
+    data *const u8,
+    size usize,
+    cursor i32,
+    anchor i32,
+    &state Surrounding
+) void as fotone_im_set_surrounding {
+    // SAFETY: GTK copies the selection, and state keeps its own text.
+    unsafe {
+        freeText(state.Text)
+        state.Text = duplicateText(data, size)
+        state.Cursor = cursor
+        state.Anchor = anchor
+        setSelection(gtk, state.Text, -1, cursor, anchor)
+    }
+}
+
+/// Return whether GTK can retrieve a cached selection.
+/// SAFETY: gtk and state are live for this call.
+extern c fn RetrieveSurrounding(gtk *void, &state Surrounding)
+    i32 as fotone_im_retrieve_surrounding {
+    if isNull(state.Text) return 0
+    // SAFETY: state is borrowed and GTK copies the text before returning.
+    unsafe { setSelection(gtk, state.Text, -1, state.Cursor, state.Anchor) }
+    1
+}
+
+/// Send WPE's caret rectangle to GTK.
+/// SAFETY: gtk is live on the owning thread.
+extern c fn SetCursorArea(gtk *void, x i32, y i32, width i32, height i32)
+    void as fotone_im_set_cursor_area {
+    var area = CursorRect { X = x Y = y Width = width Height = height }
+    // SAFETY: GTK copies the supplied rectangle.
+    unsafe { setArea(gtk, &area) }
+}
+
+fn underlineFor(data *u8) *void {
+    // SAFETY: the GTK-owned result is NUL-terminated if present.
+    unsafe {
+        const none = null<*void>()
+        if isNull(data) return none
+        const units = nativeLength(data, -1)
+        if units == 0 return none
+        const length = u32.From(units) else { panic("preedit length overflow") }
+        return prependItem(none, newUnderline(0, length))
+    }
+}
+
+/// Return text, underline and cursor for the requested preedit outputs.
+/// SAFETY: data is GTK-owned. Nonnull outputs are exclusive for this call.
+extern c fn FinishPreedit(
+    data *u8,
+    position i32,
+    textOut **u8,
+    underlines **void,
+    cursor *u32
+) void as fotone_im_finish_preedit {
+    // SAFETY: requested outputs take ownership of the supplied values.
+    unsafe {
+        if !isNull(underlines) { *underlines = underlineFor(data) }
+        if !isNull(cursor) {
+            const pos = if position < 0 { 0 } else { position }
+            const value = u32.From(pos) else { panic("invalid preedit cursor") }
+            *cursor = value
+        }
+        if isNull(textOut) { freeText(data) }
+        else { *textOut = data }
+    }
+}

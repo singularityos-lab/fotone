@@ -1,0 +1,194 @@
+package fotone.proxy
+
+extern c fn gtk4Lookup(handle *void, name *const u8) *void as dlsym
+
+fn proxyHostSymbol(name *const u8) *void {
+    // SAFETY: the GTK4 proxy links these host libraries for its lifetime.
+    unsafe {
+        const owner = engineSymbolOwner()
+        const previous = engineGetData(owner, name)
+        if !isNull(previous) { return previous }
+        const address = gtk4Lookup(null<*void>(), name)
+        if isNull(address) {
+            engineLog(cString("Fotone"), 4, cString("GTK host has no %s"), name)
+        }
+        engineSetData(owner, name, address)
+        return address
+    }
+}
+
+extern c fn proxyCSSName(klass *void, name *const u8) void
+as gtk_widget_class_set_css_name
+extern c fn proxyExpandX(widget *void, enabled i32) void
+    as gtk_widget_set_hexpand
+extern c fn proxyExpandY(widget *void, enabled i32) void
+    as gtk_widget_set_vexpand
+extern c fn proxyWidgetParent(child *void, parent *void) void
+as gtk_widget_set_parent
+extern c fn proxyWidgetUnparent(child *void) void as gtk_widget_unparent
+extern c fn proxyParentClass(klass *void) *void as g_type_class_peek_parent
+extern c fn proxyInstanceIsA(object *void, kind usize) i32
+as g_type_check_instance_is_a
+extern c fn proxySetQuark(object *void, quark u32, data *void) void
+as g_object_set_qdata
+extern c fn proxyFindProperty(klass *void, name *const u8) *ParamSpec
+as g_object_class_find_property
+extern c fn proxyDisconnect(
+    object *void,
+    mask u32,
+    signal u32,
+    detail u32,
+    closure *void,
+    callback *void,
+    data *void
+) u32 as g_signal_handlers_disconnect_matched
+extern c fn proxyImageBytes(image *void) *void as webkit_image_as_bytes
+extern c fn proxyImageHeight(image *void) i32 as webkit_image_get_height
+extern c fn proxyImageStride(image *void) u32 as webkit_image_get_stride
+
+fn proxyBinLayout() usize {
+    // SAFETY: this symbol is used only by the active GTK4 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "gtk_bin_layout_get_type"))
+        const call = pointerCast<extern c fn(
+
+        ) usize>(address)
+        return call()
+    }
+}
+
+fn proxyLayoutType(klass *void, kind usize) void {
+    // SAFETY: this symbol is used only by the active GTK4 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "gtk_widget_class_set_layout_manager_type"))
+        const call = pointerCast<extern c fn(
+            *void, usize
+        ) void>(address)
+        call(klass, kind)
+    }
+}
+
+fn proxyFirstChild(widget *void) *void {
+    // SAFETY: this symbol is used only by the active GTK4 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "gtk_widget_get_first_child"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(widget)
+    }
+}
+
+fn proxyGrabFocus(widget *void) i32 {
+    // SAFETY: this symbol is used only by the active GTK4 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "gtk_widget_grab_focus"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) i32>(address)
+        return call(widget)
+    }
+}
+
+fn proxyFocusable(widget *void, enabled i32) void {
+    // SAFETY: this symbol is used only by the active GTK4 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "gtk_widget_set_focusable"))
+        const call = pointerCast<extern c fn(
+            *void, i32
+        ) void>(address)
+        call(widget, enabled)
+    }
+}
+
+fn proxyTextureType() usize {
+    // SAFETY: this symbol is used only by the active GTK4 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "gdk_texture_get_type"))
+        const call = pointerCast<extern c fn(
+
+        ) usize>(address)
+        return call()
+    }
+}
+
+fn proxyTexture(
+    width i32,
+    height i32,
+    format u32,
+    bytes *void,
+    stride usize
+) *void {
+    // SAFETY: this symbol is used only by the active GTK4 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "gdk_memory_texture_new"))
+        const call = pointerCast<extern c fn(
+            i32, i32, u32, *void, usize
+        ) *void>(address)
+        return call(width, height, format, bytes, stride)
+    }
+}
+
+fn proxySitNew(web *void) *void {
+    // SAFETY: this symbol is used only by the active GTK4 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "sit_web_view_new_with_web_view"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) *void>(address)
+        return call(web)
+    }
+}
+
+fn proxySitDisplay() *void {
+    // SAFETY: this symbol is used only by the active GTK4 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "sit_web_view_get_display"))
+        const call = pointerCast<extern c fn(
+
+        ) *void>(address)
+        return call()
+    }
+}
+
+fn proxySitDevtools(widget *void) i32 {
+    // SAFETY: this symbol is used only by the active GTK4 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "sit_web_view_show_devtools"))
+        const call = pointerCast<extern c fn(
+            *void
+        ) i32>(address)
+        return call(widget)
+    }
+}
+
+fn proxySitPrint(
+    widget *void,
+    parent *void,
+    settings *void,
+    setup *void,
+    dialog i32,
+    done extern c fn(*void, i32) void,
+    data *void
+) void {
+    // SAFETY: this symbol is used only by the active GTK4 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString(
+            "sit_web_view_print"))
+        const call = pointerCast<extern c fn(
+            *void, *void, *void, *void,
+            i32, extern c fn(*void, i32) void, *void
+        ) void>(address)
+        call(widget, parent, settings, setup, dialog, done, data)
+    }
+}

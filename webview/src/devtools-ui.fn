@@ -1,0 +1,176 @@
+package fotone.webview
+
+/// Storage for a string returned by GLib.
+struct DevtoolsText {
+    /// Owned result of reading a file.
+    Data *u8
+}
+
+extern c fn devtoolsCompare(a *const u8, b *const u8) i32 as g_strcmp0
+extern c fn devtoolsJSCText(value *void) *u8 as jsc_value_to_string
+extern c fn devtoolsJSCContext(value *void) *void as jsc_value_get_context
+extern c fn devtoolsJSON(context *void, text *const u8)
+    *void as jsc_value_new_from_json
+extern c fn devtoolsProperty(value *void, name *const u8)
+    *void as jsc_value_object_get_property
+extern c fn devtoolsItem(value *void, index u32)
+    *void as jsc_value_object_get_property_at_index
+extern c fn devtoolsClipboard(window *void) *void as gtk_widget_get_clipboard
+extern c fn devtoolsCopyText(clipboard *void, text *const u8)
+    void as gdk_clipboard_set_text
+extern c fn devtoolsCloseWindow(window *void) void as gtk_window_close
+extern c fn devtoolsPresent(window *void) void as gtk_window_present
+extern c fn devtoolsManager() *void as webkit_user_content_manager_new
+extern c fn devtoolsBuiltin(translator bool) *const u8
+    as fotone_devtools_builtin_script
+extern c fn devtoolsRead(
+    filename *const u8,
+    &text DevtoolsText,
+    &length usize,
+    errorOut *void
+) i32 as g_file_get_contents
+extern c fn devtoolsRegister(manager *void, handler *const u8, world *const u8)
+    i32 as webkit_user_content_manager_register_script_message_handler
+extern c fn devtoolsNewWindow() *void as gtk_window_new
+extern c fn devtoolsDefaultSize(window *void, width i32, height i32)
+    void as gtk_window_set_default_size
+extern c fn devtoolsParent(window *void, parent *void)
+    void as gtk_window_set_transient_for
+extern c fn devtoolsChild(window *void, child *void)
+    void as gtk_window_set_child
+extern c fn devtoolsUUID() *u8 as g_uuid_string_random
+
+fn actionText(window *void, args *void, copy bool) void {
+    const first = devtoolsItem(args, 0)
+    if isNull(first) { return }
+    const text = devtoolsJSCText(first)
+    nativeUnref(first)
+    if isNull(text) { return }
+    if copy {
+        devtoolsCopyText(devtoolsClipboard(window), text)
+    } else {
+        devtoolsLog(text)
+    }
+    nativeFree(text)
+}
+
+fn dispatchDevtools(window *void, method *const u8, args *void) void {
+    // SAFETY: the command names are static C strings.
+    unsafe {
+        if devtoolsCompare(method, cString("copyText")) == 0 {
+            actionText(window, args, true)
+            return
+        }
+        if devtoolsCompare(method, cString("closeWindow")) == 0 {
+            devtoolsCloseWindow(window)
+            return
+        }
+        if devtoolsCompare(method, cString("bringToFront")) == 0 {
+            devtoolsPresent(window)
+            return
+        }
+        if devtoolsCompare(method, cString("log")) == 0 {
+            actionText(window, args, false)
+        }
+    }
+}
+
+fn readMessage(window *void, parsed *void) void {
+    // SAFETY: parsed is a live JSC value and the property names are static.
+    unsafe {
+        const name = devtoolsProperty(parsed, cString("method"))
+        if isNull(name) { return }
+        const method = devtoolsJSCText(name)
+        nativeUnref(name)
+        if isNull(method) { return }
+        const args = devtoolsProperty(parsed, cString("args"))
+        if !isNull(args) {
+            dispatchDevtools(window, method, args)
+            nativeUnref(args)
+        }
+        nativeFree(method)
+    }
+}
+
+/// Receive a command from the inspector frontend's script message handler.
+/// SAFETY: value and window are live on their UI thread for the signal.
+extern c fn DevtoolsMessage(manager *void, value *void, window *void)
+    void as fotone_devtools_message {
+    const text = devtoolsJSCText(value)
+    if isNull(text) { return }
+    const parsed = devtoolsJSON(devtoolsJSCContext(value), text)
+    nativeFree(text)
+    if isNull(parsed) { return }
+    readMessage(window, parsed)
+    nativeUnref(parsed)
+}
+
+fn addCompatibility(manager *void, root *const u8) void {
+    // SAFETY: the vector writes a GLib-owned string on success.
+    unsafe {
+        const path = assetFilename(root, cString("devtools_compatibility.js"))
+        var script = DevtoolsText { Data = null<*u8>() }
+        var length usize = 0
+        if devtoolsRead(path, &script, &length, null<*void>()) != 0 {
+            devtoolsAddScript(manager, script.Data)
+            nativeFree(script.Data)
+        }
+        nativeFree(path)
+    }
+}
+
+fn setupManager(root *const u8) *void {
+    // SAFETY: script sources exist for the duration of their registrations.
+    unsafe {
+        const manager = devtoolsManager()
+        devtoolsAddScript(manager, devtoolsBuiltin(false))
+        addCompatibility(manager, root)
+        devtoolsAddScript(manager, devtoolsBuiltin(true))
+        discard devtoolsRegister(manager, cString("singularityDevtools"),
+            null<*const u8>())
+        return manager
+    }
+}
+
+/// Report whether the inspector and an installed frontend are available.
+/// SAFETY: address is null or a valid C string.
+extern c fn DevtoolsReady(address *const u8) bool as fotone_devtools_ready {
+    if isNull(address) { return false }
+    const root = DevtoolsFrontend()
+    const ready = !isNull(root)
+    nativeFree(root)
+    ready
+}
+
+/// Open a DevTools window and start locating the inspected page.
+/// SAFETY: inspected is live, display and parent may be null, and wrap
+/// returns a widget for the supplied view on the UI thread.
+extern c fn DevtoolsOpen(
+    address *const u8,
+    inspected *void,
+    wrap extern c fn(*void) *void,
+    display *void,
+    parent *void
+) bool as fotone_devtools_open {
+    if isNull(address) { return false }
+    const root = DevtoolsFrontend()
+    if isNull(root) { return false }
+    const manager = setupManager(root)
+    nativeFree(root)
+    const web = devtoolsNewView(manager, display)
+    const window = devtoolsNewWindow()
+    devtoolsDefaultSize(window, 1100, 720)
+    devtoolsWindowTitle(window, inspected)
+    if !isNull(parent) { devtoolsParent(window, parent) }
+    devtoolsChild(window, wrap(web))
+    const marker = devtoolsUUID()
+    const state = DevtoolsCreate(web, inspected, address, marker)
+    devtoolsConnect(manager, window, state)
+    devtoolsMark(inspected, marker)
+    nativeFree(marker)
+    StartDevtools(state)
+    devtoolsPresent(window)
+    nativeUnref(web)
+    nativeUnref(manager)
+    true
+}

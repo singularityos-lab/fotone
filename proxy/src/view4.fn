@@ -1,0 +1,296 @@
+package fotone.proxy
+
+/// Private state shared by the GTK4 view callbacks.
+@layout(c)
+struct ProxyView4 {
+    /// Embedded GTK4 widget.
+    Widget *void
+    /// Retained engine WebKitWebView.
+    Web *void
+    /// Owned texture chosen from engine page icons.
+    Icon *void
+    /// Number of construction properties queued for WPE.
+    Count u32
+    /// Property names, with one reserved display slot.
+    Names [17]PropertyName
+    /// Owned boxed construction values.
+    Values [17]PropertyValue
+}
+
+fn view4PropertyNames(data *ProxyView4) *PropertyName {
+    // SAFETY: Names is an inline native pointer array.
+    unsafe {
+        return pointerCast<*PropertyName>(pointerCast<*u8>(data) +
+            offsetOf<ProxyView4>("Names"))
+    }
+}
+
+fn view4PropertyValues(data *ProxyView4) *PropertyValue {
+    // SAFETY: Values is an inline GValue array.
+    unsafe {
+        return pointerCast<*PropertyValue>(pointerCast<*u8>(data) +
+            offsetOf<ProxyView4>("Values"))
+    }
+}
+
+fn view4PropertyName(id u32) *const u8 {
+    // SAFETY: GObject supplies the 1-based registered property index.
+    unsafe {
+        const table = view4Table()
+        const entries = view4Names(table, 0)
+        return (*(entries + usize.From(id) - 1)).Value
+    }
+}
+
+fn view4IsView(object *void) bool {
+    !isNull(object) && proxyInstanceIsA(object, ProxyView4Type()) != 0
+}
+
+fn view4Quark() u32 {
+    // SAFETY: GLib owns the static quark name for the process.
+    unsafe { return proxyQuark(cString("fotone-webkitgtk-view")) }
+}
+
+/// Borrow the WPE view underlying a GTK4 proxy.
+/// SAFETY: object is null or a valid GObject instance.
+extern c fn ProxyView4Engine(object *void) *void as fotone_proxy4_engine {
+    if !view4IsView(object) { return object }
+    // SAFETY: the live GTK4 subclass owns the private state.
+    unsafe { return (*view4Data(object)).Web }
+}
+
+/// Borrow the GTK4 proxy associated with a WPE view, if any.
+/// SAFETY: object is null or a valid GObject instance.
+extern c fn ProxyView4Wrap(object *void) *void as fotone_proxy4_wrap {
+    if isNull(object) || view4IsView(object) { return object }
+    const proxy = proxyGetQuark(object, view4Quark())
+    if isNull(proxy) { return object }
+    proxy
+}
+
+extern c fn view4SetProperty(
+    object *void,
+    id u32,
+    value *const void,
+    spec *void
+) void as fotone_proxy4_set_property {
+    // SAFETY: GObject calls with a live proxy and a registered property ID.
+    unsafe {
+        const data = view4Data(object)
+        const source = pointerCast<*const PropertyValue>(value)
+        const nativeSpec = pointerCast<*const ParamSpec>(spec)
+        const name = view4PropertyName(id)
+        (*data).Count = WriteProperty((*data).Web, name, source, nativeSpec,
+            (*data).Count, view4PropertyNames(data), view4PropertyValues(data),
+            ProxyEngineViewType(), ProxyView4Engine, false)
+    }
+}
+
+extern c fn view4GetProperty(
+    object *void,
+    id u32,
+    value *void,
+    spec *void
+) void as fotone_proxy4_get_property {
+    // SAFETY: GObject passes a result prepared for the registered property.
+    unsafe {
+        const data = view4Data(object)
+        const noCallback = pointerCast<extern c fn(*void) bool>(null<*void>())
+        ReadProperty(object, (*data).Web, view4PropertyName(id), value, false,
+            ProxyView4Icon, view4ReadTheme, noCallback)
+    }
+}
+
+extern c fn view4Notify(web *void, spec *const ParamSpec, object *void)
+void as fotone_proxy4_notify {
+    // SAFETY: the signal borrows its proxy and GParamSpec.
+    unsafe {
+        const table = view4Table()
+        NotifyProperty(object, spec, view4Names(table, 0), 26,
+            view4DropIcon)
+    }
+}
+
+fn relayView4(
+    object *void,
+    id u32,
+    count u32,
+    source *const PropertyValue,
+    result *PropertyValue,
+    create bool,
+    &args [PropertyValue],
+    &out [PropertyValue]
+) void {
+    // SAFETY: all nine GValues are zeroed stack storage for this emission.
+    unsafe {
+        RelaySignal(object, ProxyEngineViewType(), ProxyView4Type(), id, count,
+            source, result, 0, create, ProxyView4Wrap, ProxyView4Engine,
+            args.pointer, out.pointer)
+    }
+}
+
+extern c fn view4Relay(
+    closure *void,
+    target *void,
+    count u32,
+    params *const void,
+    hint *void,
+    object *void
+) void as fotone_proxy4_relay {
+    // SAFETY: GLib's invocation hint starts with its native signal ID.
+    unsafe {
+        const engineID = *pointerCast<*u32>(hint)
+        const table = view4Table()
+        const engineIDs = view4SignalIDs(table, true)
+        const ids = view4SignalIDs(table, false)
+        var index usize = 0
+        while index < 27 {
+            if *(engineIDs + index) == engineID {
+                const zero = PropertyValue { TypeID = 0 First = 0 Second = 0 }
+                var args [8]PropertyValue = [zero, zero, zero, zero,
+                    zero, zero, zero, zero]
+                var out [1]PropertyValue = [zero]
+                relayView4(object, *(ids + index), count,
+                    pointerCast<*const PropertyValue>(params),
+                    pointerCast<*PropertyValue>(target), index == 3,
+                    &args, &out)
+                return
+            }
+            index += 1
+        }
+    }
+}
+
+fn connectView4(web *void, object *void) void {
+    // SAFETY: the class table retains relay names and its ID array.
+    unsafe {
+        const table = view4Table()
+        ConnectRelays(web, object, ProxyEngineViewType(),
+            view4Names(table, 1), view4SignalIDs(table, true),
+            27, view4Relay, view4Notify)
+    }
+}
+
+extern c fn view4PrintRequested(widget *void, object *void) i32
+    as fotone_proxy4_print_requested {
+    // SAFETY: this callback holds the print operation through the emission.
+    unsafe {
+        const operation = NewPrintOperation(object)
+        if isNull(operation) { return 1 }
+        const table = view4Table()
+        const id = *(view4SignalIDs(table, false) + 11)
+        const handled = pointerCast<*i32>(engineAllocate(sizeOf<i32>()))
+        proxySignalEmit(object, id, 0, operation, handled)
+        const runDialog = *handled == 0
+        engineFree(handled)
+        if runDialog { discard RunPrintDialog(operation, null<*void>()) }
+        engineUnref(operation)
+        return 1
+    }
+}
+
+fn view4ParentClass() *ProxyObjectClass {
+    // SAFETY: the parent class has the common GObjectClass prefix.
+    unsafe {
+        return pointerCast<*ProxyObjectClass>(proxyClass(ProxyView4BaseType()))
+    }
+}
+
+extern c fn view4Constructed(object *void) void as fotone_proxy4_constructed {
+    // SAFETY: GObject retains the live instance throughout construction.
+    unsafe {
+        const parent = view4ParentClass()
+        const chain = (*parent).Constructed
+        chain(object)
+        const data = view4Data(object)
+        const web = BuildEngineView(ProxyEngineViewType(), proxySitDisplay(),
+            (*data).Count, view4PropertyNames(data), view4PropertyValues(data))
+        (*data).Web = web
+        proxySetQuark(web, view4Quark(), object)
+        (*data).Count = 0
+        engineSetData(object, cString("fotone-engine-web-view"), web)
+        connectView4(web, object)
+        const widget = proxySitNew(web)
+        proxyWidgetParent(widget, object)
+        (*data).Widget = widget
+        const callback extern c fn(*void, *void) i32 = view4PrintRequested
+        discard relayConnectNotify(widget, cString("print-requested"),
+            pointerCast<extern c fn(*void, *const ParamSpec, *void) void>(
+                callback), object, null<*void>(), 0)
+    }
+}
+
+extern c fn view4Dispose(object *void) void as fotone_proxy4_dispose {
+    // SAFETY: dispose detaches every retained native object at most once.
+    unsafe {
+        const data = view4Data(object)
+        const widget = (*data).Widget
+        const web = (*data).Web
+        const none = null<*void>()
+        if !isNull(widget) { proxyWidgetUnparent(widget) }
+        (*data).Widget = none
+        if !isNull(web) {
+            discard proxyDisconnect(web, 16, 0, 0, none, none, object)
+            proxySetQuark(web, view4Quark(), none)
+            engineSetData(object, cString("fotone-engine-web-view"), none)
+            engineUnref(web)
+        }
+        (*data).Web = none
+        view4DropIcon(object)
+        const parent = view4ParentClass()
+        const chain = (*parent).Dispose
+        chain(object)
+    }
+}
+
+extern c fn view4Finalize(object *void) void as fotone_proxy4_finalize {
+    // SAFETY: finalization owns the remaining construction values and state.
+    unsafe {
+        const data = view4Data(object)
+        ClearProperties(view4PropertyValues(data), (*data).Count)
+        engineFree(data)
+        const parent = view4ParentClass()
+        const chain = (*parent).Finalize
+        chain(object)
+    }
+}
+
+/// Construct a GTK4 proxy view.
+/// SAFETY: the valid GTK toolkit is initialized on the calling thread.
+extern c fn ProxyView4New() *void as fotone_proxy4_new {
+    // SAFETY: GObject receives its required trailing property-list sentinel.
+    unsafe { return proxyNewObject(ProxyView4Type(), null<*const u8>()) }
+}
+
+/// Dispatch printing through the view's embedded Fotone widget.
+/// SAFETY: native objects and callback obey the GTK print ABI.
+extern c fn ProxyView4Print(
+    object *void,
+    parent *void,
+    settings *void,
+    setup *void,
+    dialog bool,
+    done extern c fn(*void, i32) void,
+    data *void
+) bool as fotone_proxy4_print {
+    if !view4IsView(object) { return false }
+    // SAFETY: the embedded widget remains owned by the live proxy.
+    unsafe {
+        const widget = (*view4Data(object)).Widget
+        if isNull(widget) { return false }
+        proxySitPrint(widget, parent, settings, setup,
+            if dialog { 1 } else { 0 }, done, data)
+        return true
+    }
+}
+
+/// Present developer tools through the GTK4 host.
+/// SAFETY: object is null or a live GObject.
+extern c fn ProxyView4Devtools(object *void) void as fotone_proxy4_devtools {
+    if !view4IsView(object) { return }
+    // SAFETY: the embedded widget remains owned by the live proxy.
+    unsafe {
+        const widget = (*view4Data(object)).Widget
+        if !isNull(widget) { discard proxySitDevtools(widget) }
+    }
+}

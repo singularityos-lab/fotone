@@ -1,0 +1,244 @@
+package fotone.proxy.legacy
+
+/// GObject accessors active before the GTK3 properties are installed.
+@layout(c)
+struct LegacyAccessors {
+    /// Previously installed setter.
+    Set extern c fn(*void, u32, *const void, *void) void
+    /// Previously installed getter.
+    Get extern c fn(*void, u32, *void, *void) void
+}
+
+/// Array stride of a native GValue on the supported 64-bit targets.
+@layout(c)
+struct LegacySignalValue {
+    /// The GType and its two native data slots.
+    Words [3]usize
+}
+
+extern c fn legacyKindIsA(kind usize, parent usize) i32 as g_type_is_a
+extern c fn legacyGetTypeState(kind usize, key u32) *void as g_type_get_qdata
+extern c fn legacySetTypeState(kind usize, key u32, data *void) void
+as g_type_set_qdata
+extern c fn legacyWebContextType() usize as webkit_web_context_get_type
+extern c fn legacySettingsType() usize as webkit_settings_get_type
+extern c fn legacyDecisionType() usize
+as webkit_navigation_policy_decision_get_type
+extern c fn legacyNavigationType() usize as webkit_navigation_type_get_type
+extern c fn legacyRequestType() usize as webkit_uri_request_get_type
+extern c fn legacyWebsiteDataType() usize
+    as webkit_website_data_manager_get_type
+extern c fn legacyNetworkType() usize as webkit_network_session_get_type
+extern c fn legacyDownloadType() usize as webkit_download_get_type
+extern c fn legacyValueBool(value *const void) i32 as g_value_get_boolean
+extern c fn legacyPutBool(value *void, input i32) void as g_value_set_boolean
+extern c fn legacyPutUInt(value *void, input u32) void as g_value_set_uint
+extern c fn legacyPutEnum(value *void, input i32) void as g_value_set_enum
+extern c fn legacyBoolProperty(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    value i32,
+    flags u32
+) *void as g_param_spec_boolean
+extern c fn legacyUIntProperty(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    lower u32,
+    upper u32,
+    value u32,
+    flags u32
+) *void as g_param_spec_uint
+extern c fn legacyEnumProperty(
+    name *const u8,
+    nick *const u8,
+    blurb *const u8,
+    kind usize,
+    value i32,
+    flags u32
+) *void as g_param_spec_enum
+extern c fn legacySignalTypeID(name *const u8, kind usize) u32
+as g_signal_lookup
+extern c fn legacySignalSend(object *void, id u32, detail u32, ...) void
+as g_signal_emit
+extern c fn legacyEmissionHook(
+    signalID u32,
+    detail u32,
+    callback extern c fn(*void, u32, *const void, *void) i32,
+    data *void,
+    destroy *void
+) usize as g_signal_add_emission_hook
+
+fn legacyAccessorKey() u32 {
+    // SAFETY: this quark identifies process-lifetime class bookkeeping.
+    unsafe { return legacyQuark(cString("fotone-legacy-class-accessors")) }
+}
+
+fn legacyAccessors(object *void) *LegacyAccessors {
+    // SAFETY: the live GObject instance leads with its class pointer.
+    unsafe {
+        const classPtr = *pointerCast<**LegacyObjectClass>(object)
+        const kind = (*classPtr).Kind
+        const base = if legacyKindIsA(kind, legacyWebContextType()) != 0 {
+            legacyWebContextType()
+        } else { if legacyKindIsA(kind, legacyDecisionType()) != 0 {
+            legacyDecisionType()
+        } else { legacySettingsType() } }
+        return pointerCast<*LegacyAccessors>(
+            legacyGetTypeState(base, legacyAccessorKey()))
+    }
+}
+
+fn legacyGetDecision(object *void, id u32, value *void) void {
+    if id == 0 { legacyValuePutText(value,
+        LegacyNavigationPolicyDecisionGetFrameName(object))
+        return }
+    if id == 1 { legacyPutUInt(value,
+        LegacyNavigationPolicyDecisionGetModifiers(object))
+        return }
+    if id == 2 { legacyPutUInt(value,
+        LegacyNavigationPolicyDecisionGetMouseButton(object))
+        return }
+    if id == 3 {
+        const native = LegacyNavigationPolicyDecisionGetNavigationType(object)
+        const navigation = i32.From(native) else { return }
+        legacyPutEnum(value, navigation)
+        return
+    }
+    legacyValuePutObject(value,
+        LegacyNavigationPolicyDecisionGetRequest(object))
+}
+
+fn legacyGetContext(object *void, id u32, value *void) void {
+    if id == 0 { legacyValuePutObject(value, LegacyContextManager(object))
+        return }
+    if id == 1 {
+        const path = LegacyLocalStorageDir(LegacyContextManager(object))
+        legacyValuePutText(value, path)
+        return
+    }
+    if id == 2 { legacyPutBool(value, 1)
+        return }
+    legacyPutBool(value, LegacyGetUseSystemAppearanceForScrollbars(object))
+}
+
+fn legacySetContext(object *void, id u32, value *const void) void {
+    if id == 0 {
+        const manager = legacyValueObject(value)
+        if !isNull(manager) { LegacyBindManager(object, manager) }
+    }
+    if id == 3 {
+        LegacySetUseSystemAppearanceForScrollbars(object,
+            legacyValueBool(value))
+    }
+}
+
+extern c fn getLegacyProperty(
+    object *void,
+    id u32,
+    value *void,
+    spec *void
+) void as fotone_proxy_legacy_property_get {
+    if id >= 16640 && id < 16646 {
+        legacyPutBool(value, legacySettingValue(object, id - 16640))
+        return
+    }
+    if id >= 17152 && id < 17156 {
+        legacyGetContext(object, id - 17152, value)
+        return
+    }
+    if id >= 16896 && id < 16901 {
+        legacyGetDecision(object, id - 16896, value)
+        return
+    }
+    // SAFETY: the retained accessor is the original native class function.
+    unsafe {
+        const accessor = (*legacyAccessors(object)).Get
+        if !isNull(accessor) {
+            accessor(object, id, value, spec)
+        }
+    }
+}
+
+extern c fn setLegacyProperty(
+    object *void,
+    id u32,
+    value *const void,
+    spec *void
+) void as fotone_proxy_legacy_property_set {
+    if id >= 16640 && id < 16646 {
+        legacySetSettingValue(object, id - 16640, legacyValueBool(value))
+        return
+    }
+    if id >= 17152 && id < 17156 {
+        legacySetContext(object, id - 17152, value)
+        return
+    }
+    // SAFETY: the retained accessor is the original native class function.
+    unsafe {
+        const accessor = (*legacyAccessors(object)).Set
+        if !isNull(accessor) {
+            accessor(object, id, value, spec)
+        }
+    }
+}
+
+fn saveLegacyAccessors(kind usize, &classPtr LegacyObjectClass) void {
+    // SAFETY: the class owns the previous callbacks for its whole lifetime.
+    unsafe {
+        const raw = allocate(sizeOf<LegacyAccessors>())
+        *pointerCast<*LegacyAccessors>(raw) = LegacyAccessors {
+            Set = classPtr.Set Get = classPtr.Get
+        }
+        legacySetTypeState(kind, legacyAccessorKey(), raw)
+    }
+    classPtr.Set = setLegacyProperty
+    classPtr.Get = getLegacyProperty
+}
+
+fn extendLegacyClass(kind usize) *void {
+    // SAFETY: the class ref stays held while the compatibility ABI is loaded.
+    unsafe {
+        const raw = legacyClassRef(kind)
+        const classPtr = pointerCast<*LegacyObjectClass>(raw)
+        saveLegacyAccessors(kind, &*classPtr)
+        return raw
+    }
+}
+
+fn addLegacyDecisionProperties(classPtr *void) void {
+    // SAFETY: GObject owns the newly constructed specs after installation.
+    unsafe {
+        const none = null<*const u8>()
+        legacyInstallProperty(classPtr, 16896, legacyTextProperty(
+            cString("frame-name"), none, none, none, 225))
+        legacyInstallProperty(classPtr, 16897, legacyUIntProperty(
+            cString("modifiers"), none, none, 0, 4294967295, 0, 225))
+        legacyInstallProperty(classPtr, 16898, legacyUIntProperty(
+            cString("mouse-button"), none, none, 0, 4294967295, 0, 225))
+        legacyInstallProperty(classPtr, 16899, legacyEnumProperty(
+            cString("navigation-type"), none, none,
+            legacyNavigationType(), 5, 225))
+        legacyInstallProperty(classPtr, 16900, legacyObjectProperty(
+            cString("request"), none, none, legacyRequestType(), 225))
+    }
+}
+
+fn addLegacyContextProperties(classPtr *void) void {
+    // SAFETY: GObject owns the newly constructed specs after installation.
+    unsafe {
+        const none = null<*const u8>()
+        legacyInstallProperty(classPtr, 17152, legacyObjectProperty(
+            cString("website-data-manager"), none, none,
+            legacyWebsiteDataType(), 235))
+        legacyInstallProperty(classPtr, 17153, legacyTextProperty(
+            cString("local-storage-directory"), none, none, none, 235))
+        legacyInstallProperty(classPtr, 17154, legacyBoolProperty(
+            cString("process-swap-on-cross-site-navigation-enabled"),
+            none, none, 0, 235))
+        legacyInstallProperty(classPtr, 17155, legacyBoolProperty(
+            cString("use-system-appearance-for-scrollbars"), none, none, 1,
+                231))
+    }
+}

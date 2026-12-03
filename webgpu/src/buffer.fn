@@ -1,0 +1,591 @@
+package fotone.webgpu
+
+/// Counted native bytes returned to WebKit.
+@layout(c)
+struct BufferBytes {
+    /// Borrowed map base or a null empty span.
+    Data *u8
+    /// Number of bytes accessible in the span.
+    Length usize
+}
+
+/// Dawn's native UTF-8 string view.
+@layout(c)
+struct DawnText {
+    /// Borrowed data or null.
+    Data *const u8
+    /// Byte count or SIZE_MAX for a C string.
+    Length usize
+}
+
+/// Native WebKit buffer parameters.
+@layout(c)
+struct WebKitBufferDescriptor {
+    /// Optional NUL-terminated label.
+    Label *const u8
+    /// WebKit buffer usage flags.
+    Usage u32
+    /// Requested byte size.
+    Size u64
+    /// Whether Dawn maps the allocation during creation.
+    Mapped u32
+}
+
+/// Native Dawn buffer parameters.
+@layout(c)
+struct DawnBufferDescriptor {
+    /// Optional extension chain.
+    Chain *void
+    /// Native UTF-8 label view.
+    Label DawnText
+    /// Dawn buffer usage flags.
+    Usage u64
+    /// Requested byte size.
+    Size u64
+    /// Whether to map at creation.
+    Mapped u32
+}
+
+/// Buffer state and owned native references.
+@layout(c)
+struct GPUBuffer {
+    /// Number of facade references.
+    Refs i32
+    /// Serializes map transitions.
+    Lock usize
+    /// Dawn buffer.
+    Native *void
+    /// Retained WebKit device facade.
+    Device *void
+    /// Declared size of the facade buffer.
+    Size u64
+    /// Size of the mapped native range.
+    Whole u64
+    /// Start of the requested WebKit range.
+    Offset u64
+    /// Length of the requested WebKit range.
+    Length u64
+    /// Map base returned by Dawn.
+    Base *u8
+    /// WebKit usage flags.
+    Usage u32
+    /// WebKit map mode flags.
+    Mode u32
+    /// WebKit mapping state.
+    State u32
+    /// Whether the buffer was destroyed.
+    Destroyed bool
+}
+
+/// Completion data retained past the Dawn callback when WebKit queues a block.
+@layout(c)
+struct MapRequest {
+    /// Shared WebKit mapping callback.
+    Callback *void
+    /// Borrowed callback context.
+    Data *void
+    /// Retained buffer until the Dawn callback returns.
+    Buffer *void
+    /// WebKit callback status.
+    Status u32
+}
+
+extern c fn addBufferRef(&count i32, delta i32) i32 as g_atomic_int_add
+extern c fn bufferSetLabelNative(
+    procedure *void,
+    buffer *void,
+    label *const u8
+) void as fotone_webgpu_buffer_label_native
+extern c fn bufferInjectNative(
+    procedure *void,
+    device *void,
+    message *const u8
+) void as fotone_webgpu_buffer_inject_native
+extern c fn bufferMapNative(
+    procedure *void,
+    buffer *void,
+    mode u64,
+    size usize,
+    request *void
+) void as fotone_webgpu_buffer_map_native
+
+fn dawnText(value *const u8) DawnText {
+    DawnText { Data = value Length = 18446744073709551615 }
+}
+
+fn requiredBufferSymbol(name *const u8) *void {
+    const symbol = DawnSymbol(name)
+    if isNull(symbol) { abortBlock() }
+    symbol
+}
+
+fn nativeBufferRelease(raw *void) void {
+    // SAFETY: this buffer owns a live Dawn reference.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuBufferRelease"))
+        const release = pointerCast<extern c fn(*void) void>(symbol)
+        release(raw)
+    }
+}
+
+fn setBufferBase(&buffer GPUBuffer, base *u8) void {
+    buffer.Base = base
+    buffer.State = if isNull(base) { 0 } else { 2 }
+}
+
+fn attachBuffer(&buffer GPUBuffer) void {
+    // SAFETY: Dawn owns the whole mapped range while the buffer stays mapped.
+    unsafe {
+        const name = if (buffer.Mode & 2) != 0 {
+            cString("wgpuBufferGetMappedRange")
+        } else {
+            cString("wgpuBufferGetConstMappedRange")
+        }
+        const lookup = pointerCast<extern c fn(*void, usize, usize) *u8>(
+            requiredBufferSymbol(name)
+        )
+        const whole = usize.From(buffer.Whole)
+        const base = lookup(buffer.Native, 0, whole)
+        setBufferBase(&buffer, base)
+    }
+}
+
+fn initBuffer(
+    &buffer GPUBuffer,
+    raw *void,
+    device *void,
+    desc WebKitBufferDescriptor
+) void {
+    buffer.Refs = 1
+    buffer.Native = raw
+    buffer.Device = device
+    buffer.Size = desc.Size
+    buffer.Usage = desc.Usage
+    if desc.Mapped != 0 {
+        buffer.Mode = 2
+        buffer.Length = desc.Size
+        buffer.Whole = desc.Size - desc.Size % 4
+        attachBuffer(&buffer)
+    }
+}
+
+/// Create a WebKit buffer backed by a native Dawn allocation.
+/// SAFETY: device and desc are live owners in the matching WebKit ABI.
+extern c fn CreateBuffer(device *void, desc *WebKitBufferDescriptor) *void
+    as wgpuDeviceCreateBuffer {
+    // SAFETY: the native call borrows the converted descriptor and label.
+    unsafe {
+        const input = *desc
+        var native = DawnBufferDescriptor {
+            Chain = null<*void>() Label = dawnText(input.Label)
+            Usage = u64.From(input.Usage) Size = input.Size
+            Mapped = input.Mapped
+        }
+        const sym = requiredBufferSymbol(cString("wgpuDeviceCreateBuffer"))
+        const create = pointerCast<extern c fn(
+            *void, &DawnBufferDescriptor
+        ) *void>(sym)
+        const raw = create(bufferNativeDevice(device), &native)
+        if isNull(raw) { return raw }
+        const value = pointerCast<*GPUBuffer>(
+            allocateBlock(sizeOf<GPUBuffer>())
+        )
+        if isNull(value) {
+            nativeBufferRelease(raw)
+            return value
+        }
+        discard clearNative(value, 0, sizeOf<GPUBuffer>())
+        bufferDeviceRef(device)
+        initBuffer(&(*value), raw, device, input)
+        return value
+    }
+}
+
+/// Borrow the retained buffer in its Dawn representation.
+/// SAFETY: non-null raw remains a live WebKit facade for its caller.
+extern c fn NativeBuffer(raw *GPUBuffer) *void as fotone_webgpu_buffer_native {
+    // SAFETY: the facade owns the live Dawn allocation.
+    unsafe {
+        if isNull(raw) { return null<*void>() }
+        return (*raw).Native
+    }
+}
+
+/// Retain the WebKit buffer facade.
+/// SAFETY: buffer is a live facade reference.
+extern c fn BufferRef(buffer *GPUBuffer) void as wgpuBufferReference {
+    // SAFETY: the reference count is atomic while the facade is live.
+    unsafe { discard addBufferRef(&(*buffer).Refs, 1) }
+}
+
+/// Release the WebKit buffer facade.
+/// SAFETY: buffer is a live facade reference acquired by creation or retain.
+extern c fn BufferRelease(buffer *GPUBuffer) void as wgpuBufferRelease {
+    // SAFETY: only the last owner releases the native device and buffer.
+    unsafe {
+        if addBufferRef(&(*buffer).Refs, -1) != 1 { return }
+        nativeBufferRelease((*buffer).Native)
+        bufferDeviceRelease((*buffer).Device)
+        releaseBlock(buffer)
+    }
+}
+
+/// Test whether the WebKit facade exists.
+/// SAFETY: buffer is only compared with null.
+extern c fn BufferValid(buffer *GPUBuffer) u32 as wgpuBufferIsValid {
+    if isNull(buffer) { 0 } else { 1 }
+}
+
+/// Set a borrowed UTF-8 buffer debug label.
+/// SAFETY: buffer is live and label is NUL-terminated when present.
+extern c fn BufferSetLabel(buffer *GPUBuffer, label *const u8) void
+    as wgpuBufferSetLabel {
+    // SAFETY: Dawn borrows the live buffer and label through the call.
+    unsafe {
+        const sym = requiredBufferSymbol(cString("wgpuBufferSetLabel"))
+        bufferSetLabelNative(sym, (*buffer).Native, label)
+    }
+}
+
+/// Get the buffer's requested allocation size.
+/// SAFETY: buffer is a live facade reference.
+extern c fn BufferInitialSize(buffer *GPUBuffer) u64
+    as wgpuBufferGetInitialSize {
+    // SAFETY: the initial size is immutable after construction.
+    unsafe { return (*buffer).Size }
+}
+
+/// Get zero after destruction, or the declared size while live.
+/// SAFETY: buffer is a live facade reference.
+extern c fn BufferCurrentSize(buffer *GPUBuffer) u64
+    as wgpuBufferGetCurrentSize {
+    // SAFETY: both live fields may be read while holding the map mutex.
+    unsafe {
+        lockMutex(&(*buffer).Lock)
+        const size u64 = if (*buffer).Destroyed { 0 } else { (*buffer).Size }
+        unlockMutex(&(*buffer).Lock)
+        return size
+    }
+}
+
+/// Get the declared WebKit buffer usage flags.
+/// SAFETY: buffer is a live facade reference.
+extern c fn BufferUsage(buffer *GPUBuffer) u32 as wgpuBufferGetUsage {
+    // SAFETY: usage does not change during the buffer lifetime.
+    unsafe { return (*buffer).Usage }
+}
+
+/// Get the facade's mapping state.
+/// SAFETY: buffer is a live facade reference.
+extern c fn BufferState(buffer *GPUBuffer) u32 as wgpuBufferGetMapState {
+    // SAFETY: the mutex serializes callbacks and explicit map transitions.
+    unsafe {
+        lockMutex(&(*buffer).Lock)
+        const state = (*buffer).State
+        unlockMutex(&(*buffer).Lock)
+        return state
+    }
+}
+
+fn validMap(buffer GPUBuffer, mode u32, offset u64, size u64) u32 {
+    if buffer.State != 0 { return 6 }
+    if buffer.Destroyed { return 4 }
+    if offset % 8 != 0 || offset > buffer.Size { return 7 }
+    if size % 4 != 0 || size > buffer.Size - offset { return 8 }
+    const read = mode == 1 && (buffer.Usage & 1) != 0
+    const write = mode == 2 && (buffer.Usage & 2) != 0
+    if !read && !write { return 1 }
+    0
+}
+
+fn markPending(&buffer GPUBuffer, mode u32, offset u64, size u64) void {
+    buffer.State = 1
+    buffer.Mode = mode
+    buffer.Offset = offset
+    buffer.Length = size
+    buffer.Whole = buffer.Size - buffer.Size % 4
+}
+
+fn injectBufferError(buffer *GPUBuffer, message *const u8) void {
+    // SAFETY: the facade retains its device until it releases the buffer.
+    unsafe {
+        const device = bufferNativeDevice((*buffer).Device)
+        if isNull(device) { return }
+        const sym = requiredBufferSymbol(cString("wgpuDeviceInjectError"))
+        bufferInjectNative(sym, device, message)
+    }
+}
+
+fn allocateRequest(buffer *GPUBuffer, callback *void, data *void) *MapRequest {
+    // SAFETY: the allocation owns copied callback metadata.
+    unsafe {
+        const request = pointerCast<*MapRequest>(
+            allocateBlock(sizeOf<MapRequest>())
+        )
+        if !isNull(request) {
+            *request = MapRequest {
+                Buffer = buffer Callback = callback Data = data Status = 0
+            }
+        }
+        return request
+    }
+}
+
+extern c fn deliverBufferMap(raw *void) void as fotone_webgpu_buffer_map_done {
+    // SAFETY: the block owns the native request and callback arguments.
+    unsafe {
+        const request = pointerCast<*MapRequest>(raw)
+        if isNull((*request).Callback) { return }
+        const deliver = pointerCast<extern c fn(u32, *void) void>(
+            (*request).Callback
+        )
+        deliver((*request).Status, (*request).Data)
+    }
+}
+
+extern c fn disposeBufferMap(raw *void) void as fotone_webgpu_buffer_map_drop {
+    releaseBlock(raw)
+}
+
+fn postMapResult(instance *GPUInstance, request *MapRequest, status u32) void {
+    // SAFETY: this transfers the request allocation to the queued closure.
+    unsafe {
+        (*request).Status = status
+        deliverGPU(InstanceSchedule(instance), request,
+            deliverBufferMap, disposeBufferMap)
+    }
+}
+
+fn setFailedMap(&buffer GPUBuffer) void {
+    buffer.State = 0
+}
+
+fn finishBufferMap(&buffer GPUBuffer, nativeStatus u32) u32 {
+    var status u32 = 2
+    if nativeStatus == 1 { status = 0 }
+    if nativeStatus == 3 { status = 1 }
+    if nativeStatus == 4 { status = 5 }
+    if buffer.State != 1 {
+        if status == 0 { return 5 }
+        return status
+    }
+    if nativeStatus == 1 {
+        attachBuffer(&buffer)
+        if buffer.State != 2 { return 2 }
+    } else {
+        setFailedMap(&buffer)
+    }
+    status
+}
+
+/// Complete a Dawn buffer map on the callback thread.
+/// SAFETY: raw is the live map request passed to the Dawn call.
+extern c fn bufferMapReady(status u32, raw *void)
+    void as fotone_webgpu_buffer_map_ready {
+    // SAFETY: the asynchronous request retains both facade and instance.
+    unsafe {
+        const request = pointerCast<*MapRequest>(raw)
+        const buffer = pointerCast<*GPUBuffer>((*request).Buffer)
+        const instance = bufferInstance((*buffer).Device)
+        lockMutex(&(*buffer).Lock)
+        const mapped = finishBufferMap(&(*buffer), status)
+        unlockMutex(&(*buffer).Lock)
+        postMapResult(instance, request, mapped)
+        BufferRelease(buffer)
+        InstanceEnd(instance)
+        InstanceRelease(instance)
+    }
+}
+
+fn beginBufferMap(buffer *GPUBuffer, mode u32, whole u64, request *MapRequest)
+void {
+    // SAFETY: ownership of the request transfers to Dawn's callback.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuBufferMapAsync"))
+        bufferMapNative(symbol, (*buffer).Native, u64.From(mode),
+            usize.From(whole), request)
+    }
+}
+
+/// Initiate mapping and report completion to WebKit on its block scheduler.
+/// SAFETY: buffer owns its device and instance; callback uses WebKit's ABI.
+extern c fn BufferMapAsync(
+    buffer *GPUBuffer,
+    mode u32,
+    offset usize,
+    size usize,
+    callback *void,
+    data *void
+) void as wgpuBufferMapAsync {
+    // SAFETY: the map mutex protects all mapping state against callbacks.
+    unsafe {
+        const instance = bufferInstance((*buffer).Device)
+        lockMutex(&(*buffer).Lock)
+        const status = validMap(*buffer, mode, u64.From(offset), u64.From(size))
+        const request = allocateRequest(buffer, callback, data)
+        if status != 0 || isNull(request) {
+            unlockMutex(&(*buffer).Lock)
+            if status != 0 {
+                const message = cString(
+                    "mapAsync was called with an invalid state, mode or range")
+                injectBufferError(buffer, message)
+            }
+            if !isNull(request) { postMapResult(instance, request, status) }
+            return
+        }
+        markPending(&(*buffer), mode, u64.From(offset), u64.From(size))
+        const whole = (*buffer).Whole
+        BufferRef(buffer)
+        InstanceRef(instance)
+        unlockMutex(&(*buffer).Lock)
+        InstanceBegin(instance)
+        beginBufferMap(buffer, mode, whole, request)
+    }
+}
+
+fn emptyBufferBytes() BufferBytes {
+    // SAFETY: an empty native span does not expose an address.
+    unsafe { return BufferBytes { Data = null<*u8>() Length = 0 } }
+}
+
+fn bufferRange(buffer GPUBuffer, offset usize, size usize) BufferBytes {
+    // SAFETY: all subtraction and pointer additions are bounded by the map.
+    unsafe {
+        if buffer.State != 2 || isNull(buffer.Base) ||
+            offset % 8 != 0 || size % 4 != 0 || size == 0 {
+            return emptyBufferBytes()
+        }
+        const start = u64.From(offset)
+        const length = u64.From(size)
+        if start < buffer.Offset || start > buffer.Whole ||
+            length > buffer.Whole - start {
+            return emptyBufferBytes()
+        }
+        const relative = start - buffer.Offset
+        if relative > buffer.Length || length > buffer.Length - relative {
+            return emptyBufferBytes()
+        }
+        return BufferBytes { Data = buffer.Base + offset Length = size }
+    }
+}
+
+/// Borrow the requested portion of a mapping.
+/// SAFETY: buffer and returned bytes stay live until the next unmap.
+extern c fn BufferMappedRange(buffer *GPUBuffer, offset usize, size usize)
+    BufferBytes as wgpuBufferGetMappedRange {
+    // SAFETY: this lock prevents reading half of a map transition.
+    unsafe {
+        lockMutex(&(*buffer).Lock)
+        const range = bufferRange(*buffer, offset, size)
+        unlockMutex(&(*buffer).Lock)
+        return range
+    }
+}
+
+/// Borrow the whole current mapping.
+/// SAFETY: buffer and returned data stay live until the next unmap.
+extern c fn BufferContents(buffer *GPUBuffer)
+    BufferBytes as wgpuBufferGetBufferContents {
+    // SAFETY: this lock prevents reading half of a map transition.
+    unsafe {
+        lockMutex(&(*buffer).Lock)
+        const count = usize.From((*buffer).Whole)
+        const span = if (*buffer).State == 2 && count != 0 {
+            BufferBytes { Data = (*buffer).Base Length = count }
+        } else {
+            emptyBufferBytes()
+        }
+        unlockMutex(&(*buffer).Lock)
+        return span
+    }
+}
+
+/// Copy data into a mapped buffer if it fits.
+/// SAFETY: the input span is readable for its declared length.
+extern c fn BufferCopy(buffer *GPUBuffer, input BufferBytes, offset usize) void
+    as fotone_webgpu_buffer_copy {
+    // SAFETY: both spans are live during the checked copy under the map lock.
+    unsafe {
+        lockMutex(&(*buffer).Lock)
+        const whole = usize.From((*buffer).Whole)
+        if (*buffer).State == 2 && !isNull((*buffer).Base) &&
+            !isNull(input.Data) && offset <= whole &&
+            input.Length <= whole - offset {
+            const target = (*buffer).Base + offset
+            discard copyNative(target, input.Data, input.Length)
+        }
+        unlockMutex(&(*buffer).Lock)
+    }
+}
+
+fn detachBuffer(&buffer GPUBuffer, destroy bool) void {
+    buffer.State = 0
+    // SAFETY: the buffer no longer exposes a mapped address.
+    unsafe { buffer.Base = null<*u8>() }
+    if destroy { buffer.Destroyed = true }
+}
+
+fn unmapBuffer(buffer *GPUBuffer, destroy bool) void {
+    // SAFETY: the raw handle outlives the copied map-state transition.
+    unsafe {
+        lockMutex(&(*buffer).Lock)
+        detachBuffer(&(*buffer), destroy)
+        unlockMutex(&(*buffer).Lock)
+        const name = if destroy {
+            cString("wgpuBufferDestroy")
+        } else {
+            cString("wgpuBufferUnmap")
+        }
+        const release = pointerCast<extern c fn(*void) void>(
+            requiredBufferSymbol(name)
+        )
+        release((*buffer).Native)
+    }
+}
+
+/// Unmap the buffer through Dawn.
+/// SAFETY: buffer is a live facade reference.
+extern c fn BufferUnmap(buffer *GPUBuffer) void as wgpuBufferUnmap {
+    unmapBuffer(buffer, false)
+}
+
+/// Destroy the backing buffer while retaining the facade.
+/// SAFETY: buffer is a live facade reference.
+extern c fn BufferDestroy(buffer *GPUBuffer) void as wgpuBufferDestroy {
+    unmapBuffer(buffer, true)
+}
+
+/// Send Dawn's validation error for an invalid buffer operation.
+/// SAFETY: buffer retains the native device through the call.
+extern c fn BufferInvalid(buffer *GPUBuffer) void
+    as wgpuBufferGenerateAValidationError {
+    // SAFETY: the fixed diagnostic is a NUL-terminated C string.
+    unsafe {
+        injectBufferError(buffer,
+            cString("the buffer is invalid for this operation"))
+    }
+}
+
+/// Write the borrowed WebKit byte span through Dawn.
+/// SAFETY: queue and buffer are live; the data is readable for its count.
+extern c fn QueueWriteBuffer(
+    queue *void,
+    buffer *GPUBuffer,
+    offset u64,
+    input BufferBytes
+) void as fotone_webgpu_queue_write_buffer {
+    // SAFETY: the native queue borrows the bytes only until the call returns.
+    unsafe {
+        const symbol = requiredBufferSymbol(cString("wgpuQueueWriteBuffer"))
+        const write = pointerCast<extern c fn(
+            *void, *void, u64, *const u8, usize
+        ) void>(symbol)
+        const native = NativeQueue(queue)
+        const destination = NativeBuffer(buffer)
+        if isNull(input.Data) || input.Length == 0 {
+            write(native, destination, offset, null<*const u8>(), 0)
+            return
+        }
+        write(native, destination, offset, input.Data, input.Length)
+    }
+}

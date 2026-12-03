@@ -1,0 +1,275 @@
+package fotone.platform
+
+/// Damage rectangle in WPE buffer coordinates.
+@layout(c)
+struct PlatformDamage {
+    /// Minimum X coordinate.
+    X i32
+    /// Minimum Y coordinate.
+    Y i32
+    /// Width in pixels.
+    Width i32
+    /// Height in pixels.
+    Height i32
+}
+
+/// Storage appended to a WPEView.
+@layout(c)
+struct ViewState {
+    /// Current, pending and released frame buffers.
+    Frames FrameState
+    /// WPE accessibility state.
+    Accessible AccessibleState
+    /// Damage storage for the pending frame.
+    Damage [16]PlatformDamage
+    /// Optional cursor callback.
+    Cursor CursorHandler
+}
+
+/// WPEViewClass virtual methods through its accessibility slot.
+@layout(c)
+struct ViewVirtuals {
+    /// Inherited buffer list notification.
+    Buffers *void
+    /// Render a buffer.
+    Render extern c fn(*void, *void, *const void, u32, **void) i32
+    /// Inherited pointer lock.
+    LockPointer *void
+    /// Inherited pointer unlock.
+    UnlockPointer *void
+    /// Show a named cursor.
+    CursorName extern c fn(*void, *const u8) void
+    /// Show a cursor from pixel data.
+    CursorImage extern c fn(*void, *void, u32, u32, u32, u32, u32) void
+    /// Inherited opaque region setter.
+    OpaqueRectangles *void
+    /// Inherited map check.
+    CanMap *void
+    /// Return the WPE accessibility interface object.
+    Accessible extern c fn(*void) *void
+}
+
+/// GObjectClass prefix through constructed.
+@layout(c)
+struct ViewObjectClass {
+    /// Base GObject virtual methods.
+    Object PlatformObjectClass
+    /// Inherited properties-changed dispatch.
+    DispatchProperties *void
+    /// Inherited property notification.
+    Notify *void
+    /// Called after properties have been set.
+    Constructed extern c fn(*void) void
+}
+
+extern c fn nativeViewType() usize as wpe_view_get_type
+extern c fn viewSignalConnect(
+    target *void,
+    signal *const u8,
+    callback extern c fn(*void, *void, *void) void,
+    context *void,
+    destroy *void,
+    flags u32
+) usize as g_signal_connect_data
+
+fn viewState(target *void) *ViewState {
+    // SAFETY: registration appends state after the native WPE instance.
+    unsafe {
+        const base = platformTypeInfo(nativeViewType())
+        const data = pointerCast<*u8>(target) + usize.From(base.InstanceBytes)
+        return pointerCast<*ViewState>(data)
+    }
+}
+
+fn viewDamage(target *void) *const void {
+    // SAFETY: the array remains inside the live WPE instance.
+    unsafe {
+        const data = pointerCast<*u8>(viewState(target))
+        return pointerCast<*const void>(data + offsetOf<ViewState>("Damage"))
+    }
+}
+
+/// Register the view subclass once per process.
+extern c fn ViewType() usize as fotone_view_get_type {
+    const extra = u32.From(sizeOf<ViewState>()) else { return 0 }
+    // SAFETY: this subclass needs no instance initializer.
+    unsafe {
+        const none = pointerCast<extern c fn(*void, *void) void>(null<*void>())
+        return platformSubclass(nativeViewType(), cString("FotoneView"),
+            cString("fotone-view-type"), extra, viewClassInit, none)
+    }
+}
+
+extern c fn viewClassInit(klass *void, data *void)
+void as fotone_platform_view_class_init {
+    // SAFETY: these slots correspond to the overridable WPE virtual methods.
+    unsafe {
+        const object = pointerCast<*ViewObjectClass>(klass)
+        (*object).Constructed = viewConstructed
+        // SAFETY: dispose is an inherited slot in the writable subclass.
+        unsafe { (*object).Object.Dispose = viewDispose }
+        const base = platformTypeInfo(platformObjectType())
+        const start = pointerCast<*u8>(klass) + usize.From(base.ClassBytes)
+        const slots = pointerCast<*ViewVirtuals>(start)
+        (*slots).Render = viewRender
+        // SAFETY: the class has an accessibility slot.
+        unsafe { (*slots).Accessible = viewGetAccessible }
+        // SAFETY: the class has a named cursor slot.
+        unsafe { (*slots).CursorName = viewCursorName }
+        // SAFETY: the class has an image cursor slot.
+        unsafe { (*slots).CursorImage = viewCursorImage }
+    }
+}
+
+extern c fn viewConstructed(target *void) void
+    as fotone_platform_view_constructed {
+    // SAFETY: the subclass retains its parent during construction.
+    unsafe {
+        const parent = pointerCast<*ViewObjectClass>(
+            platformClass(nativeViewType()))
+        const call = (*parent).Constructed
+        call(target)
+        discard viewSignalConnect(target, cString("notify::toplevel"),
+            viewToplevelNotify, null<*void>(), null<*void>(), 0)
+    }
+}
+
+extern c fn viewToplevelNotify(target *void, property *void, data *void)
+void as fotone_platform_view_toplevel_notify {
+    ViewToplevelChanged(target)
+}
+
+extern c fn viewDispose(target *void) void as fotone_platform_view_dispose {
+    // SAFETY: the instance owns its state and retains its parent class.
+    unsafe {
+        const state = viewState(target)
+        ClearHostHandler(&(*state).Frames.Handler)
+        ReleaseAccessible(&(*state).Accessible)
+        ReleaseFrames(&(*state).Frames)
+        const parent = pointerCast<*PlatformObjectClass>(
+            platformClass(nativeViewType()))
+        const dispose = (*parent).Dispose
+        dispose(target)
+    }
+}
+
+extern c fn viewRender(
+    target *void,
+    buffer *void,
+    rects *const void,
+    count u32,
+    failure **void
+) i32 as fotone_platform_view_render {
+    // SAFETY: the damage array belongs to the view for the render callback.
+    unsafe {
+        const state = viewState(target)
+        const start = pointerCast<*u8>(state) + offsetOf<ViewState>("Damage")
+        const damage = pointerCast<*void>(start)
+        return RenderFrame(&(*state).Frames, target, buffer, damage,
+            rects, count)
+    }
+}
+
+extern c fn viewCursorName(target *void, name *const u8) void
+    as fotone_platform_view_cursor_name {
+    // SAFETY: the view keeps its cursor handler live for the callback.
+    unsafe {
+        const state = viewState(target)
+        CursorName(&(*state).Cursor, target, name)
+    }
+}
+
+extern c fn viewCursorImage(
+    target *void,
+    bytes *void,
+    width u32,
+    height u32,
+    stride u32,
+    x u32,
+    y u32
+) void as fotone_platform_view_cursor_image {
+    // SAFETY: the view keeps its cursor handler live for the callback.
+    unsafe {
+        const state = viewState(target)
+        CursorImage(&(*state).Cursor, target, bytes, width, height,
+            stride, x, y)
+    }
+}
+
+extern c fn viewGetAccessible(target *void) *void
+    as fotone_platform_view_accessible {
+    // SAFETY: the view owns the returned accessible object.
+    unsafe {
+        const state = viewState(target)
+        return GetAccessible(&(*state).Accessible, target)
+    }
+}
+
+/// Set the host frame callback.
+/// SAFETY: view is live, and the callback and destructor use the WPE ABI.
+extern c fn ViewSetFrame(
+    target *void,
+    callback *const void,
+    data *void,
+    destroy *const void
+) void as fotone_view_set_frame_func {
+    // SAFETY: the view owns the only handler being updated.
+    unsafe {
+        const state = viewState(target)
+        SetHostHandler(&(*state).Frames.Handler, callback, data, destroy)
+    }
+}
+
+/// Return the pending buffer damage borrowed from the view.
+/// SAFETY: target and the output count are live for the call.
+extern c fn ViewGetDamage(target *void, &count u32) *const void
+    as fotone_view_get_damage {
+    // SAFETY: the array and count are read from the same live target.
+    unsafe { count = (*viewState(target)).Frames.DamageCount }
+    viewDamage(target)
+}
+
+/// Promote the rendered buffer and release its predecessor.
+/// SAFETY: view is live and the host calls from the owning thread.
+extern c fn ViewFramePresented(target *void) void
+    as fotone_view_frame_presented {
+    // SAFETY: the view owns the frame state.
+    unsafe {
+        const state = viewState(target)
+        PresentFrame(&(*state).Frames, target)
+    }
+}
+
+/// Set the host accessibility callback.
+/// SAFETY: view is live and both callbacks use their native signatures.
+extern c fn ViewSetAccessible(
+    target *void,
+    callback *const void,
+    data *void,
+    destroy *const void
+) void as fotone_view_set_accessible_func {
+    // SAFETY: the view owns its accessibility state.
+    unsafe {
+        const state = viewState(target)
+        SetAccessible(&(*state).Accessible, target, callback, data, destroy)
+    }
+}
+
+/// Set the host cursor callback.
+/// SAFETY: view is live and callback uses the public cursor signature.
+extern c fn ViewSetCursor(target *void, callback *const void, data *void)
+    void as fotone_view_set_cursor_func {
+    // SAFETY: the view owns its cursor handler.
+    unsafe {
+        const state = viewState(target)
+        SetCursor(&(*state).Cursor, callback, data)
+    }
+}
+
+/// Return the current accessible plug, borrowed from the view.
+/// SAFETY: view is live and retains the returned string.
+extern c fn ViewGetPlug(target *void) *const u8
+    as fotone_view_get_accessible_plug {
+    // SAFETY: the plug is borrowed from the live target.
+    unsafe { return (*viewState(target)).Accessible.Plug }
+}

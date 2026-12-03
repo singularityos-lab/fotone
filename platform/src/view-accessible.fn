@@ -10,23 +10,116 @@ struct AccessibleState {
     Handler HostHandler
 }
 
-extern c fn newAccessible(target *void) *void
-    as fotone_platform_new_accessible
-extern c fn detachAccessible(object *void) void
-    as fotone_platform_detach_accessible
+/// WPE accessibility interface attached to a GObject.
+@layout(c)
+struct PlatformAccessibleInterface {
+    /// Registered GTypeInterface type.
+    Kind usize
+    /// GType of the implementing instance.
+    InstanceKind usize
+    /// Bind an AT-SPI plug to the view.
+    Bind extern c fn(*void, *const u8) void
+}
+
+/// GInterfaceInfo passed to GType.
+@layout(c)
+struct AccessibleInterfaceInfo {
+    /// Set interface virtual methods.
+    Initialize extern c fn(*void, *void) void
+    /// Optional interface finalizer.
+    Finalize *void
+    /// Context for interface setup.
+    Data *void
+}
+
+extern c fn wpeAccessibleType() usize as wpe_view_accessible_get_type
+extern c fn platformImplements(
+    kind usize,
+    interfaceKind usize,
+    &info AccessibleInterfaceInfo
+) void as g_type_add_interface_static
 extern c fn freeString(plug *void) void as g_free
 extern c fn duplicateString(plug *const u8) *u8 as g_strdup
-extern c fn callAccessible(
-    callback *const void,
-    target *void,
-    plug *const u8,
-    data *void
-) void as fotone_platform_call_accessible
+
+fn accessibleType() usize {
+    // SAFETY: the interface is installed before publishing the GType.
+    unsafe {
+        const slot = platformTypeSlot(cString("fotone-view-accessible-type"))
+        const extra = u32.From(sizeOf<usize>()) else { return 0 }
+        if platformOnceEnter(slot) != 0 {
+            const parent = platformObjectType()
+            const info = platformTypeInfo(parent)
+            const none = null<*void>()
+            const init = pointerCast<extern c fn(*void, *void) void>(none)
+            const kind = platformRegisterType(parent,
+                platformTypeName(cString("FotoneViewAccessible")),
+                info.ClassBytes, init, info.InstanceBytes + extra, init, 0)
+            var slots = AccessibleInterfaceInfo {
+                Initialize = accessibleInterfaceInit Finalize = none Data = none
+            }
+            platformImplements(kind, wpeAccessibleType(), &slots)
+            platformOnceLeave(slot, kind)
+        }
+        return *slot
+    }
+}
+
+fn accessibleViewSlot(object *void) **void {
+    // SAFETY: the subtype stores a weak view pointer after the GObject.
+    unsafe {
+        const info = platformTypeInfo(platformObjectType())
+        const start = pointerCast<*u8>(object) + usize.From(info.InstanceBytes)
+        return pointerCast<**void>(start)
+    }
+}
+
+fn newAccessible(target *void) *void {
+    // SAFETY: the newly allocated accessible borrows the owning view.
+    unsafe {
+        const object = platformNewObject(accessibleType(), null<*const u8>())
+        const slot = accessibleViewSlot(object)
+        *slot = target
+        return object
+    }
+}
+
+fn detachAccessible(object *void) void {
+    // SAFETY: the view is releasing its reference to this accessible.
+    unsafe {
+        const slot = accessibleViewSlot(object)
+        *slot = null<*void>()
+    }
+}
+
+extern c fn accessibleInterfaceInit(iface *void, data *void)
+void as fotone_platform_accessible_interface_init {
+    // SAFETY: this is writable WPEViewAccessibleInterface storage.
+    unsafe {
+        const slots = pointerCast<*PlatformAccessibleInterface>(iface)
+        (*slots).Bind = accessibleBind
+    }
+}
+
+extern c fn accessibleBind(object *void, plug *const u8)
+void as fotone_platform_accessible_bind {
+    // SAFETY: the associated view is live until it detaches the object.
+    unsafe {
+        const target = *accessibleViewSlot(object)
+        if isNull(target) return
+        const state = viewState(target)
+        BindAccessible(&(*state).Accessible, target, plug)
+    }
+}
 
 fn notifyAccessible(&state AccessibleState, target *void) void {
     if !isNull(state.Handler.Callback) {
-        callAccessible(state.Handler.Callback, target, state.Plug,
-            state.Handler.Data)
+        // SAFETY: the callback matches the public accessibility signature.
+        unsafe {
+            const callback = pointerCast<
+                extern c fn(*void, *const u8, *void) void
+            >(state.Handler.Callback)
+            callback(target, state.Plug, state.Handler.Data)
+        }
     }
 }
 

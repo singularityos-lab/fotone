@@ -1,0 +1,72 @@
+package fotone.proxy.legacy
+
+extern c fn legacyFetchFinish(manager *void, result *void, errorOut **void)
+*void as webkit_website_data_manager_fetch_finish
+extern c fn legacyItemName(item *void) *const u8 as webkit_website_data_get_name
+extern c fn legacyItemRelease(item *void) void as webkit_website_data_unref
+extern c fn legacyListFree(list *void) void as g_list_free
+extern c fn legacyListAdd(list *void, item *void) *void as g_list_prepend
+extern c fn legacyListRelease(
+    list *void,
+    releaseItem extern c fn(*void) void
+) void as g_list_free_full
+extern c fn legacyArrayRelease(array *void, freeItems i32) *void
+as g_ptr_array_free
+extern c fn legacyStringVectorFree(array *void) void as g_strfreev
+
+fn legacyFetchData(
+    manager *void,
+    kinds u32,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    context *void
+) void {
+    // SAFETY: the versioned symbol uses the matching WPE async ABI.
+    unsafe {
+        const address = engineSymbol(
+            cString("webkit_website_data_manager_fetch"))
+        const call = pointerCast<extern c fn(
+            *void, u32, *void, extern c fn(*void, *void, *void) void, *void
+        ) void>(address)
+        call(manager, kinds, cancel, callback, context)
+    }
+}
+
+fn legacyRemoveData(
+    manager *void,
+    kinds u32,
+    items *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    context *void
+) void {
+    // SAFETY: the versioned symbol uses the matching WPE async ABI.
+    unsafe {
+        const address = engineSymbol(cString(
+            "webkit_website_data_manager_remove"))
+        const call = pointerCast<extern c fn(
+            *void, u32, *void, *void, extern c fn(*void, *void, *void) void,
+            *void
+        ) void>(address)
+        call(manager, kinds, items, cancel, callback, context)
+    }
+}
+
+fn legacyClearData(
+    manager *void,
+    kinds u32,
+    since i64,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    context *void
+) void {
+    // SAFETY: the versioned symbol uses the matching WPE async ABI.
+    unsafe {
+        const address = engineSymbol(
+            cString("webkit_website_data_manager_clear"))
+        const call = pointerCast<extern c fn(
+            *void, u32, i64, *void, extern c fn(*void, *void, *void) void, *void
+        ) void>(address)
+        call(manager, kinds, since, cancel, callback, context)
+    }
+}

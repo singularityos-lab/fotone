@@ -1,0 +1,199 @@
+package fotone.proxy
+
+/// GTK3 allocation's native rectangle layout.
+@layout(c)
+struct ProxyGtk3Allocation {
+    /// Position relative to the parent window.
+    X i32
+    /// Position relative to the parent window.
+    Y i32
+    /// Allocated width.
+    Width i32
+    /// Allocated height.
+    Height i32
+}
+
+/// Window options consumed by gdk_window_new in GTK3.
+@layout(c)
+struct ProxyGtk3Attributes {
+    /// Optional title, null for a child drawing window.
+    Title *const u8
+    /// Combined event selection mask.
+    Events i32
+    /// Position relative to the parent window.
+    X i32
+    /// Position relative to the parent window.
+    Y i32
+    /// Initial width.
+    Width i32
+    /// Initial height.
+    Height i32
+    /// GdkWindowWindowClass.
+    Class u32
+    /// Borrowed native visual.
+    Visual *void
+    /// GdkWindowType.
+    Kind u32
+    /// Optional cursor, omitted when omitted from the attribute mask.
+    Cursor *void
+    /// Optional legacy window class name.
+    Name *const u8
+    /// Optional legacy window class.
+    AppClass *const u8
+    /// Native override-redirect flag.
+    Redirect i32
+    /// EWMH type hint.
+    Hint u32
+}
+
+extern c fn proxyWidgetAllocation(object *void, &allocation ProxyGtk3Allocation)
+void as gtk_widget_get_allocation
+extern c fn proxyWidgetRealized(object *void) i32 as gtk_widget_get_realized
+
+fn proxyWidgetSetAllocation(
+    object *void,
+    allocation *const ProxyGtk3Allocation
+) void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_set_allocation"))
+        const call = pointerCast<extern c fn(*void, *const void) void>(address)
+        call(object, allocation)
+    }
+}
+
+fn proxyWidgetSetRealized(object *void, enabled i32) void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_set_realized"))
+        const call = pointerCast<extern c fn(*void, i32) void>(address)
+        call(object, enabled)
+    }
+}
+
+extern c fn proxyWidgetClock(object *void) *void as gtk_widget_get_frame_clock
+extern c fn proxySignalDisconnect(object *void, id usize) void
+as g_signal_handler_disconnect
+extern c fn proxyWGSetToplevel(viewObject *void, top *void)
+void as wpe_view_set_toplevel
+extern c fn proxyConfigureToplevel(top *void, width i32, height i32, scale f64)
+void as fotone_toplevel_configure
+
+fn currentView3Allocation(object *void) ProxyGtk3Allocation {
+    var allocation = ProxyGtk3Allocation { X = 0 Y = 0 Width = 0 Height = 0 }
+    proxyWidgetAllocation(object, &allocation)
+    allocation
+}
+
+/// Realize a native GTK3 drawing window.
+/// SAFETY: object is a live GTK3 view on its GDK thread.
+extern c fn ProxyView3Realize(object *void) void as fotone_proxy3_realize {
+    // SAFETY: GDK reads the ABI-verified window attribute layout by borrow.
+    unsafe {
+        const a = currentView3Allocation(object)
+        const none = null<*void>()
+        const text = null<*const u8>()
+        var options = ProxyGtk3Attributes {
+            Title = text Events = gtk3WindowEvents(object) | 14712582
+            X = a.X Y = a.Y Width = a.Width Height = a.Height Class = 0
+            Visual = gtk3WidgetVisual(object) Kind = 2 Cursor = none
+            Name = text AppClass = text Redirect = 0 Hint = 0
+        }
+        const window = gtk3NewWindow(gtk3ParentWindow(object), &options, 44)
+        gtk3SetWindow(object, window)
+        gtk3RegisterWindow(object, window)
+        proxyWidgetSetRealized(object, 1)
+    }
+}
+
+/// Resize the GDK drawing surface and propagate a WPE configuration.
+/// SAFETY: object and the borrowed native allocation follow GTK's callback ABI.
+extern c fn ProxyView3Allocate(object *void, raw *const void)
+void as fotone_proxy3_allocate {
+    // SAFETY: the GTK-owned allocation remains available on callback return.
+    unsafe {
+        const box = pointerCast<*const ProxyGtk3Allocation>(raw)
+        proxyWidgetSetAllocation(object, box)
+        const a = *box
+        if proxyWidgetRealized(object) != 0 {
+            gtk3MoveWindow(gtk3WidgetWindow(object), a.X, a.Y, a.Width,
+                a.Height)
+        }
+        const top = (*view3Data(object)).Top
+        if !isNull(top) {
+            proxyConfigureToplevel(top, a.Width, a.Height,
+                normalizedScale(object))
+        }
+    }
+}
+
+fn widget3Chain(object *void, offset usize) void {
+    // SAFETY: the verified GTK3 class embeds map/unmap slots at these offsets.
+    unsafe {
+        const address = pointerCast<*u8>(proxyClass(gtk3ContainerType()))
+        const call = (*pointerCast<*ProxyWidget3Slot>(address + offset)).Call
+        call(object)
+    }
+}
+
+/// Native GTK3 widget vfunc slot for one widget argument.
+@layout(c)
+struct ProxyWidget3Slot {
+    /// Callback from the base widget class.
+    Call extern c fn(*void) void
+}
+
+fn attachView3Clock(&data ProxyView3Data, object *void) void {
+    data.Clock = proxyWidgetClock(object)
+    // SAFETY: the frame clock callback borrows the mapped GTK widget.
+    unsafe {
+        if !isNull(data.Clock) {
+            const callback extern c fn(*void, *void) void = ProxyView3AfterPaint
+            data.Paint = relayConnectNotify(data.Clock, cString("after-paint"),
+                pointerCast<extern c fn(*void, *const ParamSpec, *void) void>(
+                    callback), object, null<*void>(), 0)
+        }
+    }
+}
+
+/// Map the GTK3 view, installing its presentation clock.
+/// SAFETY: the view is live on the GTK thread.
+extern c fn ProxyView3Map(object *void) void as fotone_proxy3_map {
+    widget3Chain(object, 184)
+    // SAFETY: GTK owns the view and supplies its frame clock.
+    unsafe {
+        const data = view3Data(object)
+        attachView3Clock(&(*data), object)
+        const viewObject = (*data).View
+        const top = (*data).Top
+        if !isNull(viewObject) { proxyWGSetToplevel(viewObject, top) }
+        const a = currentView3Allocation(object)
+        if !isNull(top) {
+            proxyConfigureToplevel(top, a.Width, a.Height,
+                normalizedScale(object))
+        }
+    }
+}
+
+fn detachView3Clock(&data ProxyView3Data) void {
+    // SAFETY: the clock is borrowed only while the widget remains mapped.
+    unsafe {
+        if !isNull(data.Clock) { proxySignalDisconnect(data.Clock, data.Paint) }
+        data.Clock = null<*void>()
+    }
+    data.Paint = 0
+}
+
+/// Unmap the GTK3 view and disconnect its presentation clock.
+/// SAFETY: the view is live on the GTK thread.
+extern c fn ProxyView3Unmap(object *void) void as fotone_proxy3_unmap {
+    // SAFETY: the live GTK proxy owns the toplevel and paint subscription.
+    unsafe {
+        const data = view3Data(object)
+        if !isNull((*data).View) {
+            proxyWGSetToplevel((*data).View, null<*void>())
+        }
+        detachView3Clock(&(*data))
+    }
+    widget3Chain(object, 192)
+}

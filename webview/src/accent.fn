@@ -48,3 +48,218 @@ extern c fn AccentHex(r f64, g f64, b f64, out *u8) bool
     }
     true
 }
+
+/// Callback and weak target owned by the D-Bus signal subscription.
+struct AccentTarget {
+    /// Native GWeakRef record at offset zero.
+    Display *void
+    /// Applies a borrowed color string to the live display.
+    Set extern c fn(*void, *const u8) void
+}
+
+/// Connection and subscription owned by display data.
+struct AccentWatch {
+    /// Retained connection that owns the subscription.
+    Bus *void
+    /// ID returned by the D-Bus subscription.
+    Subscription u32
+}
+
+extern c fn accentWeakInit(target *AccentTarget, display *void)
+void as g_weak_ref_init
+extern c fn accentWeakGet(target *AccentTarget) *void as g_weak_ref_get
+extern c fn accentWeakClear(target *AccentTarget) void as g_weak_ref_clear
+extern c fn accentBus(kind i32, cancel *void, errorOut *void)
+*void as g_bus_get_sync
+extern c fn accentCall(
+    bus *void,
+    dest *const u8,
+    path *const u8,
+    iface *const u8,
+    method *const u8,
+    args *void,
+    replyType *void,
+    flags u32,
+    waitMs i32,
+    cancel *void,
+    errorOut *void
+) *void as g_dbus_connection_call_sync
+extern c fn accentSubscribe(
+    bus *void,
+    sender *const u8,
+    iface *const u8,
+    signal *const u8,
+    path *const u8,
+    firstArg *const u8,
+    flags u32,
+    notify extern c fn(*void, *const u8, *const u8, *const u8, *const u8,
+        *void, *AccentTarget) void,
+    context *AccentTarget,
+    destroy extern c fn(*void) void
+) u32 as g_dbus_connection_signal_subscribe
+extern c fn accentUnsubscribe(bus *void, subscription u32)
+void as g_dbus_connection_signal_unsubscribe
+
+extern c fn accentVariantRef(value *void) *void as g_variant_ref
+extern c fn accentVariantUnref(value *void) void as g_variant_unref
+extern c fn accentIsType(value *void, kind *void) i32 as g_variant_is_of_type
+extern c fn accentUnwrap(value *void) *void as g_variant_get_variant
+extern c fn accentChild(value *void, index usize) *void
+as g_variant_get_child_value
+extern c fn accentDouble(value *void) f64 as g_variant_get_double
+
+fn accentRGB(value *void, index usize) f64 {
+    const child = accentChild(value, index)
+    const channel = accentDouble(child)
+    accentVariantUnref(child)
+    channel
+}
+
+fn setAccent(target *AccentTarget, value *void) void {
+    // SAFETY: the acquired display reference spans the callback.
+    unsafe {
+        const display = accentWeakGet(target)
+        if isNull(display) return
+        const color = pointerCast<*u8>(nativeAllocate(8))
+        const valid = AccentHex(accentRGB(value, 0), accentRGB(value, 1),
+            accentRGB(value, 2), color)
+        const set = (*target).Set
+        const name = if valid { pointerCast<*const u8>(color) }
+        else { cString("") }
+        set(display, name)
+        nativeFree(color)
+        nativeUnref(display)
+    }
+}
+
+fn applyAccent(target *AccentTarget, value *void) void {
+    // SAFETY: each nested variant is owned until it is unwrapped or applied.
+    unsafe {
+        var item = accentVariantRef(value)
+        const wrapped = contextVariantType(cString("v"))
+        while accentIsType(item, wrapped) != 0 {
+            const inner = accentUnwrap(item)
+            accentVariantUnref(item)
+            item = inner
+        }
+        if accentIsType(item, contextVariantType(cString("(ddd)"))) != 0 {
+            setAccent(target, item)
+        }
+        accentVariantUnref(item)
+    }
+}
+
+fn matchesAccent(params *void) bool {
+    // SAFETY: the typed tuple owns its borrowed strings during comparison.
+    unsafe {
+        if accentIsType(params, contextVariantType(cString("(ssv)"))) == 0 {
+            return false
+        }
+        const group = accentChild(params, 0)
+        const name = accentChild(params, 1)
+        const none = null<*void>()
+        const matches = devtoolsCompare(contextStringValue(group, none),
+            cString("org.freedesktop.appearance")) == 0 &&
+            devtoolsCompare(contextStringValue(name, none),
+                cString("accent-color")) == 0
+        accentVariantUnref(name)
+        accentVariantUnref(group)
+        return matches
+    }
+}
+
+/// Apply matching portal accent updates.
+/// SAFETY: GDBus owns the callback values and the subscribed target.
+extern c fn AccentChanged(
+    bus *void,
+    sender *const u8,
+    path *const u8,
+    iface *const u8,
+    signal *const u8,
+    params *void,
+    target *AccentTarget
+) void as fotone_webview_accent_changed {
+    discard bus
+    discard sender
+    discard path
+    discard iface
+    discard signal
+    if !matchesAccent(params) return
+    const value = accentChild(params, 2)
+    applyAccent(target, value)
+    accentVariantUnref(value)
+}
+
+/// Clear the weak display reference released by GDBus.
+/// SAFETY: the subscription owns this target and releases it once.
+extern c fn FreeAccentTarget(data *void) void
+as fotone_webview_accent_target_free {
+    // SAFETY: data was allocated as an AccentTarget.
+    unsafe { accentWeakClear(pointerCast<*AccentTarget>(data)) }
+    nativeFree(data)
+}
+
+/// Unsubscribe when the display releases its watch.
+/// SAFETY: the display owns the watch and it retains the bus.
+extern c fn FreeAccentWatch(data *void) void
+as fotone_webview_accent_watch_free {
+    // SAFETY: data was allocated as an AccentWatch.
+    unsafe {
+        const watch = *pointerCast<*AccentWatch>(data)
+        accentUnsubscribe(watch.Bus, watch.Subscription)
+        nativeUnref(watch.Bus)
+    }
+    nativeFree(data)
+}
+
+fn readAccent(bus *void, target *AccentTarget) void {
+    // SAFETY: the floating string variants are taken by their tuple.
+    unsafe {
+        var args = VariantTuple {
+            First = contextVariantString(cString("org.freedesktop.appearance"))
+            Second = contextVariantString(cString("accent-color"))
+        }
+        const quit = null<*void>()
+        const reply = accentCall(bus, cString("org.freedesktop.portal.Desktop"),
+            cString("/org/freedesktop/portal/desktop"),
+            cString("org.freedesktop.portal.Settings"), cString("ReadOne"),
+            nativeVariantTuple(&args, 2), contextVariantType(cString("(v)")),
+            0, 2000, quit, quit)
+        if isNull(reply) return
+        const value = accentChild(reply, 0)
+        applyAccent(target, value)
+        accentVariantUnref(value)
+        accentVariantUnref(reply)
+    }
+}
+
+/// Read the portal accent and follow its changes until display disposal.
+/// SAFETY: display is live and set borrows the color for each invocation.
+extern c fn FollowAccent(
+    display *void,
+    set extern c fn(*void, *const u8) void
+) void as fotone_portal_accent_follow {
+    // SAFETY: the watch owns the bus and the subscription owns the target.
+    unsafe {
+        const none = null<*void>()
+        const bus = accentBus(2, none, none)
+        if isNull(bus) return
+        const target = pointerCast<*AccentTarget>(
+            nativeAllocate(sizeOf<AccentTarget>()))
+        (*target).Set = set
+        accentWeakInit(target, display)
+        readAccent(bus, target)
+
+        const watch = pointerCast<*AccentWatch>(
+            nativeAllocate(sizeOf<AccentWatch>()))
+        const subscription = accentSubscribe(bus,
+            cString("org.freedesktop.portal.Desktop"),
+            cString("org.freedesktop.portal.Settings"),
+            cString("SettingChanged"),
+            cString("/org/freedesktop/portal/desktop"), null<*const u8>(), 0,
+            AccentChanged, target, FreeAccentTarget)
+        *watch = AccentWatch { Bus = bus Subscription = subscription }
+        nativeOwnObjectData(display, cString("fotone-accent-watch"), watch,
+            FreeAccentWatch)
+    }
+}

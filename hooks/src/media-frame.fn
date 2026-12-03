@@ -1,0 +1,201 @@
+package fotone.hooks
+
+/// One resident mapping indexed by its daemon slot ID.
+@layout(c)
+struct MediaSlot {
+    /// Slot identifier.
+    Id i64
+    /// Original mapped address, or null when empty.
+    Data *u8
+    /// Length passed to mmap.
+    Length usize
+}
+
+/// The currently displayed frame.
+@layout(c)
+struct MediaShown {
+    /// Daemon frame identifier.
+    Id u64
+    /// Frame bytes, or null before a frame arrives.
+    Data *const u8
+    /// Number of frame bytes.
+    Length usize
+    /// Presentation timestamp.
+    Pts u64
+    /// Descriptor owned only for a standalone mapping.
+    Fd i32
+    /// Original base for a standalone mapping.
+    Mapping *void
+    /// Mapping extent.
+    Extent usize
+}
+
+/// Selected fields of the daemon frame message.
+struct MediaFrameInfo {
+    /// Daemon frame identifier.
+    Id u64
+    /// Shared slot or a negative number for a standalone mapping.
+    Slot i64
+    /// Starting byte in a standalone mapping.
+    Offset usize
+    /// Length of the frame bytes.
+    Length usize
+    /// Maximum number of bytes granted for the frame.
+    Extent usize
+    /// Presentation timestamp.
+    Pts u64
+}
+
+/// Native word containing the bits of a failed mmap sentinel.
+struct MediaPointer {
+    /// All-ones pointer value.
+    Value usize
+}
+
+extern c fn mapMediaMemory(
+    start *void,
+    length usize,
+    protection i32,
+    flags i32,
+    fd i32,
+    offset i64
+) *void as mmap
+extern c fn unmapMediaMemory(start *void, length usize) i32 as munmap
+extern c fn readMediaPointer(&word MediaPointer) *void as g_atomic_pointer_get
+
+fn readOnlyMediaMapping(fd i32, length usize) *u8 {
+    // SAFETY: only a live received descriptor can create a mapping.
+    unsafe {
+        if fd < 0 || length == 0 { return null<*u8>() }
+        var sentinel = MediaPointer { Value = 18446744073709551615 }
+        const failed = readMediaPointer(&sentinel)
+        const mapping = mapMediaMemory(null<*void>(), length, 1, 1, fd, 0)
+        if mapping == failed { return null<*u8>() }
+        return pointerCast<*u8>(mapping)
+    }
+}
+
+fn releaseMediaSlot(slot *MediaSlot) void {
+    // SAFETY: the client owns the selected slot until release.
+    unsafe {
+        if !isNull((*slot).Data) {
+            discard unmapMediaMemory((*slot).Data, (*slot).Length)
+            (*slot).Data = null<*u8>()
+        }
+    }
+}
+
+fn releaseShown(client *MediaClient) void {
+    // SAFETY: there are no outstanding borrows under the frame lock.
+    unsafe {
+        const shown = (*client).Shown
+        if isNull(shown.Data) { return }
+        (*client).Shown.Data = null<*const u8>()
+        if shown.Fd >= 0 {
+            discard unmapMediaMemory(shown.Mapping, shown.Extent)
+            closeMediaDescriptor(shown.Fd)
+        }
+        discard sendMediaNumber((*client).Fd, 2, shown.Id)
+    }
+}
+
+fn locateMediaSlot(client *MediaClient, id i64) *MediaSlot {
+    // SAFETY: the caller holds the frame lock throughout the slot lookup.
+    unsafe {
+        var index usize = 0
+        while index < 8 {
+            const slot = frameSlot(client, index)
+            if !isNull((*slot).Data) && (*slot).Id == id { return slot }
+            index += 1
+        }
+        return null<*MediaSlot>()
+    }
+}
+
+fn chooseMediaSlot(client *MediaClient) *MediaSlot {
+    // SAFETY: the caller holds the frame lock throughout slot eviction.
+    unsafe {
+        var victim = frameSlot(client, 0)
+        var index usize = 0
+        while index < 8 {
+            const slot = frameSlot(client, index)
+            if isNull((*slot).Data) { return slot }
+            if (*slot).Id < (*victim).Id { victim = slot }
+            index += 1
+        }
+        return victim
+    }
+}
+
+fn borrowFrameSlot(client *MediaClient, info MediaFrameInfo, fd i32) *u8 {
+    const current = locateMediaSlot(client, info.Slot)
+    // SAFETY: the caller owns the slots and input descriptor until return.
+    unsafe {
+        if !isNull(current) {
+            closeMediaDescriptor(fd)
+            if info.Length > (*current).Length { return null<*u8>() }
+            return (*current).Data
+        }
+        const data = readOnlyMediaMapping(fd, info.Extent)
+        closeMediaDescriptor(fd)
+        if !isNull(data) {
+            const slot = chooseMediaSlot(client)
+            releaseMediaSlot(slot)
+            *slot = MediaSlot { Id = info.Slot Data = data
+                Length = info.Extent }
+        }
+        return data
+    }
+}
+
+fn standaloneFrame(info MediaFrameInfo, fd i32, &shown MediaShown) bool {
+    const maximum usize = 18446744073709551615
+    if info.Offset > maximum - info.Extent {
+        closeMediaDescriptor(fd)
+        return false
+    }
+    const length = info.Offset + info.Extent
+    const base = readOnlyMediaMapping(fd, length)
+    if isNull(base) {
+        closeMediaDescriptor(fd)
+        return false
+    }
+    // SAFETY: the mapping includes the full frame starting at Offset.
+    unsafe { shown.Data = base + info.Offset }
+    shown.Mapping = base
+    shown.Extent = length
+    shown.Fd = fd
+    true
+}
+
+fn showMediaFrame(client *MediaClient, info MediaFrameInfo, fd i32) bool {
+    if info.Length > info.Extent {
+        closeMediaDescriptor(fd)
+        return false
+    }
+    // SAFETY: the caller holds the frame lock and owns the descriptor.
+    unsafe {
+        var shown = MediaShown { Id = info.Id Data = null<*const u8>()
+            Length = info.Length Pts = info.Pts Fd = -1
+            Mapping = null<*void>() Extent = 0 }
+        if info.Slot >= 0 {
+            const bytes = borrowFrameSlot(client, info, fd)
+            if isNull(bytes) { return false }
+            shown.Data = bytes
+        } else {
+            if !standaloneFrame(info, fd, &shown) { return false }
+        }
+        releaseShown(client)
+        (*client).Shown = shown
+        return true
+    }
+}
+
+fn disposeMediaFrames(client *MediaClient) void {
+    releaseShown(client)
+    var index usize = 0
+    while index < 8 {
+        releaseMediaSlot(frameSlot(client, index))
+        index += 1
+    }
+}

@@ -1,0 +1,200 @@
+package fotone.ocdm
+
+/// Native key information passed to Host_10.
+@layout(c)
+struct CDMKeyInformation {
+    /// Borrowed key ID.
+    ID *const u8
+    /// Key ID size in bytes.
+    Size u32
+    /// Native CDM key status.
+    Status u32
+    /// Module-specific status information.
+    SystemCode u32
+}
+
+extern c fn cdmKeyPromise(host *void, id u32, status u32) void
+    as fotone_ocdm_cdm_key_promise {
+    discard takeCDMPromise(id)
+}
+
+extern c fn cdmNewSession(host *void, id u32, name *const u8, size u32) void
+    as fotone_ocdm_cdm_new_session {
+    const promise = match takeCDMPromise(id) {
+        Some(value): value
+        None: { return }
+    }
+    if isNull(promise.Session) || isNull(name) || size == 0 { return }
+    // SAFETY: active session promises reference the worker-owned handle.
+    unsafe {
+        const session = pointerCast<*CDMSession>(promise.Session)
+        if (*session).Size == 0 { nameCDMSession(session, name, size) }
+    }
+}
+
+fn failCDMSession(owner *OcdmSession, message *const u8, size u32) void {
+    // SAFETY: the module lends a counted error message for this callback.
+    unsafe {
+        const fallback = cString("widevine rejected the request")
+        if isNull(message) || size == 0 {
+            SendSessionError(owner, fallback)
+            return
+        }
+        const length = if size < 256 { usize.From(size) } else { 256 }
+        const raw = allocateOcdm(length + 1)
+        if isNull(raw) {
+            SendSessionError(owner, fallback)
+            return
+        }
+        const buffer = pointerCast<*u8>(raw)
+        discard copyOcdm(buffer, message, length)
+        *(buffer + length) = 0
+        SendSessionError(owner, buffer)
+        ocdmFree(raw)
+    }
+}
+
+fn settleCDMPromise(id u32, ok bool, message *const u8, size u32) void {
+    const promise = match takeCDMPromise(id) {
+        Some(value): value
+        None: { return }
+    }
+    if isNull(promise.Session) { return }
+    // SAFETY: close detaches all promises before freeing the session.
+    unsafe {
+        const session = pointerCast<*CDMSession>(promise.Session)
+        const owner = pointerCast<*OcdmSession>((*session).Owner)
+        if promise.Kind == 2 {
+            if (*session).Update == id { (*session).Update = 0 }
+            if ok { SendSessionUpdated(owner) } else {
+                failCDMSession(owner, message, size)
+            }
+            return
+        }
+        if promise.Kind == 1 && !ok {
+            failCDMSession(owner, message, size)
+        }
+    }
+}
+
+extern c fn cdmResolve(host *void, id u32) void as fotone_ocdm_cdm_resolve {
+    // SAFETY: successful promises carry no error message.
+    unsafe { settleCDMPromise(id, true, null<*const u8>(), 0) }
+}
+
+extern c fn cdmReject(
+    host *void,
+    id u32,
+    exception u32,
+    systemCode u32,
+    message *const u8,
+    size u32
+) void as fotone_ocdm_cdm_reject {
+    settleCDMPromise(id, false, message, size)
+}
+
+extern c fn cdmMessage(
+    host *void,
+    name *const u8,
+    nameSize u32,
+    kind u32,
+    message *const u8,
+    size u32
+) void as fotone_ocdm_cdm_message {
+    // SAFETY: native ID and message buffers are borrowed until return.
+    unsafe {
+        var session = findCDMSession(name, nameSize)
+        if isNull(session) {
+            const registry = processCDMSessions()
+            if isNull(registry) { return }
+            session = pointerCast<*CDMSession>((*registry).Creating)
+            if isNull(session) { return }
+            if (*session).Size == 0 { nameCDMSession(session, name, nameSize) }
+        }
+        const limited u32 = if kind < 9 { kind } else { 9 }
+        const id = u8.From(limited) else { return }
+        const owner = pointerCast<*OcdmSession>((*session).Owner)
+        SendSessionChallenge(owner, id, message, usize.From(size))
+    }
+}
+
+fn cdmKeyStatus(status u32) u32 {
+    if status == 0 { return 0 }
+    if status == 2 { return 1 }
+    if status == 3 { return 3 }
+    if status == 4 { return 5 }
+    if status == 5 { return 6 }
+    if status == 6 { return 2 }
+    7
+}
+
+fn publishCDMKeys(owner *OcdmSession, keys *const CDMKeyInformation, size u32)
+void {
+    if isNull(keys) { return }
+    // SAFETY: every key record remains readable during both passes.
+    unsafe {
+        var index usize = 0
+        while index < usize.From(size) {
+            const key = *(keys + index)
+            if key.Size == 16 {
+                SetSessionKey(owner, key.ID, null<*const u8>(),
+                    cdmKeyStatus(key.Status))
+            }
+            index += 1
+        }
+        index = 0
+        while index < usize.From(size) {
+            const key = *(keys + index)
+            if key.Size == 16 { SendSessionKey(owner, key.ID) }
+            index += 1
+        }
+    }
+}
+
+fn holdCDMOwner(owner *OcdmSession) bool {
+    // SAFETY: the registry lock serializes retention with final destruction.
+    unsafe {
+        const registry = sessionRegistry(owner)
+        lockRegistry(registry)
+        const live = (*owner).Refs != 0 && !(*owner).Closed
+        if live { (*owner).Refs += 1 }
+        unlockRegistry(registry)
+        return live
+    }
+}
+
+extern c fn cdmKeysChanged(
+    host *void,
+    name *const u8,
+    nameSize u32,
+    usable bool,
+    keys *const CDMKeyInformation,
+    size u32
+) void as fotone_ocdm_cdm_keys_changed {
+    const session = findCDMSession(name, nameSize)
+    if isNull(session) { return }
+    // SAFETY: keep the owner live if a callback closes its session.
+    unsafe {
+        const owner = pointerCast<*OcdmSession>((*session).Owner)
+        if !holdCDMOwner(owner) { return }
+        publishCDMKeys(owner, keys, size)
+        const current = pointerCast<*CDMSession>(SessionWidevine(owner))
+        if current == session && (*current).Update == 0 {
+            SendSessionUpdated(owner)
+        }
+        dropSession(owner)
+    }
+}
+
+extern c fn cdmSessionClosed(host *void, name *const u8, size u32) void
+    as fotone_ocdm_cdm_session_closed {
+    const session = findCDMSession(name, size)
+    if isNull(session) { return }
+    // SAFETY: the owner stays live through the release callbacks.
+    unsafe {
+        const owner = pointerCast<*OcdmSession>((*session).Owner)
+        if !holdCDMOwner(owner) { return }
+        ReleaseSessionKeys(owner, true)
+        dropSession(owner)
+    }
+}

@@ -1,0 +1,294 @@
+package fotone.webgpu
+
+/// Native texture extent shared by both GPU APIs.
+@layout(c)
+struct TextureExtent {
+    /// Width in pixels.
+    Width u32
+    /// Height in pixels.
+    Height u32
+    /// Number of slices or array layers.
+    Depth u32
+}
+
+/// WebKit ABI record for TextureDescriptor.
+@layout(c)
+struct WebKitTextureDescriptor {
+    /// Label.
+    Label *const u8
+    /// Usage.
+    Usage u32
+    /// Dimension.
+    Dimension u32
+    /// Size.
+    Size TextureExtent
+    /// Format.
+    Format u32
+    /// Mip level count.
+    MipLevelCount u32
+    /// Sample count.
+    SampleCount u32
+    /// View format count.
+    ViewFormatCount usize
+    /// View formats.
+    ViewFormats *const u32
+}
+
+/// WebKit ABI record for TextureViewDescriptor.
+@layout(c)
+struct WebKitTextureViewDescriptor {
+    /// Label.
+    Label *const u8
+    /// Format.
+    Format u32
+    /// Dimension.
+    Dimension u32
+    /// Base mip level.
+    BaseMipLevel u32
+    /// Mip level count.
+    MipLevelCount u32
+    /// Base array layer.
+    BaseArrayLayer u32
+    /// Array layer count.
+    ArrayLayerCount u32
+    /// Aspect.
+    Aspect u32
+    /// Usage.
+    Usage u32
+}
+
+/// WebKit ABI record for SamplerDescriptor.
+@layout(c)
+struct WebKitSamplerDescriptor {
+    /// Label.
+    Label WTString
+    /// Address mode u.
+    AddressModeU u32
+    /// Address mode v.
+    AddressModeV u32
+    /// Address mode w.
+    AddressModeW u32
+    /// Mag filter.
+    MagFilter u32
+    /// Min filter.
+    MinFilter u32
+    /// Mipmap filter.
+    MipmapFilter u32
+    /// Lod min clamp.
+    LodMinClamp f32
+    /// Lod max clamp.
+    LodMaxClamp f32
+    /// Compare.
+    Compare u32
+    /// Max anisotropy.
+    MaxAnisotropy u16
+}
+
+/// WebKit ABI record for PipelineLayoutDescriptor.
+@layout(c)
+struct WebKitPipelineLayoutDescriptor {
+    /// Label.
+    Label *const u8
+    /// Bind group layout count.
+    BindGroupLayoutCount usize
+    /// Bind group layouts.
+    BindGroupLayouts *const void
+}
+
+/// WebKit ABI record for QuerySetDescriptor.
+@layout(c)
+struct WebKitQuerySetDescriptor {
+    /// Label.
+    Label *const u8
+    /// Type.
+    Type u32
+    /// Count.
+    Count u32
+}
+
+/// WebKit ABI record for CommandEncoderDescriptor.
+@layout(c)
+struct WebKitCommandEncoderDescriptor {
+    /// Label.
+    Label *const u8
+}
+
+/// WebKit ABI record for RenderBundleDescriptor.
+@layout(c)
+struct WebKitRenderBundleDescriptor {
+    /// Label.
+    Label *const u8
+}
+
+/// Dawn ABI record for TextureDescriptor.
+@layout(c)
+struct DawnTextureDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Usage.
+    Usage u64
+    /// Dimension.
+    Dimension u32
+    /// Size.
+    Size TextureExtent
+    /// Format.
+    Format u32
+    /// Mip level count.
+    MipLevelCount u32
+    /// Sample count.
+    SampleCount u32
+    /// View format count.
+    ViewFormatCount usize
+    /// View formats.
+    ViewFormats *const u32
+}
+
+/// Dawn ABI record for TextureViewDescriptor.
+@layout(c)
+struct DawnTextureViewDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Format.
+    Format u32
+    /// Dimension.
+    Dimension u32
+    /// Base mip level.
+    BaseMipLevel u32
+    /// Mip level count.
+    MipLevelCount u32
+    /// Base array layer.
+    BaseArrayLayer u32
+    /// Array layer count.
+    ArrayLayerCount u32
+    /// Aspect.
+    Aspect u32
+    /// Usage.
+    Usage u64
+}
+
+/// Dawn ABI record for SamplerDescriptor.
+@layout(c)
+struct DawnSamplerDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Address mode u.
+    AddressModeU u32
+    /// Address mode v.
+    AddressModeV u32
+    /// Address mode w.
+    AddressModeW u32
+    /// Mag filter.
+    MagFilter u32
+    /// Min filter.
+    MinFilter u32
+    /// Mipmap filter.
+    MipmapFilter u32
+    /// Lod min clamp.
+    LodMinClamp f32
+    /// Lod max clamp.
+    LodMaxClamp f32
+    /// Compare.
+    Compare u32
+    /// Max anisotropy.
+    MaxAnisotropy u16
+}
+
+/// Dawn ABI record for PipelineLayoutDescriptor.
+@layout(c)
+struct DawnPipelineLayoutDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Bind group layout count.
+    BindGroupLayoutCount usize
+    /// Bind group layouts.
+    BindGroupLayouts *const void
+    /// Immediate size.
+    ImmediateSize u32
+}
+
+/// Dawn ABI record for QuerySetDescriptor.
+@layout(c)
+struct DawnQuerySetDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Type.
+    Type u32
+    /// Count.
+    Count u32
+}
+
+/// Dawn ABI record for CommandEncoderDescriptor.
+@layout(c)
+struct DawnCommandEncoderDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+}
+
+/// Dawn ABI record for RenderBundleDescriptor.
+@layout(c)
+struct DawnRenderBundleDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+}
+
+fn convertTextureDimension(value u32) u32 {
+    if value > 2 { return 0 }
+    const native [3]u32 = [1, 2, 3]
+    native[usize.From(value)]
+}
+
+fn convertTextureViewDimension(value u32) u32 {
+    if value > 6 { return 0 }
+    const native [7]u32 = [0, 1, 2, 3, 4, 5, 6]
+    native[usize.From(value)]
+}
+
+fn convertTextureAspect(value u32) u32 {
+    if value > 2 { return 0 }
+    const native [3]u32 = [1, 2, 3]
+    native[usize.From(value)]
+}
+
+fn convertAddressMode(value u32) u32 {
+    if value > 2 { return 0 }
+    const native [3]u32 = [2, 3, 1]
+    native[usize.From(value)]
+}
+
+fn convertFilterMode(value u32) u32 {
+    if value > 1 { return 0 }
+    const native [2]u32 = [1, 2]
+    native[usize.From(value)]
+}
+
+fn convertMipmapFilterMode(value u32) u32 {
+    if value > 1 { return 0 }
+    const native [2]u32 = [1, 2]
+    native[usize.From(value)]
+}
+
+fn convertCompareFunction(value u32) u32 {
+    if value > 8 { return 0 }
+    const native [9]u32 = [0, 1, 2, 4, 5, 7, 3, 6, 8]
+    native[usize.From(value)]
+}
+
+fn convertQueryType(value u32) u32 {
+    if value > 1 { return 0 }
+    const native [2]u32 = [1, 2]
+    native[usize.From(value)]
+}

@@ -1,14 +1,19 @@
 package fotone.streams
 
 /// Native reference that GnuTLS gives back to the QUIC crypto adapter.
+@layout(c)
 struct QuicCryptoRef {
     /// Callback pointer owned by ngtcp2.
-    GetConnection *void
+    GetConnection extern c fn(*const void) *void
     /// Owning Fotone connection pointer.
     User *void
 }
 
-extern c fn quicUserHandle(user *void) usize as fotone_quic_user_handle
+/// Return the opaque handle supplied with the native QUIC callback.
+/// SAFETY: the incoming pointer is an opaque connection address.
+extern c fn quicUserHandle(user *void) usize as fotone_quic_user_handle {
+    transportHandle(user)
+}
 
 fn quicStatus(ok bool) i32 {
     if ok { return 0 }
@@ -17,10 +22,13 @@ fn quicStatus(ok bool) i32 {
 
 /// Return the QUIC connection registered with the TLS session.
 /// SAFETY: reference is the live native record installed during TLS setup.
-extern c fn CryptoConnection(ref *const QuicCryptoRef) *void
+extern c fn CryptoConnection(raw *const void) *void
     as fotone_quic_crypto_connection {
     // SAFETY: ngtcp2 preserves the reference and user pointer during TLS.
-    unsafe { return quicTransport(quicUserHandle((*ref).User)) }
+    unsafe {
+        const ref = pointerCast<*const QuicCryptoRef>(raw)
+        return quicTransport(quicUserHandle((*ref).User))
+    }
 }
 
 /// Start HTTP/3 after QUIC completes its handshake.

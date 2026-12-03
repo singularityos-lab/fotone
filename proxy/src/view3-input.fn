@@ -1,0 +1,135 @@
+package fotone.proxy
+
+/// GTK3 event arguments translated from the active GDK event.
+struct ProxyEvent3 {
+    /// Borrowed WPE target.
+    Target *void
+    /// GDK event used for the operation-specific fields.
+    Event *void
+    /// WPE input source.
+    Source u32
+    /// GDK timestamp.
+    Time u32
+    /// Translated WPE modifier mask.
+    Mods u32
+    /// Local event x coordinate.
+    X f64
+    /// Local event y coordinate.
+    Y f64
+}
+
+/// Convert GTK3 modifiers to the WPE input mask.
+extern c fn GTK3Modifiers(state u32) u32 as fotone_proxy3_modifiers {
+    const meta u32 = if (state & 335544320) != 0 { 8 } else { 0 }
+    ((state & 4) >> 2) | ((state & 1) << 1) | ((state & 8) >> 1) |
+        meta | ((state & 2) << 3) | (state & 7936)
+}
+
+/// Convert WPE modifiers to the GTK3 event mask.
+extern c fn WPEModifiers(state u32) u32 as fotone_proxy3_gdk_modifiers {
+    ((state & 1) << 2) | ((state & 2) >> 1) | ((state & 4) << 1) |
+        ((state & 8) << 25) | ((state & 16) >> 3) | (state & 7936)
+}
+
+fn gtk3EventWPEKind(event *void) u32 {
+    const device = gtk3EventSource(event)
+    if isNull(device) { return 0 }
+    const kind = gtk3DeviceKind(device)
+    if kind == 6 { return 4 }
+    if kind == 5 { return 3 }
+    if kind == 1 { return 1 }
+    if kind == 4 { return 2 }
+    if kind == 7 { return 5 }
+    0
+}
+
+fn gtk3TranslateScroll(input ProxyEvent3) *void {
+    var dx f64 = 0.0
+    var dy f64 = 0.0
+    var direction u32 = 0
+    var precise i32 = 0
+    if gtk3ScrollDirection(input.Event, &direction) != 0 {
+        if direction == 0 { dy = -1.0 }
+        if direction == 1 { dy = 1.0 }
+        if direction == 2 { dx = -1.0 }
+        if direction == 3 { dx = 1.0 }
+    } else {
+        if gtk3ScrollDeltas(input.Event, &dx, &dy) != 0 && input.Source == 4 {
+            precise = 1
+        }
+    }
+    const stop = gtk3ScrollStop(input.Event)
+    gtk3WPEScroll(input.Target, input.Source, input.Time, input.Mods,
+        0.0 - dx, 0.0 - dy, precise, stop, input.X, input.Y)
+}
+
+fn gtk3TranslateButton(object *void, input ProxyEvent3, press bool) *void {
+    if press { gtk3GrabFocus(object) }
+    var button u32 = 0
+    discard gtk3EventButton(input.Event, &button)
+    const nativeKind u32 = if press { 1 } else { 2 }
+    const count u32 = if press {
+        gtk3WPEPressCount(input.Target, input.X, input.Y, button, input.Time)
+    } else { 0 }
+    gtk3WPEPointerButton(nativeKind, input.Target, input.Source, input.Time,
+        input.Mods, button, input.X, input.Y, count)
+}
+
+fn gtk3TranslateKey(input ProxyEvent3, press bool) *void {
+    const nativeKind u32 = if press { 7 } else { 8 }
+    var key u32 = 0
+    var code u16 = 0
+    discard gtk3KeyValue(input.Event, &key)
+    discard gtk3KeyCode(input.Event, &code)
+    gtk3WPEKeyboard(nativeKind, input.Target, 2, input.Time, input.Mods,
+        u32.From(code), key)
+}
+
+fn gtk3TranslateTouch(input ProxyEvent3, kind u32) *void {
+    var nativeKind u32 = 12
+    if kind == 37 { nativeKind = 9 }
+    if kind == 38 { nativeKind = 11 }
+    if kind == 39 { nativeKind = 10 }
+    const sequence = gtk3SequenceID(gtk3EventSequence(input.Event))
+    gtk3WPETouch(nativeKind, input.Target, input.Source, input.Time,
+        input.Mods, sequence, input.X, input.Y)
+}
+
+fn gtk3Translate(object *void, input ProxyEvent3, kind u32) *void {
+    if kind == 3 || kind == 10 || kind == 11 {
+        var nativeKind u32 = 3
+        if kind == 10 { nativeKind = 4 }
+        if kind == 11 { nativeKind = 5 }
+        return gtk3WPEPointerMove(nativeKind, input.Target, input.Source,
+            input.Time, input.Mods, input.X, input.Y, 0.0, 0.0)
+    }
+    if kind == 4 || kind == 7 {
+        return gtk3TranslateButton(object, input, kind == 4)
+    }
+    if kind == 31 { return gtk3TranslateScroll(input) }
+    if kind == 8 || kind == 9 { return gtk3TranslateKey(input, kind == 8) }
+    if kind >= 37 && kind <= 40 { return gtk3TranslateTouch(input, kind) }
+    // SAFETY: unhandled event kinds return no native event.
+    unsafe { return null<*void>() }
+}
+
+/// Send a GTK3 event to its hosted WPE view.
+/// SAFETY: widget, target and native event follow GTK's callback lifetime.
+extern c fn GTK3DispatchEvent(object *void, target *void, event *void) i32
+    as fotone_proxy3_dispatch_event {
+    if isNull(target) { return 0 }
+    var state u32 = 0
+    var x f64 = 0.0
+    var y f64 = 0.0
+    discard gtk3EventState(event, &state)
+    discard gtk3EventPoint(event, &x, &y)
+    const input = ProxyEvent3 {
+        Target = target Event = event Source = gtk3EventWPEKind(event)
+        Time = gtk3EventTime(event) Mods = GTK3Modifiers(state) X = x Y = y
+    }
+    const message = gtk3Translate(object, input, gtk3EventKind(event))
+    if isNull(message) { return 0 }
+    gtk3WPEDispatch(target, message)
+    gtk3WPERelease(message)
+    1
+}

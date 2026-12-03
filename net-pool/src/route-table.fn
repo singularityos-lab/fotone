@@ -42,7 +42,6 @@ struct RouteKey {
     Port u16
 }
 
-extern c fn routeTable() *RouteTable as fotone_pool_route_table
 extern c fn allocateBuckets(count usize, size usize) **void as g_try_malloc0_n
 extern c fn allocateEntry(size usize) *RouteEntry as g_try_malloc0
 extern c fn tryAllocate(size usize) *u8 as g_try_malloc

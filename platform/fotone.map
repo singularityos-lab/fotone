@@ -1,0 +1,8 @@
+{
+    global:
+        fotone_display_*;
+        fotone_toplevel_*;
+        fotone_view_*;
+    local:
+        *;
+};

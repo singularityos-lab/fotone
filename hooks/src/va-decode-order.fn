@@ -1,0 +1,140 @@
+package fotone.hooks
+
+/// Picture-order state retained between slices of distinct pictures.
+@layout(c)
+struct VaOrderState {
+    /// Previous POC high part in type zero.
+    Msb i32
+    /// Previous POC low part in type zero.
+    Lsb i32
+    /// Previous accumulated frame-number wrap.
+    Offset i64
+    /// Previous coded frame number.
+    Frame u32
+}
+
+/// Computed top and bottom picture order counts.
+@layout(c)
+struct VaOrder {
+    /// Top field order count.
+    Top i32
+    /// Bottom field order count.
+    Bottom i32
+}
+
+fn vaOrderZero(&p VaOrderState, &h VaSliceHead, lsbWidth u8) VaOrder {
+    if h.Idr {
+        p.Msb = 0
+        p.Lsb = 0
+    }
+    const one i32 = 1
+    const width = i32.From(lsbWidth)
+    const limit = one << width
+    const lsb = i32.From(h.OrderLsb) else {
+        return VaOrder { Top = 0 Bottom = 0 }
+    }
+    var msb = p.Msb
+    if lsb < p.Lsb && p.Lsb - lsb >= limit / 2 {
+        msb += limit
+    }
+    if lsb > p.Lsb && lsb - p.Lsb > limit / 2 {
+        msb -= limit
+    }
+    if h.Reference != 0 {
+        p.Msb = msb
+        p.Lsb = lsb
+    }
+    const top = msb + lsb
+    VaOrder { Top = top Bottom = top + h.DeltaBottom }
+}
+
+fn vaOrderFrame(&p VaOrderState, &h VaSliceHead, frameWidth u8) i64 {
+    const one i64 = 1
+    const limit = one << i64.From(frameWidth)
+    var offset i64 = 0
+    if !h.Idr {
+        offset = p.Offset
+        if p.Frame > h.Frame { offset += limit }
+    }
+    p.Offset = offset
+    p.Frame = h.Frame
+    offset
+}
+
+fn vaOrderTwo(&h VaSliceHead, offset i64) VaOrder {
+    if h.Idr return VaOrder { Top = 0 Bottom = 0 }
+    const adjustment i64 = if h.Reference == 0 { 1 } else { 0 }
+    const count i64 = 2 * (offset + i64.From(h.Frame)) - adjustment
+    const order = i32.From(count) else { return VaOrder { Top = 0 Bottom = 0 } }
+    VaOrder { Top = order Bottom = order }
+}
+
+fn vaOrderCycle(&s VaSps, count i64) i64 {
+    if count <= 0 return 0
+    const size = i64.From(s.OrderCount)
+    const cycles = (count - 1) / size
+    const last = usize.From((count - 1) % size) else { return 0 }
+    var cycleDelta i64 = 0
+    var prefixDelta i64 = 0
+    var index usize = 0
+    while index < usize.From(s.OrderCount) {
+        const delta = i64.From(s.OrderOffsets[index])
+        cycleDelta += delta
+        if index <= last { prefixDelta += delta }
+        index += 1
+    }
+    cycles * cycleDelta + prefixDelta
+}
+
+fn vaOrderOne(&s VaSps, &h VaSliceHead, offset i64) VaOrder {
+    var count i64 = 0
+    if s.OrderCount != 0 { count = offset + i64.From(h.Frame) }
+    if h.Reference == 0 && count > 0 { count -= 1 }
+    var expected = vaOrderCycle(&s, count)
+    if h.Reference == 0 { expected += i64.From(s.NonReferenceOffset) }
+    const top = expected + i64.From(h.Delta[0])
+    const bottom = top + i64.From(s.BottomOffset) + i64.From(h.Delta[1])
+    const topOrder = i32.From(top) else {
+        return VaOrder { Top = 0 Bottom = 0 }
+    }
+    const bottomOrder = i32.From(bottom) else {
+        return VaOrder { Top = 0 Bottom = 0 }
+    }
+    VaOrder { Top = topOrder Bottom = bottomOrder }
+}
+
+fn computeVaOrder(&p VaOrderState, &s VaSps, &h VaSliceHead) VaOrder {
+    if s.OrderType == 0 {
+        const bits = s.OrderBits
+        return vaOrderZero(&p, &h, bits)
+    }
+    const frameBits = s.FrameBits
+    const offset = vaOrderFrame(&p, &h, frameBits)
+    if s.OrderType == 2 return vaOrderTwo(&h, offset)
+    vaOrderOne(&s, &h, offset)
+}
+
+/// Update picture-order history and return the new field order counts.
+/// SAFETY: sequence and header borrow validated decoder records for the call.
+extern c fn ComputeVaOrder(
+    &p VaOrderState,
+    sequence *void,
+    header *void,
+    &out VaOrder
+) void as fotone_vadec_compute_order {
+    // SAFETY: both native records have the checked C layouts.
+    unsafe {
+        const sps = pointerCast<*VaSps>(sequence)
+        const slice = pointerCast<*VaSliceHead>(header)
+        out = computeVaOrder(&p, &(*sps), &(*slice))
+    }
+}
+
+/// Reset picture-order history after MMCO operation five.
+extern c fn ResetVaOrder(&p VaOrderState, top i32)
+void as fotone_vadec_reset_order {
+    p.Msb = 0
+    p.Lsb = top
+    p.Offset = 0
+    p.Frame = 0
+}

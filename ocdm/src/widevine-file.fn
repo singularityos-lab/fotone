@@ -1,0 +1,224 @@
+package fotone.ocdm
+
+/// Native FileIO virtual method table.
+@layout(c)
+struct CDMFileMethods {
+    /// Open a counted storage name.
+    Open extern c fn(*void, *const u8, u32) void
+    /// Read the current file.
+    Read extern c fn(*void) void
+    /// Replace the file with a copied buffer.
+    Write extern c fn(*void, *const u8, u32) void
+    /// Close after previously queued operations.
+    Close extern c fn(*void) void
+    /// Native base destructor.
+    Destructor extern c fn(*void) void
+    /// Native deleting destructor.
+    Delete extern c fn(*void) void
+}
+
+/// FileIO handle owned by the CDM until Close.
+@layout(c)
+struct CDMFile {
+    /// Vtable address point.
+    Table *void
+    /// CDM callback receiver.
+    Client *void
+    /// Validated storage basename.
+    Name [64]u8
+    /// Number of initialized name bytes.
+    Size usize
+    /// Whether directory preparation succeeded.
+    Open bool
+}
+
+fn fileTables() *void {
+    // SAFETY: GVfs retains the published method table for the process.
+    unsafe {
+        const owner = registryOwner()
+        const key = cString("fotone-ocdm-file-methods")
+        const existing = registryData(owner, key)
+        if !isNull(existing) { return existing }
+        const raw = allocateWorker(sizeOf<CDMFileMethods>())
+        *pointerCast<*CDMFileMethods>(raw) = CDMFileMethods {
+            Open = openCDMFile Read = readCDMFile Write = writeCDMFile
+            Close = closeCDMFile Destructor = destroyCDMHandle
+            Delete = destroyCDMHandle
+        }
+        const none = null<*void>()
+        if publishRegistry(owner, key, none, raw, none, none) != 0 {
+            return raw
+        }
+        ocdmFree(raw)
+        return registryData(owner, key)
+    }
+}
+
+fn cdmFileName(file *CDMFile) *u8 {
+    // SAFETY: Name is inline in the live file handle.
+    unsafe {
+        return pointerCast<*u8>(file) + offsetOf<CDMFile>("Name")
+    }
+}
+
+fn openCDMFileStatus(file *CDMFile, name *const u8, size u32) u32 {
+    // SAFETY: the caller holds the worker's file handle and source name.
+    unsafe {
+        if (*file).Open { return 1 }
+        const length = usize.From(size)
+        if !WidevineValidName(name, length) { return 2 }
+        discard copyOcdm(cdmFileName(file), name, length)
+        (*file).Size = length
+        if !WidevinePrepareFiles() { return 2 }
+        (*file).Open = true
+        return 0
+    }
+}
+
+extern c fn openCDMFile(raw *void, name *const u8, size u32) void
+    as fotone_ocdm_cdm_file_open {
+    // SAFETY: the CDM owns this handle until Close.
+    unsafe {
+        const status = openCDMFileStatus(pointerCast<*CDMFile>(raw), name, size)
+        discard postCDMTask(cdmFileOpened, raw, null<*u8>(), status)
+    }
+}
+
+extern c fn readCDMFile(raw *void) void as fotone_ocdm_cdm_file_read {
+    // SAFETY: Close is queued after all preceding reads.
+    unsafe { discard postCDMTask(cdmFileReadDone, raw, null<*u8>(), 0) }
+}
+
+extern c fn writeCDMFile(raw *void, bytes *const u8, size u32) void
+    as fotone_ocdm_cdm_file_write {
+    // SAFETY: copy the input while the CDM's buffer is live.
+    unsafe {
+        const length usize = if size == 0 { 1 } else { usize.From(size) }
+        const data = pointerCast<*u8>(allocateOcdm(length))
+        if isNull(data) {
+            discard postCDMTask(cdmFileWriteFailed, raw, null<*u8>(), 0)
+            return
+        }
+        if size != 0 { discard copyOcdm(data, bytes, usize.From(size)) }
+        if !postCDMTask(cdmFileWriteDone, raw, data, size) { ocdmFree(data) }
+    }
+}
+
+extern c fn closeCDMFile(raw *void) void as fotone_ocdm_cdm_file_close {
+    // SAFETY: the final work releases the handle after prior operations.
+    unsafe { discard postCDMTask(cdmFileClosed, raw, null<*u8>(), 0) }
+}
+
+extern c fn destroyCDMHandle(raw *void) void as fotone_ocdm_cdm_handle_dtor {}
+
+extern c fn cdmFileOpened(raw *void) void as fotone_ocdm_cdm_file_open_done {
+    // SAFETY: the queued work borrows the live client until notification.
+    unsafe {
+        const work = pointerCast<*CDMTask>(raw)
+        const file = pointerCast<*CDMFile>((*work).Target)
+        const client = (*file).Client
+        const status = (*work).Value
+        const call = pointerCast<extern c fn(*void, u32) void>(
+            cdmMethod(client, 0)
+        )
+        call(client, status)
+        ocdmFree(raw)
+    }
+}
+
+fn finishCDMRead(file *CDMFile, &results [CDMFileContents]) void {
+    // SAFETY: the result owns the read buffer until the client returns.
+    unsafe {
+        const result = results.pointer
+        const status u32 = if (*file).Open {
+            WidevineRead(cdmFileName(file), (*file).Size, result)
+        } else { 2 }
+        const client = (*file).Client
+        const call = pointerCast<extern c fn(*void, u32, *u8, u32) void>(
+            cdmMethod(client, 1)
+        )
+        const size = u32.From((*result).Size) else {
+            call(client, 2, null<*u8>(), 0)
+            return
+        }
+        call(client, status, (*result).Data, size)
+    }
+}
+
+extern c fn cdmFileReadDone(raw *void) void as fotone_ocdm_cdm_file_read_done {
+    // SAFETY: the read output belongs to the work until client notification.
+    unsafe {
+        const work = pointerCast<*CDMTask>(raw)
+        const file = pointerCast<*CDMFile>((*work).Target)
+        var result [1]CDMFileContents = [
+            CDMFileContents { Data = null<*u8>() Size = 0 }
+        ]
+        finishCDMRead(file, &result)
+        ocdmFree(result[0].Data)
+        ocdmFree(raw)
+    }
+}
+
+fn finishCDMWrite(file *CDMFile, status u32) void {
+    // SAFETY: slot two is OnWriteComplete on the live client.
+    unsafe {
+        const client = (*file).Client
+        const call = pointerCast<extern c fn(*void, u32) void>(
+            cdmMethod(client, 2)
+        )
+        call(client, status)
+    }
+}
+
+extern c fn cdmFileWriteDone(raw *void) void
+    as fotone_ocdm_cdm_file_write_done {
+    // SAFETY: the write work owns its copied data.
+    unsafe {
+        const work = pointerCast<*CDMTask>(raw)
+        const file = pointerCast<*CDMFile>((*work).Target)
+        const bytes = (*work).Bytes
+        const status u32 = if (*file).Open {
+            WidevineWrite(cdmFileName(file), (*file).Size, bytes,
+                usize.From((*work).Value))
+        } else { 2 }
+        finishCDMWrite(file, status)
+        ocdmFree(bytes)
+        ocdmFree(raw)
+    }
+}
+
+extern c fn cdmFileWriteFailed(raw *void) void
+    as fotone_ocdm_cdm_file_write_failed {
+    // SAFETY: a failed write work has no data allocation.
+    unsafe {
+        const work = pointerCast<*CDMTask>(raw)
+        finishCDMWrite(pointerCast<*CDMFile>((*work).Target), 2)
+        ocdmFree(raw)
+    }
+}
+
+extern c fn cdmFileClosed(raw *void) void as fotone_ocdm_cdm_file_closed {
+    // SAFETY: all earlier tasks finished before the final close ran.
+    unsafe {
+        const work = pointerCast<*CDMTask>(raw)
+        ocdmFree((*work).Target)
+        ocdmFree(raw)
+    }
+}
+
+fn initCDMFile(&file CDMFile, client *void) void {
+    file.Table = fileTables()
+    file.Client = client
+}
+
+extern c fn createCDMFile(host *void, client *void) *void
+    as fotone_ocdm_cdm_file_create {
+    // SAFETY: the CDM retains its client as long as it uses the FileIO handle.
+    unsafe {
+        const raw = zeroOcdm(sizeOf<CDMFile>())
+        if isNull(raw) { return raw }
+        const file = pointerCast<*CDMFile>(raw)
+        initCDMFile(&(*file), client)
+        return raw
+    }
+}

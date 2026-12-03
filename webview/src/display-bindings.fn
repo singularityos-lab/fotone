@@ -1,0 +1,457 @@
+package fotone.webview
+
+/// Shared WebKit display and its optional inspector listener.
+@layout(c)
+struct DisplaySetup {
+    /// The new WPE display, owned by the application.
+    Display *void
+    /// Optional inspector listener address.
+    Inspector *u8
+}
+
+/// GTK surface bindings for a mapped WebView.
+@layout(c)
+struct DisplayWindow {
+    /// GTK widget that hosts the WPE view.
+    Widget *void
+    /// Shared WPE display.
+    Display *void
+    /// WPE view owned by the widget.
+    Target *void
+    /// WPE toplevel owned by the widget.
+    Toplevel *void
+    /// Borrowed GTK frame clock.
+    Clock *void
+    /// Borrowed GDK surface while mapped.
+    Surface *void
+    /// After-paint signal handler.
+    Paint usize
+    /// Surface scale signal handler.
+    Rescale usize
+    /// Surface state signal handler.
+    Restate usize
+}
+
+extern c fn displayNew(node *const u8) *void as fotone_display_new
+extern c fn displayConnect(display *void, &errorValue FrameError)
+i32 as wpe_display_connect
+extern c fn displayDefault() *void as gdk_display_get_default
+extern c fn displayFormats(display *void) *void
+as gdk_display_get_dmabuf_formats
+extern c fn displayFormatCount(formats *void) usize
+as gdk_dmabuf_formats_get_n_formats
+extern c fn displayFormat(
+    formats *void,
+    index usize,
+    &fourcc u32,
+    &modifier u64
+) void as gdk_dmabuf_formats_get_format
+extern c fn displayAddFormat(display *void, fourcc u32, modifier u64)
+void as fotone_display_add_format
+extern c fn displayIM(
+    display *void,
+    create extern c fn(*void, *void, *void) *void,
+    data *void
+) void as fotone_display_set_input_method_func
+extern c fn displayIMCreate(target *void) *void as fotone_im_create
+extern c fn displayIMBind(context *void, widget *void) void as fotone_im_bind
+extern c fn displaySettings(display *void) *void as wpe_display_get_settings
+extern c fn gtkDisplaySettings() *void as gtk_settings_get_default
+extern c fn settingString(
+    settings *void,
+    key *const u8,
+    value *const u8,
+    source u32,
+    errorOut *void
+) i32 as wpe_settings_set_string
+extern c fn settingBool(
+    settings *void,
+    key *const u8,
+    value i32,
+    source u32,
+    errorOut *void
+) i32 as wpe_settings_set_boolean
+extern c fn settingByte(
+    settings *void,
+    key *const u8,
+    value u8,
+    source u32,
+    errorOut *void
+) i32 as wpe_settings_set_byte
+extern c fn settingDouble(
+    settings *void,
+    key *const u8,
+    value f64,
+    source u32,
+    errorOut *void
+) i32 as wpe_settings_set_double
+extern c fn settingUInt(
+    settings *void,
+    key *const u8,
+    value u32,
+    source u32,
+    errorOut *void
+) i32 as wpe_settings_set_uint32
+
+fn writeSettings(settings *void, font *const u8, preferences WebPreferences)
+void {
+    // SAFETY: WPE copies the borrowed GTK preferences and native strings.
+    unsafe {
+        const none = null<*void>()
+        if !isNull(font) {
+            discard settingString(settings,
+                cString("/wpe-platform/font-name"), font, 0, none)
+        }
+        discard settingBool(settings, cString("/wpe-platform/dark-mode"),
+            preferences.Dark, 0, none)
+        discard settingBool(settings, cString("/wpe-platform/reduced-motion"),
+            preferences.ReducedMotion, 0, none)
+        discard settingBool(settings, cString("/wpe-platform/font-antialias"),
+            preferences.Antialias, 0, none)
+        discard settingByte(settings,
+            cString("/wpe-platform/font-hinting-style"), preferences.Hint,
+            0, none)
+        discard settingByte(settings,
+            cString("/wpe-platform/font-subpixel-layout"),
+            preferences.Subpixel, 0, none)
+        if preferences.Dpi > 0.0 {
+            discard settingDouble(settings, cString("/wpe-platform/font-dpi"),
+                preferences.Dpi, 0, none)
+        }
+        discard settingUInt(settings,
+            cString("/wpe-platform/cursor-blink-time"),
+            preferences.BlinkTime, 0, none)
+        discard settingUInt(settings,
+            cString("/wpe-platform/events/double-click/time"),
+            preferences.ClickTime, 0, none)
+        discard settingUInt(settings,
+            cString("/wpe-platform/events/double-click/distance"),
+            preferences.ClickDistance, 0, none)
+        discard settingUInt(settings,
+            cString("/wpe-platform/events/gestures/drag-thresold"),
+            preferences.DragThreshold, 0, none)
+        discard settingBool(settings,
+            cString("/wpe-platform/overlay-scrollbars"),
+            preferences.Overlay, 0, none)
+    }
+}
+
+/// Apply current GTK preferences to the shared WPE display.
+/// SAFETY: GTK supplies a live settings object and the subscribed display.
+extern c fn SyncDisplaySettings(gtk *void, property *void, display *void)
+void as fotone_display_sync_settings {
+    if isNull(display) return
+    // SAFETY: the GTK adapter initializes every preference and owns font.
+    unsafe {
+        const settings = displaySettings(display)
+        if isNull(settings) return
+        var preferences = WebPreferences {
+            Dpi = 0.0 Dark = 0 ReducedMotion = 0 Antialias = 0 Overlay = 0
+            BlinkTime = 0 ClickTime = 0 ClickDistance = 0 DragThreshold = 0
+            Hint = 0 Subpixel = 0
+        }
+        const font = ReadGtkSettings(gtk, &preferences)
+        writeSettings(settings, font, preferences)
+        nativeFree(pointerCast<*void>(font))
+    }
+}
+
+fn followDisplaySettings(display *void) void {
+    // SAFETY: the subscription uses the display as its weak target.
+    unsafe {
+        const gtk = gtkDisplaySettings()
+        if isNull(gtk) return
+        const none = null<*void>()
+        discard settingBool(displaySettings(display),
+            cString("/wpe-platform/create-views-with-a-toplevel"), 0, 0, none)
+        SyncDisplaySettings(gtk, none, display)
+        FollowGtkSettings(gtk, display, SyncDisplaySettings)
+    }
+}
+
+/// Copy the desktop accent color to WebKit.
+/// SAFETY: the portal supplies a live display and a borrowed color string.
+extern c fn DisplayAccent(display *void, color *const u8)
+void as fotone_display_accent {
+    if isNull(display) return
+    // SAFETY: the setting copies the optional color string.
+    unsafe {
+        discard settingString(displaySettings(display),
+            cString("/wpe-platform/accent-color"), color, 0, null<*void>())
+    }
+}
+
+fn copyDisplayFormats(display *void) void {
+    // SAFETY: GDK owns the format list and writes two scalar outputs.
+    unsafe {
+        const gtk = displayDefault()
+        if isNull(gtk) return
+        const formats = displayFormats(gtk)
+        if isNull(formats) return
+        var index usize = 0
+        while index < displayFormatCount(formats) {
+            var fourcc u32 = 0
+            var modifier u64 = 0
+            displayFormat(formats, index, &fourcc, &modifier)
+            displayAddFormat(display, fourcc, modifier)
+            index += 1
+        }
+    }
+}
+
+/// Create the input method and bind it when the widget is already attached.
+/// SAFETY: WPE supplies the live target view when available.
+extern c fn CreateDisplayIM(display *void, target *void, data *void)
+*void as fotone_display_create_im {
+    // SAFETY: the context is created before querying the owning widget.
+    unsafe {
+        const context = displayIMCreate(target)
+        if !isNull(target) {
+            const widget = authnGet(target, authnKey(cString("sit-widget")))
+            if !isNull(widget) { displayIMBind(context, widget) }
+        }
+        return context
+    }
+}
+
+fn connectDisplay(display *void) void {
+    // SAFETY: GError is returned owned by the connection call on failure.
+    unsafe {
+        var errorValue = FrameError { Value = null<*void>() }
+        if displayConnect(display, &errorValue) == 0 {
+            displayWarn(false, errorValue.Value)
+            if !isNull(errorValue.Value) { devtoolsFreeError(errorValue.Value) }
+        }
+    }
+}
+
+/// Set up the shared WPE display and the optional inspector listener.
+/// SAFETY: the caller takes ownership of the new display and address.
+extern c fn BootDisplay(&out DisplaySetup) void as fotone_display_boot {
+    // SAFETY: GDK and WPE objects are initialized on the GTK thread.
+    unsafe {
+        const none = null<*void>()
+        const display = displayNew(null<*const u8>())
+        copyDisplayFormats(display)
+        displayIM(display, CreateDisplayIM, none)
+        var invalid = false
+        const inspector = DevtoolsPrepare(&invalid)
+        if invalid { displayWarn(true, none) }
+        IdentifyAudio()
+        WarmScripts()
+        connectDisplay(display)
+        followDisplaySettings(display)
+        FollowAccent(display, DisplayAccent)
+        out.Display = display
+        out.Inspector = inspector
+    }
+}
+
+extern c fn allWebFeatures() *void as webkit_settings_get_all_features
+extern c fn featuresRelease(list *void) void as webkit_feature_list_unref
+extern c fn featuresCount(list *void) usize as webkit_feature_list_get_length
+extern c fn featureAt(list *void, index usize) *void as webkit_feature_list_get
+extern c fn featureID(feature *void) *const u8 as webkit_feature_get_identifier
+extern c fn setWebFeature(settings *void, feature *void, enabled i32)
+void as webkit_settings_set_feature_enabled
+extern c fn encryptedMedia(settings *void, enabled i32)
+void as webkit_settings_set_enable_encrypted_media
+
+/// Apply Fotone's default WebKit features to the newly attached view.
+/// SAFETY: the view keeps its settings alive while they are being changed.
+extern c fn DisplayWebFeatures(web *void) void as fotone_display_web_features {
+    // SAFETY: the list owns borrowed features until it is released.
+    unsafe {
+        const settings = devtoolsSettings(web)
+        if isNull(settings) return
+        encryptedMedia(settings, 1)
+        const list = allWebFeatures()
+        if isNull(list) return
+        var index usize = 0
+        while index < featuresCount(list) {
+            const feature = featureAt(list, index)
+            const id = featureID(feature)
+            if !isNull(id) && EnableGtkFeature(id) {
+                setWebFeature(settings, feature, 1)
+            }
+            index += 1
+        }
+        featuresRelease(list)
+    }
+}
+
+extern c fn outputNative(widget *void) *void as gtk_widget_get_native
+extern c fn outputSurface(native *void) *void as gtk_native_get_surface
+extern c fn outputSurfaceScale(surface *void) f64 as gdk_surface_get_scale
+extern c fn outputWidgetScale(widget *void) i32 as gtk_widget_get_scale_factor
+extern c fn outputWidgetWidth(widget *void) i32 as gtk_widget_get_width
+extern c fn outputWidgetHeight(widget *void) i32 as gtk_widget_get_height
+extern c fn outputClock(widget *void) *void as gtk_widget_get_frame_clock
+extern c fn outputConfigure(toplevel *void, width i32, height i32, scale f64)
+void as fotone_toplevel_configure
+extern c fn outputGdkDisplay(surface *void) *void as gdk_surface_get_display
+extern c fn outputMonitor(display *void, surface *void)
+*void as gdk_display_get_monitor_at_surface
+extern c fn monitorGeometry(monitor *void, &rect FrameRect) void
+as gdk_monitor_get_geometry
+extern c fn monitorScale(monitor *void) f64 as gdk_monitor_get_scale
+extern c fn monitorConnector(monitor *void) *const u8
+as gdk_monitor_get_connector
+extern c fn monitorRefresh(monitor *void) i32 as gdk_monitor_get_refresh_rate
+extern c fn outputScreen(display *void, width i32, height i32, scale f64)
+void as fotone_display_set_screen
+extern c fn outputName(display *void, connector *const u8, refresh i32)
+void as fotone_display_set_output
+extern c fn outputToplevelType() usize as gdk_toplevel_get_type
+extern c fn outputState(toplevel *void) u32 as gdk_toplevel_get_state
+extern c fn outputVisible(target *void, visible i32)
+void as wpe_view_set_visible
+extern c fn outputSetToplevel(target *void, toplevel *void)
+void as wpe_view_set_toplevel
+
+fn widgetSurface(widget *void) *void {
+    // SAFETY: GTK owns the surface of an attached native widget.
+    unsafe {
+        const native = outputNative(widget)
+        if isNull(native) return null<*void>()
+        return outputSurface(native)
+    }
+}
+
+fn widgetScale(widget *void) f64 {
+    // SAFETY: the surface scale may be fractional; GTK has an integer fallback.
+    unsafe {
+        const surface = widgetSurface(widget)
+        if !isNull(surface) return outputSurfaceScale(surface)
+        return f64.From(outputWidgetScale(widget))
+    }
+}
+
+/// Send the allocated logical size and scale to the WPE toplevel.
+/// SAFETY: GTK supplies the live window binding and its current allocation.
+extern c fn AllocateDisplay(state *DisplayWindow, width i32, height i32)
+void as fotone_display_allocate {
+    // SAFETY: the widget owns the toplevel until disposal.
+    unsafe {
+        const toplevel = (*state).Toplevel
+        if !isNull(toplevel) {
+            const scale = widgetScale((*state).Widget)
+            outputConfigure(toplevel, width, height, scale)
+        }
+    }
+}
+
+fn followMonitor(display *void, surface *void) void {
+    // SAFETY: the monitor is borrowed from the mapped GTK surface's display.
+    unsafe {
+        if isNull(display) || isNull(surface) return
+        const monitor = outputMonitor(outputGdkDisplay(surface), surface)
+        if isNull(monitor) return
+        var rect = FrameRect { X = 0 Y = 0 Width = 0 Height = 0 }
+        monitorGeometry(monitor, &rect)
+        outputScreen(display, rect.Width, rect.Height, monitorScale(monitor))
+        outputName(display, monitorConnector(monitor), monitorRefresh(monitor))
+    }
+}
+
+/// Update WPE geometry and monitor after a surface scale notification.
+/// SAFETY: GTK supplies the original widget binding as user data.
+extern c fn DisplayScaleChanged(surface *void, property *void, data *void)
+void as fotone_display_scale_changed {
+    // SAFETY: the widget keeps this state until disconnecting the signal.
+    unsafe {
+        const state = pointerCast<*DisplayWindow>(data)
+        const widget = (*state).Widget
+        AllocateDisplay(state, outputWidgetWidth(widget),
+            outputWidgetHeight(widget))
+        followMonitor((*state).Display, (*state).Surface)
+    }
+}
+
+fn refreshVisibility(state *DisplayWindow) void {
+    // SAFETY: the GTK surface is live while its notifications are connected.
+    unsafe {
+        const surface = (*state).Surface
+        const target = (*state).Target
+        if isNull(surface) || isNull(target) return
+        if formIsA(surface, outputToplevelType()) == 0 return
+        const suspended = (outputState(surface) & 65536) != 0
+        outputVisible(target, if suspended { 0 } else { 1 })
+    }
+}
+
+/// Forward suspension from the GTK toplevel to the WPE view.
+/// SAFETY: data is the binding subscribed to the surface.
+extern c fn DisplayStateChanged(surface *void, property *void, data *void)
+void as fotone_display_state_changed {
+    // SAFETY: user data is the original binding on the GTK thread.
+    unsafe { refreshVisibility(pointerCast<*DisplayWindow>(data)) }
+}
+
+fn connectOutput(
+    object *void,
+    signal *const u8,
+    callback extern c fn() void,
+    context *void
+) usize {
+    if isNull(object) return 0
+    // SAFETY: the callback matches its specific GTK signal.
+    unsafe {
+        return formSignal(object, signal, callback, pointerCast<*Form>(context),
+            null<*void>(), 0)
+    }
+}
+
+/// Attach the mapped widget to its GTK clock, surface and WPE toplevel.
+/// SAFETY: state and frames belong to the widget currently being mapped.
+extern c fn MapDisplay(state *DisplayWindow, frames *void)
+void as fotone_display_map {
+    // SAFETY: GTK owns the clock and surface for the duration of this mapping.
+    unsafe {
+        const widget = (*state).Widget
+        const data = pointerCast<*void>(state)
+        const clock = outputClock(widget)
+        const afterPaint extern c fn(*void, *void) void = AfterFramePaint
+        const paint = connectOutput(clock, cString("after-paint"),
+            pointerCast<extern c fn() void>(afterPaint), frames)
+        const surface = widgetSurface(widget)
+        followMonitor((*state).Display, surface)
+        const scale extern c fn(*void, *void, *void) void = DisplayScaleChanged
+        const mode extern c fn(*void, *void, *void) void = DisplayStateChanged
+        const rescale = connectOutput(surface, cString("notify::scale"),
+            pointerCast<extern c fn() void>(scale), data)
+        const restate = connectOutput(surface, cString("notify::state"),
+            pointerCast<extern c fn() void>(mode), data)
+        *state = DisplayWindow { Widget = widget Display = (*state).Display
+            Target = (*state).Target Toplevel = (*state).Toplevel
+            Clock = clock Surface = surface Paint = paint
+            Rescale = rescale Restate = restate }
+        const target = (*state).Target
+        if !isNull(target) { outputSetToplevel(target, (*state).Toplevel) }
+        refreshVisibility(state)
+    }
+}
+
+fn removeOutput(object *void, handler usize) void {
+    if isNull(object) || handler == 0 return
+    // SAFETY: the handler was registered on this still-live native object.
+    unsafe { windowDisconnect(object, handler) }
+}
+
+/// Detach the widget from the previous clock, surface and toplevel.
+/// SAFETY: the supplied binding is still alive as GTK unmaps the widget.
+extern c fn UnmapDisplay(state *DisplayWindow) void as fotone_display_unmap {
+    // SAFETY: GTK keeps the mapped objects alive until disconnection.
+    unsafe {
+        const none = null<*void>()
+        const target = (*state).Target
+        if !isNull(target) { outputSetToplevel(target, none) }
+        removeOutput((*state).Clock, (*state).Paint)
+        removeOutput((*state).Surface, (*state).Rescale)
+        removeOutput((*state).Surface, (*state).Restate)
+        *state = DisplayWindow { Widget = (*state).Widget
+            Display = (*state).Display Target = target
+            Toplevel = (*state).Toplevel Clock = none Surface = none
+            Paint = 0 Rescale = 0 Restate = 0 }
+    }
+}

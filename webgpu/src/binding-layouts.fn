@@ -1,0 +1,380 @@
+package fotone.webgpu
+
+/// Native texture origin shared by both GPU APIs.
+@layout(c)
+struct TextureOrigin {
+    /// Horizontal offset.
+    X u32
+    /// Vertical offset.
+    Y u32
+    /// Depth or layer offset.
+    Z u32
+}
+
+/// WebKit ABI record for BufferBindingLayout.
+@layout(c)
+struct WebKitBufferBindingLayout {
+    /// Type.
+    Type u32
+    /// Has dynamic offset.
+    HasDynamicOffset u32
+    /// Min binding size.
+    MinBindingSize u64
+    /// Buffer size for binding.
+    BufferSizeForBinding u64
+}
+
+/// WebKit ABI record for SamplerBindingLayout.
+@layout(c)
+struct WebKitSamplerBindingLayout {
+    /// Type.
+    Type u32
+}
+
+/// WebKit ABI record for TextureBindingLayout.
+@layout(c)
+struct WebKitTextureBindingLayout {
+    /// Sample type.
+    SampleType u32
+    /// View dimension.
+    ViewDimension u32
+    /// Multisampled.
+    Multisampled u32
+}
+
+/// WebKit ABI record for StorageTextureBindingLayout.
+@layout(c)
+struct WebKitStorageTextureBindingLayout {
+    /// Access.
+    Access u32
+    /// Format.
+    Format u32
+    /// View dimension.
+    ViewDimension u32
+}
+
+/// WebKit ABI record for BindGroupEntry.
+@layout(c)
+struct WebKitBindGroupEntry {
+    /// Binding.
+    Binding u32
+    /// Buffer.
+    Buffer *void
+    /// Offset.
+    Offset u64
+    /// Size.
+    Size u64
+    /// Sampler.
+    Sampler *void
+    /// Texture.
+    Texture *void
+    /// Texture view.
+    TextureView *void
+    /// External texture.
+    ExternalTexture *void
+}
+
+/// WebKit ABI record for BindGroupDescriptor.
+@layout(c)
+struct WebKitBindGroupDescriptor {
+    /// Label.
+    Label *const u8
+    /// Layout.
+    Layout *void
+    /// Entry count.
+    EntryCount usize
+    /// Entries.
+    Entries *const void
+}
+
+/// WebKit ABI record for BindGroupLayoutEntry.
+@layout(c)
+struct WebKitBindGroupLayoutEntry {
+    /// Binding.
+    Binding u32
+    /// Metal binding numbers for the three shader stages.
+    MetalBinding [3]u32
+    /// Visibility.
+    Visibility u32
+    /// Buffer.
+    Buffer WebKitBufferBindingLayout
+    /// Sampler.
+    Sampler WebKitSamplerBindingLayout
+    /// Texture.
+    Texture WebKitTextureBindingLayout
+    /// Storage texture.
+    StorageTexture WebKitStorageTextureBindingLayout
+}
+
+/// WebKit ABI record for BindGroupLayoutDescriptor.
+@layout(c)
+struct WebKitBindGroupLayoutDescriptor {
+    /// Label.
+    Label *const u8
+    /// Entry count.
+    EntryCount usize
+    /// Entries.
+    Entries *const void
+}
+
+/// WebKit ABI record for CommandBufferDescriptor.
+@layout(c)
+struct WebKitCommandBufferDescriptor {
+    /// Label.
+    Label WTString
+}
+
+/// WebKit ABI record for RenderBundleEncoderDescriptor.
+@layout(c)
+struct WebKitRenderBundleEncoderDescriptor {
+    /// Label.
+    Label *const u8
+    /// Color format count.
+    ColorFormatCount usize
+    /// Color formats.
+    ColorFormats *const u32
+    /// Depth stencil format.
+    DepthStencilFormat u32
+    /// Sample count.
+    SampleCount u32
+    /// Depth read only.
+    DepthReadOnly u32
+    /// Stencil read only.
+    StencilReadOnly u32
+}
+
+/// WebKit ABI record for ImageCopyBuffer.
+@layout(c)
+struct WebKitImageCopyBuffer {
+    /// Layout.
+    Layout WebKitTextureDataLayout
+    /// Buffer.
+    Buffer *void
+}
+
+/// WebKit ABI record for ImageCopyTexture.
+@layout(c)
+struct WebKitImageCopyTexture {
+    /// Texture.
+    Texture *void
+    /// Mip level.
+    MipLevel u32
+    /// Origin.
+    Origin TextureOrigin
+    /// Aspect.
+    Aspect u32
+}
+
+/// WebKit ABI record for TextureDataLayout.
+@layout(c)
+struct WebKitTextureDataLayout {
+    /// Offset.
+    Offset u64
+    /// Bytes per row.
+    BytesPerRow u32
+    /// Rows per image.
+    RowsPerImage u32
+}
+
+/// Dawn ABI record for BufferBindingLayout.
+@layout(c)
+struct DawnBufferBindingLayout {
+    /// Next in chain.
+    NextInChain *void
+    /// Type.
+    Type u32
+    /// Has dynamic offset.
+    HasDynamicOffset u32
+    /// Min binding size.
+    MinBindingSize u64
+}
+
+/// Dawn ABI record for SamplerBindingLayout.
+@layout(c)
+struct DawnSamplerBindingLayout {
+    /// Next in chain.
+    NextInChain *void
+    /// Type.
+    Type u32
+}
+
+/// Dawn ABI record for TextureBindingLayout.
+@layout(c)
+struct DawnTextureBindingLayout {
+    /// Next in chain.
+    NextInChain *void
+    /// Sample type.
+    SampleType u32
+    /// View dimension.
+    ViewDimension u32
+    /// Multisampled.
+    Multisampled u32
+}
+
+/// Dawn ABI record for StorageTextureBindingLayout.
+@layout(c)
+struct DawnStorageTextureBindingLayout {
+    /// Next in chain.
+    NextInChain *void
+    /// Access.
+    Access u32
+    /// Format.
+    Format u32
+    /// View dimension.
+    ViewDimension u32
+}
+
+/// Dawn ABI record for BindGroupEntry.
+@layout(c)
+struct DawnBindGroupEntry {
+    /// Next in chain.
+    NextInChain *void
+    /// Binding.
+    Binding u32
+    /// Buffer.
+    Buffer *void
+    /// Offset.
+    Offset u64
+    /// Size.
+    Size u64
+    /// Sampler.
+    Sampler *void
+    /// Texture view.
+    TextureView *void
+}
+
+/// Dawn ABI record for BindGroupDescriptor.
+@layout(c)
+struct DawnBindGroupDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Layout.
+    Layout *void
+    /// Entry count.
+    EntryCount usize
+    /// Entries.
+    Entries *const void
+}
+
+/// Dawn ABI record for BindGroupLayoutEntry.
+@layout(c)
+struct DawnBindGroupLayoutEntry {
+    /// Next in chain.
+    NextInChain *void
+    /// Binding.
+    Binding u32
+    /// Visibility.
+    Visibility u64
+    /// Binding array size.
+    BindingArraySize u32
+    /// Buffer.
+    Buffer DawnBufferBindingLayout
+    /// Sampler.
+    Sampler DawnSamplerBindingLayout
+    /// Texture.
+    Texture DawnTextureBindingLayout
+    /// Storage texture.
+    StorageTexture DawnStorageTextureBindingLayout
+}
+
+/// Dawn ABI record for BindGroupLayoutDescriptor.
+@layout(c)
+struct DawnBindGroupLayoutDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Entry count.
+    EntryCount usize
+    /// Entries.
+    Entries *const void
+}
+
+/// Dawn ABI record for CommandBufferDescriptor.
+@layout(c)
+struct DawnCommandBufferDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+}
+
+/// Dawn ABI record for RenderBundleEncoderDescriptor.
+@layout(c)
+struct DawnRenderBundleEncoderDescriptor {
+    /// Next in chain.
+    NextInChain *void
+    /// Label.
+    Label DawnText
+    /// Color format count.
+    ColorFormatCount usize
+    /// Color formats.
+    ColorFormats *const u32
+    /// Depth stencil format.
+    DepthStencilFormat u32
+    /// Sample count.
+    SampleCount u32
+    /// Depth read only.
+    DepthReadOnly u32
+    /// Stencil read only.
+    StencilReadOnly u32
+}
+
+/// Dawn ABI record for TexelCopyTextureInfo.
+@layout(c)
+struct DawnTexelCopyTextureInfo {
+    /// Texture.
+    Texture *void
+    /// Mip level.
+    MipLevel u32
+    /// Origin.
+    Origin TextureOrigin
+    /// Aspect.
+    Aspect u32
+}
+
+/// Dawn ABI record for TexelCopyBufferInfo.
+@layout(c)
+struct DawnTexelCopyBufferInfo {
+    /// Layout.
+    Layout DawnTexelCopyBufferLayout
+    /// Buffer.
+    Buffer *void
+}
+
+/// Dawn ABI record for TexelCopyBufferLayout.
+@layout(c)
+struct DawnTexelCopyBufferLayout {
+    /// Offset.
+    Offset u64
+    /// Bytes per row.
+    BytesPerRow u32
+    /// Rows per image.
+    RowsPerImage u32
+}
+
+fn convertBufferBindingType(value u32) u32 {
+    if value > 3 { return 0 }
+    const native [4]u32 = [0, 2, 3, 4]
+    native[usize.From(value)]
+}
+
+fn convertSamplerBindingType(value u32) u32 {
+    if value > 3 { return 0 }
+    const native [4]u32 = [0, 2, 3, 4]
+    native[usize.From(value)]
+}
+
+fn convertTextureSampleType(value u32) u32 {
+    if value > 5 { return 0 }
+    const native [6]u32 = [0, 2, 3, 4, 5, 6]
+    native[usize.From(value)]
+}
+
+fn convertStorageTextureAccess(value u32) u32 {
+    if value > 3 { return 0 }
+    const native [4]u32 = [0, 2, 3, 4]
+    native[usize.From(value)]
+}

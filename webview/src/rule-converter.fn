@@ -1,0 +1,362 @@
+package fotone.webview
+
+import std.json as json
+import std.parse as parse
+import std.text as text
+
+/// One expanded DNR rule and its sort keys.
+struct ExpandedRule {
+    /// Signed DNR priority, before the header action's output clamp.
+    Priority i64
+    /// Action precedence at the same priority.
+    Rank u32
+    /// Signed DNR identifier, with zero used when absent.
+    ID i64
+    /// Owned WebKit rule JSON.
+    Body *void
+}
+
+extern c fn ruleArray(
+    freeItem extern c fn(*void) void
+) *PointerArray as g_ptr_array_new_with_free_func
+extern c fn ruleArrayFree(list *PointerArray) void as g_ptr_array_unref
+extern c fn ruleArraySort(
+    list *PointerArray,
+    compare extern c fn(*const PointerSlot, *const PointerSlot) i32
+) void as g_ptr_array_sort
+
+/// Free a GLib string when its array is released.
+/// SAFETY: buffer is an owned GString.
+extern c fn ReleaseRuleBuffer(buffer *void) void as fotone_release_rule_buffer {
+    discard devtoolsFreeString(buffer, 1)
+}
+
+/// Free a rule and its JSON when its array is released.
+/// SAFETY: item is an owned ExpandedRule.
+extern c fn ReleaseExpandedRule(item *void) void
+as fotone_release_expanded_rule {
+    // SAFETY: each item owns its JSON and was allocated by nativeAllocate.
+    unsafe {
+        discard devtoolsFreeString((*pointerCast<*ExpandedRule>(item)).Body, 1)
+        nativeFree(item)
+    }
+}
+
+fn ruleRank(kind ruleKind) u32 {
+    match kind {
+        Headers: 0
+        Redirect: 1
+        Upgrade: 2
+        Block: 3
+        AllowAll: 4
+        Allow: 5
+    }
+}
+
+/// Compare two array slots by priority, action precedence and ID.
+/// SAFETY: left and right point to initialized slots holding ExpandedRules.
+extern c fn CompareExpandedRules(
+    left *const PointerSlot,
+    right *const PointerSlot
+) i32 as fotone_compare_expanded_rules {
+    // SAFETY: GLib passes two addresses of live rule array elements.
+    unsafe {
+        const a = pointerCast<*ExpandedRule>((*left).Value)
+        const b = pointerCast<*ExpandedRule>((*right).Value)
+        if (*a).Priority < (*b).Priority return -1
+        if (*a).Priority > (*b).Priority return 1
+        if (*a).Rank < (*b).Rank return -1
+        if (*a).Rank > (*b).Rank return 1
+        if (*a).ID < (*b).ID return -1
+        if (*a).ID > (*b).ID return 1
+        return 0
+    }
+}
+
+fn ruleInteger(&fields json.Object, key String, fallback i64) i64 {
+    match fields.Take(key) {
+        Some(value): match value {
+            Number(number): {
+                // Zig decodes negative zero as a float, even without a dot.
+                if text.Equal(number, "-0") return fallback
+                const parsed = parse.I64(number) else { return fallback }
+                return parsed
+            }
+            _: { return fallback }
+        }
+        None: fallback
+    }
+}
+
+fn ruleDimension(&condition json.Object, key String) own json.Array {
+    match arrayField(&condition, key) {
+        Some(entries): entries
+        None: {
+            var entries = json.NewArray()
+            entries.Add(.Null)
+            entries
+        }
+    }
+}
+
+fn addRuleFilter(
+    list *PointerArray,
+    pattern rulePattern,
+    allowAll bool,
+    $entry json.Value
+) bool {
+    const out = newRuleBuffer()
+    const valid = match entry {
+        Null: writeRuleURLFilter(out, pattern, allowAll, "", false)
+        Text(domain): writeRuleURLFilter(out, pattern, allowAll, domain, true)
+        _: false
+    }
+    if !valid {
+        discard devtoolsFreeString(out, 1)
+        return false
+    }
+    ptrArrayAdd(list, out)
+    true
+}
+
+fn readRuleFilters(
+    list *PointerArray,
+    &domains json.Array,
+    pattern rulePattern,
+    allowAll bool
+) bool {
+    while domains.Len() > 0 {
+        match domains.PopFront() {
+            Some(entry): {
+                if !addRuleFilter(list, pattern, allowAll, $entry) return false
+            }
+            None: { break }
+        }
+    }
+    true
+}
+
+fn addRuleMethod(list *PointerArray, $entry json.Value) bool {
+    match entry {
+        Null: ptrArrayAdd(list, newRuleBuffer())
+        Text(method): {
+            const out = newRuleBuffer()
+            writeRuleMethod(out, method)
+            ptrArrayAdd(list, out)
+        }
+        _: { return false }
+    }
+    true
+}
+
+fn readRuleMethods(list *PointerArray, &methodList json.Array) bool {
+    while methodList.Len() > 0 {
+        match methodList.PopFront() {
+            Some(entry): {
+                if !addRuleMethod(list, $entry) return false
+            }
+            None: { break }
+        }
+    }
+    true
+}
+
+fn appendExpandedRule(
+    list *PointerArray,
+    &key ExpandedRule,
+    filter *void,
+    conditions *void,
+    method *void
+) void {
+    const out = newRuleBuffer()
+    // SAFETY: literals are NUL-terminated, and the new record is owned by list.
+    unsafe {
+        ruleRaw(out, cString("{\"trigger\":{"))
+        ruleCopy(out, filter)
+        ruleCopy(out, conditions)
+        ruleCopy(out, method)
+        ruleRaw(out, cString("},"))
+        ruleCopy(out, key.Body)
+        ruleByte(out, 125)
+        const item = pointerCast<*ExpandedRule>(
+            nativeAllocate(sizeOf<ExpandedRule>()))
+        *item = ExpandedRule {
+            Priority = key.Priority
+            Rank = key.Rank
+            ID = key.ID
+            Body = out
+        }
+        ptrArrayAdd(list, pointerCast<*void>(item))
+    }
+}
+
+fn appendRuleCombinations(
+    list *PointerArray,
+    &key ExpandedRule,
+    filters *PointerArray,
+    conditions *void,
+    methodList *PointerArray
+) void {
+    var filter usize = 0
+    while filter < ptrArrayLength(filters) {
+        var method usize = 0
+        while method < ptrArrayLength(methodList) {
+            appendExpandedRule(list, &key, ptrArrayAt(filters, filter),
+                conditions, ptrArrayAt(methodList, method))
+            method += 1
+        }
+        filter += 1
+    }
+}
+
+fn emitExpandedRules(
+    list *PointerArray,
+    &key ExpandedRule,
+    &condition json.Object,
+    allowAll bool
+) bool {
+    var domains = ruleDimension(&condition, "requestDomains")
+    var methodValues = ruleDimension(&condition, "requestMethods")
+    if domains.Len() == 0 || methodValues.Len() == 0 return true
+    if unsupportedRuleCondition(&condition) return false
+    const pattern = takeRulePattern(&condition) else { return false }
+    const filters = ruleArray(ReleaseRuleBuffer)
+    const methodList = ruleArray(ReleaseRuleBuffer)
+    const conditions = newRuleBuffer()
+    const valid = readRuleFilters(filters, &domains, pattern, allowAll) &&
+        readRuleMethods(methodList, &methodValues) &&
+        writeRuleConditions(conditions, &condition, allowAll)
+    if valid {
+        appendRuleCombinations(list, &key, filters, conditions, methodList)
+    }
+    ReleaseRuleBuffer(conditions)
+    ruleArrayFree(methodList)
+    ruleArrayFree(filters)
+    valid
+}
+
+fn convertRuleEntry(list *PointerArray, $entry json.Value) bool {
+    var fields = match entry {
+        Object(fields): fields
+        _: { return false }
+    }
+    var details = match objectField(&fields, "action") {
+        Some(details): details
+        None: { return false }
+    }
+    const name = match stringField(&details, "type") {
+        Some(name): name
+        None: { return false }
+    }
+    const kind = match parseRuleKind(name) {
+        Some(kind): kind
+        None: { return false }
+    }
+    const priority = ruleInteger(&fields, "priority", 1)
+    const id = ruleInteger(&fields, "id", 0)
+    var condition = match objectField(&fields, "condition") {
+        Some(condition): condition
+        None: json.NewObject()
+    }
+    const body = newRuleBuffer()
+    if !writeRuleAction(body, &details, kind, priority) {
+        ReleaseRuleBuffer(body)
+        const domains = ruleDimension(&condition, "requestDomains")
+        const methodList = ruleDimension(&condition, "requestMethods")
+        return domains.Len() == 0 || methodList.Len() == 0
+    }
+    const rank = ruleRank(kind)
+    var key = ExpandedRule {
+        Priority = priority
+        Rank = rank
+        ID = id
+        Body = body
+    }
+    const valid = emitExpandedRules(list, &key, &condition, rank == 4)
+    ReleaseRuleBuffer(body)
+    valid
+}
+
+fn finishRuleArray(rules *PointerArray) *void {
+    ruleArraySort(rules, CompareExpandedRules)
+    const out = newRuleBuffer()
+    ruleByte(out, 91)
+    var index usize = 0
+    while index < ptrArrayLength(rules) {
+        if index != 0 { ruleByte(out, 44) }
+        // SAFETY: rules contains only live ExpandedRule pointers.
+        unsafe {
+            const item = pointerCast<*ExpandedRule>(ptrArrayAt(rules, index))
+            ruleCopy(out, (*item).Body)
+        }
+        index += 1
+    }
+    ruleByte(out, 93)
+    out
+}
+
+/// Convert a DNR JSON document into a GString that the caller owns.
+/// SAFETY: source holds valid UTF-8; counters are live, distinct slots.
+extern c fn ConvertRuleSet(
+    source String,
+    &converted usize,
+    &skipped usize
+) *void as fotone_rule_convert {
+    const options = json.ParseOptions { MaxDepth = text.ByteLen(source) }
+    const parsed = json.ParseWithOptions(source, options) else {
+        // SAFETY: NULL reports an invalid JSON document to the caller.
+        unsafe { return null<*void>() }
+    }
+    var entries = match parsed {
+        Array(entries): entries
+        _: {
+            // SAFETY: NULL reports an invalid JSON document to the caller.
+            unsafe { return null<*void>() }
+        }
+    }
+    const rules = ruleArray(ReleaseExpandedRule)
+    skipped = 0
+    while entries.Len() > 0 {
+        match entries.PopFront() {
+            Some(entry): {
+                if !convertRuleEntry(rules, $entry) { skipped += 1 }
+            }
+            None: { break }
+        }
+    }
+    converted = ptrArrayLength(rules)
+    const out = finishRuleArray(rules)
+    ruleArrayFree(rules)
+    out
+}
+
+fn compileRuleSource(source String) *void {
+    // SAFETY: the JSON parser only sees validated UTF-8.
+    unsafe {
+        if !validDocument(source) return null<*void>()
+        var converted usize = 0
+        var skipped usize = 0
+        return ConvertRuleSet(source, &converted, &skipped)
+    }
+}
+
+/// Convert and install a declarativeNetRequest list from the WebView API.
+/// SAFETY: the input strings are NUL-terminated and the callback is optional.
+extern c fn InstallRuleList(
+    id *const u8,
+    rules *const u8,
+    done extern c fn(i32, *const void, *void) void,
+    data *void
+) bool as fotone_rule_install {
+    const source = copyNativeText(rules, devtoolsLength(rules))
+    const result = compileRuleSource(source)
+    // SAFETY: SaveRule copies bytes from the owned GString before it is freed.
+    unsafe {
+        if isNull(result) return false
+        const buffer = pointerCast<*RuleBuffer>(result)
+        SaveRule(null<*void>(), id, (*buffer).Data, (*buffer).Length,
+            done, data)
+        ReleaseRuleBuffer(result)
+        return true
+    }
+}

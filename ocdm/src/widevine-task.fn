@@ -1,0 +1,35 @@
+package fotone.ocdm
+
+/// One owned operation in the worker's FIFO.
+@layout(c)
+struct CDMTask {
+    /// Queue prefix borrowed by the worker.
+    Job CDMJob
+    /// Optional target borrowed for the duration of the task.
+    Target *void
+    /// Owned data, if the caller supplied a copy.
+    Bytes *u8
+    /// Data size or operation argument.
+    Value u32
+}
+
+fn postCDMTask(
+    run extern c fn(*void) void,
+    target *void,
+    bytes *u8,
+    value u32
+) bool {
+    // SAFETY: the initialized task transfers to its callback on enqueue.
+    unsafe {
+        const raw = allocateOcdm(sizeOf<CDMTask>())
+        if isNull(raw) { return false }
+        *pointerCast<*CDMTask>(raw) = CDMTask {
+            Job = CDMJob {
+                Run = run Done = false Owned = true Next = null<*void>()
+            }
+            Target = target Bytes = bytes Value = value
+        }
+        PostWidevineJob(pointerCast<*CDMJob>(raw))
+        return true
+    }
+}

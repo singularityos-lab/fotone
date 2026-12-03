@@ -1,0 +1,4 @@
+format foundation.lock/v1
+root fotone.im 0.1.0
+target linux
+native c fotone_im - sha256:e4a3168ee496cc92899f53a8233a02407bdc45d01a3c2f27bc7a367f993b2141

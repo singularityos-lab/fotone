@@ -1,0 +1,321 @@
+package fotone.webview
+
+/// Process-wide content filters and their subscribed WebKit managers.
+struct RuleRegistry {
+    /// Persistent filter store opened lazily.
+    Store *void
+    /// Filters keyed by their installed identifier.
+    Filters *void
+    /// Live managers, held weakly.
+    Managers *void
+    /// Compilations awaiting their WebKit callbacks.
+    Pending *void
+}
+
+/// Owned state for one asynchronous WebKit filter compilation.
+struct PendingRule {
+    /// Identifier transferred to the filter table on success.
+    ID *u8
+    /// Optional caller completion.
+    Done extern c fn(i32, *const void, *void) void
+    /// Caller completion context.
+    Data *void
+    /// A removal may happen before WebKit finishes the save.
+    Removed bool
+}
+
+extern c fn ruleManagerType() usize as webkit_user_content_manager_get_type
+extern c fn ruleUserCache() *const u8 as g_get_user_cache_dir
+extern c fn ruleNewStore(path *const u8) *void
+as webkit_user_content_filter_store_new
+extern c fn ruleRetire(filter *void) void as webkit_user_content_filter_unref
+extern c fn ruleAdd(manager *void, filter *void) void
+as webkit_user_content_manager_add_filter
+extern c fn ruleRemove(manager *void, id *const u8) void
+as webkit_user_content_manager_remove_filter_by_id
+extern c fn ruleForeach(
+    table *void,
+    apply extern c fn(*void, *void, *void) void,
+    context *void
+) void as g_hash_table_foreach
+extern c fn ruleSteal(
+    table *void,
+    id *const u8,
+    &key FrameError,
+    &value FrameError
+) i32 as g_hash_table_steal_extended
+extern c fn ruleListFind(list *PointerArray, value *void, index *void) i32
+as g_ptr_array_find
+extern c fn ruleSave(
+    store *void,
+    id *const u8,
+    bytes *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as webkit_user_content_filter_store_save
+extern c fn ruleFinish(store *void, result *void, &errorValue FrameError)
+*void as webkit_user_content_filter_store_save_finish
+extern c fn ruleForget(
+    store *void,
+    id *const u8,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    data *void
+) void as webkit_user_content_filter_store_remove
+extern c fn ruleRemoveFinish(store *void, result *void, errorOut *void)
+i32 as webkit_user_content_filter_store_remove_finish
+
+fn ruleRegistry() *RuleRegistry {
+    // SAFETY: the manager type owns this slot for the process lifetime.
+    unsafe {
+        const kind = ruleManagerType()
+        const key = authnKey(cString("fotone-rule-registry"))
+        var state = pointerCast<*RuleRegistry>(permissionData(kind, key))
+        if isNull(state) {
+            state = pointerCast<*RuleRegistry>(
+                nativeAllocate(sizeOf<RuleRegistry>()))
+            permissionSetData(kind, key, pointerCast<*void>(state))
+        }
+        return state
+    }
+}
+
+fn ruleStore(state *RuleRegistry, supplied *void) *void {
+    if !isNull(supplied) return supplied
+    // SAFETY: the cache path is copied by WebKit before freeing it.
+    unsafe {
+        var store = (*state).Store
+        if isNull(store) {
+            var path = DevtoolsPath {
+                Base = ruleUserCache()
+                Name = cString("fotone/content-rules")
+                Suffix = null<*const u8>() End = null<*const u8>()
+            }
+            const joined = devtoolsBuildFilename(&path)
+            store = ruleNewStore(joined)
+            nativeFree(pointerCast<*void>(joined))
+            (*state).Store = store
+        }
+        return store
+    }
+}
+
+fn ruleTable(state *RuleRegistry) *void {
+    // SAFETY: the hash table owns one key and one reference per filter.
+    unsafe {
+        var table = (*state).Filters
+        if isNull(table) {
+            table = permissionNewTable(permissionHash, nativePathEqual,
+                nativeFree, ruleRetire)
+            (*state).Filters = table
+        }
+        return table
+    }
+}
+
+fn ruleManagers(state *RuleRegistry) *PointerArray {
+    // SAFETY: manager entries are removed by their weak notifications.
+    unsafe {
+        var list = pointerCast<*PointerArray>((*state).Managers)
+        if isNull(list) {
+            list = ptrArrayNew()
+            (*state).Managers = pointerCast<*void>(list)
+        }
+        return list
+    }
+}
+
+fn pendingRules(state *RuleRegistry) *PointerArray {
+    // SAFETY: WebKit callbacks take their entries out before freeing them.
+    unsafe {
+        var list = pointerCast<*PointerArray>((*state).Pending)
+        if isNull(list) {
+            list = ptrArrayNew()
+            (*state).Pending = pointerCast<*void>(list)
+        }
+        return list
+    }
+}
+
+fn markPendingRemoved(state *RuleRegistry, id *const u8) void {
+    // SAFETY: each pending entry is live through its asynchronous callback.
+    unsafe {
+        const list = pointerCast<*PointerArray>((*state).Pending)
+        if isNull(list) return
+        var index usize = 0
+        while index < ptrArrayLength(list) {
+            const pending = pointerCast<*PendingRule>(ptrArrayAt(list, index))
+            if devtoolsCompare((*pending).ID, id) == 0 {
+                (*pending).Removed = true
+            }
+            index += 1
+        }
+    }
+}
+
+/// Apply a retained filter while visiting the table for a new manager.
+/// SAFETY: GLib supplies a live filter and manager during iteration.
+extern c fn ApplyRule(key *void, filter *void, manager *void)
+void as fotone_rule_apply {
+    // SAFETY: WebKit keeps its own reference to the added filter.
+    unsafe { ruleAdd(manager, filter) }
+}
+
+/// Remove a finalized manager from the registry.
+/// SAFETY: the weak callback's list outlives every tracked manager.
+extern c fn RuleManagerGone(data *void, manager *void)
+void as fotone_rule_manager_gone {
+    // SAFETY: removing the pointer does not dereference the finalized object.
+    unsafe {
+        const list = pointerCast<*PointerArray>(data)
+        discard ptrArrayRemove(list, manager)
+    }
+}
+
+/// Apply installed filters to a new live WebKit content manager once.
+/// SAFETY: the caller keeps the manager alive during registration.
+extern c fn TrackRuleManager(manager *void) void as fotone_rule_track {
+    // SAFETY: the weak callback removes this list entry on finalization.
+    unsafe {
+        const state = ruleRegistry()
+        const list = ruleManagers(state)
+        if ruleListFind(list, manager, null<*void>()) != 0 return
+        ptrArrayAdd(list, manager)
+        windowWeakRef(manager, RuleManagerGone, pointerCast<*void>(list))
+        ruleForeach(ruleTable(state), ApplyRule, manager)
+    }
+}
+
+fn detachRule(state *RuleRegistry, id *const u8) void {
+    // SAFETY: the captured managers are live while on the GTK thread.
+    unsafe {
+        const list = pointerCast<*PointerArray>((*state).Managers)
+        if isNull(list) return
+        var index usize = 0
+        while index < ptrArrayLength(list) {
+            ruleRemove(ptrArrayAt(list, index), id)
+            index += 1
+        }
+    }
+}
+
+fn attachRule(state *RuleRegistry, filter *void) void {
+    // SAFETY: the registry's filter reference remains live during attachment.
+    unsafe {
+        const list = pointerCast<*PointerArray>((*state).Managers)
+        if isNull(list) return
+        var index usize = 0
+        while index < ptrArrayLength(list) {
+            ruleAdd(ptrArrayAt(list, index), filter)
+            index += 1
+        }
+    }
+}
+
+fn applySavedRule(id *u8, filter *void) void {
+    // SAFETY: the table takes ownership after detaching the old filter.
+    unsafe {
+        const state = ruleRegistry()
+        detachRule(state, id)
+        discard nativeTableReplace(ruleTable(state),
+            pointerCast<*void>(id), filter)
+        attachRule(state, filter)
+    }
+}
+
+fn finishPendingRule(pending *PendingRule, filter *void) void {
+    // SAFETY: this callback owns the identifier and any compiled filter.
+    unsafe {
+        const id = (*pending).ID
+        if !isNull(filter) && !(*pending).Removed {
+            applySavedRule(id, filter)
+            return
+        }
+        nativeFree(pointerCast<*void>(id))
+        if !isNull(filter) { ruleRetire(filter) }
+    }
+}
+
+/// Finish compiling a filter, then report the borrowed error to the caller.
+/// SAFETY: WebKit supplies a result and the installed pending state.
+extern c fn FinishRule(store *void, result *void, data *void)
+void as fotone_rule_finished {
+    // SAFETY: completion runs before disposing its pending state and error.
+    unsafe {
+        const pending = pointerCast<*PendingRule>(data)
+        var errorValue = FrameError { Value = null<*void>() }
+        const filter = ruleFinish(store, result, &errorValue)
+        const ok = !isNull(filter)
+        discard ptrArrayRemove(pendingRules(ruleRegistry()), data)
+        finishPendingRule(pending, filter)
+        const done = (*pending).Done
+        if !isNull(done) {
+            done(if ok { 1 } else { 0 }, errorValue.Value, (*pending).Data)
+        }
+        if !isNull(errorValue.Value) { devtoolsFreeError(errorValue.Value) }
+        nativeFree(data)
+    }
+}
+
+/// Copy compiled blocker JSON and ask WebKit to save the rule set.
+/// SAFETY: input and ID remain readable for the duration of this call.
+extern c fn SaveRule(
+    suppliedStore *void,
+    id *const u8,
+    input *const u8,
+    size usize,
+    done extern c fn(i32, *const void, *void) void,
+    data *void
+) void as fotone_rule_save {
+    // SAFETY: GBytes copies the input and WebKit keeps the pending callback.
+    unsafe {
+        const bytes = frameBytes(input, size)
+        const pending = pointerCast<*PendingRule>(
+            nativeAllocate(sizeOf<PendingRule>()))
+        *pending = PendingRule { ID = devtoolsCopy(id)
+            Done = done Data = data Removed = false }
+        const state = ruleRegistry()
+        const store = ruleStore(state, suppliedStore)
+        const context = pointerCast<*void>(pending)
+        ptrArrayAdd(pendingRules(state), context)
+        ruleSave(store, id, bytes, null<*void>(), FinishRule, context)
+        devtoolsUnrefBytes(bytes)
+    }
+}
+
+fn forgetRuleFilter(state *RuleRegistry, id *const u8) void {
+    // SAFETY: stealing the entry transfers its owned key and filter.
+    unsafe {
+        const none = null<*void>()
+        var key = FrameError { Value = none }
+        var filter = FrameError { Value = none }
+        if ruleSteal(ruleTable(state), id, &key, &filter) != 0 {
+            nativeFree(key.Value)
+            ruleRetire(filter.Value)
+        }
+    }
+}
+
+/// Complete asynchronous deletion from WebKit's persistent filter store.
+/// SAFETY: WebKit supplies a result for the given store.
+extern c fn RuleRemoved(store *void, result *void, data *void)
+void as fotone_rule_removed {
+    // SAFETY: absence of an identifier is harmless during removal.
+    unsafe { discard ruleRemoveFinish(store, result, null<*void>()) }
+}
+
+/// Remove by identifier from live managers, memory and the persistent store.
+/// SAFETY: id is a terminated string borrowed for this call.
+extern c fn RemoveRule(suppliedStore *void, id *const u8)
+void as fotone_rule_remove {
+    // SAFETY: WebKit copies the identifier for asynchronous deletion.
+    unsafe {
+        const state = ruleRegistry()
+        markPendingRemoved(state, id)
+        detachRule(state, id)
+        forgetRuleFilter(state, id)
+        const none = null<*void>()
+        ruleForget(ruleStore(state, suppliedStore), id, none, RuleRemoved, none)
+    }
+}

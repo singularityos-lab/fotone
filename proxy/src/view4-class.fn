@@ -1,0 +1,167 @@
+package fotone.proxy
+
+fn view4Slot(object *void) **void {
+    // SAFETY: the WebKit GTK4 view appends a private pointer to its base.
+    unsafe {
+        const bytes = pointerCast<*u8>(object)
+        const layout = proxyTypeInfo(ProxyView4BaseType())
+        return pointerCast<**void>(bytes + usize.From(layout.InstanceBytes))
+    }
+}
+
+fn view4Data(object *void) *ProxyView4 {
+    // SAFETY: the derived instance initializer owns this private slot.
+    unsafe { return pointerCast<*ProxyView4>(*view4Slot(object)) }
+}
+
+extern c fn view4GrabFocus(widget *void) i32 as fotone_proxy4_grab_focus {
+    const child = proxyFirstChild(widget)
+    if isNull(child) { return 0 }
+    proxyGrabFocus(child)
+}
+
+extern c fn view4BaseClass(klass *void, data *void) void
+    as fotone_proxy4_base_class {
+    // SAFETY: the probe verifies GtkWidgetClass.grab_focus at byte 248.
+    unsafe {
+        const bytes = pointerCast<*u8>(klass)
+        const slot = pointerCast<*ProxyView4Focus>(bytes + 248)
+        *slot = ProxyView4Focus { Call = view4GrabFocus }
+        proxyLayoutType(klass, proxyBinLayout())
+        proxyCSSName(klass, cString("webkitwebview"))
+    }
+}
+
+/// Native GTK4 widget grab-focus function slot.
+@layout(c)
+struct ProxyView4Focus {
+    /// Returns true if the embedded widget grabs focus.
+    Call extern c fn(*void) i32
+}
+
+/// Resolve WebKitWebViewBase for GTK4.
+extern c fn ProxyView4BaseType() usize as fotone_proxy4_base_type {
+    // SAFETY: registration extends the real GTK class and instance sizes.
+    unsafe {
+        const none = null<*void>()
+        const init = pointerCast<extern c fn(*void, *void) void>(none)
+        return proxySubclass(gtkWidget(), cString("WebKitWebViewBase"),
+            cString("fotone-proxy-gtk4-base-type"), 32, 8, view4BaseClass, init)
+    }
+}
+
+/// Resolve WebKitWebView for GTK4.
+extern c fn ProxyView4Type() usize as fotone_proxy4_type {
+    // SAFETY: the private data and class slot count preserve WebKitGTK layout.
+    unsafe {
+        return proxySubclass(ProxyView4BaseType(), cString("WebKitWebView"),
+            cString("fotone-proxy-gtk4-view-type"), 472, 8, view4Class,
+            view4Init)
+    }
+}
+
+extern c fn view4Init(object *void, data *void) void as fotone_proxy4_init {
+    // SAFETY: instance initialization owns the appended private pointer.
+    unsafe { *view4Slot(object) = engineAllocate(sizeOf<ProxyView4>()) }
+    proxyExpandX(object, 1)
+    proxyExpandY(object, 1)
+    proxyFocusable(object, 1)
+}
+
+fn view4PropertySpec(
+    name *const u8,
+    engineClass *void,
+    engineType usize,
+    kind usize
+) *void {
+    // SAFETY: all property names belong to the initialized static table.
+    unsafe {
+        const none = null<*const u8>()
+        if nameCompare(name, cString("favicon")) == 0 {
+            return objectSpec(name, none, none, proxyTextureType(), 225)
+        }
+        if nameCompare(name, cString("theme-color")) == 0 {
+            return boxedSpec(name, none, none, proxyRGBAType(), 225)
+        }
+        const spec = proxyFindProperty(engineClass, name)
+        if isNull(spec) { return null<*void>() }
+        return CopyProperty(name, spec, engineType, kind, true)
+    }
+}
+
+fn installView4Properties(table *ProxyView4ClassData, klass *void, kind usize)
+void {
+    // SAFETY: class initialization owns its new property table.
+    unsafe {
+        const engineType = ProxyEngineViewType()
+        const engineClass = proxyTypeClassRef(engineType)
+        const names = view4Names(table, 0)
+        var index u32 = 0
+        while index < 26 {
+            const name = (*(names + usize.From(index))).Value
+            const spec = view4PropertySpec(name, engineClass, engineType, kind)
+            if !isNull(spec) { proxyInstallProperty(klass, index + 1, spec) }
+            index += 1
+        }
+        proxyTypeClassUnref(engineClass)
+    }
+}
+
+fn installView4Signal(name *const u8, kind usize, offset u32, index usize)
+u32 {
+    // SAFETY: these names and GTK signal callbacks have static lifetime.
+    unsafe {
+        if index == 11 || index == 23 {
+            const param = if index == 11 { PrintOperationType() } else {
+                ColorChooserType()
+            }
+            return proxySignalNew(name, kind, 2, offset, signalTrue,
+                null<*void>(), signalMarshal, 20, 1, param)
+        }
+        return CopySignal(name, ProxyEngineViewType(), kind, offset,
+            index == 3)
+    }
+}
+
+fn installView4Signals(table *ProxyView4ClassData, kind usize) void {
+    // SAFETY: the class owns the whole freshly initialized signal table.
+    unsafe {
+        const layout = proxyTypeInfo(ProxyView4BaseType())
+        const names = view4Names(table, 2)
+        const ids = view4SignalIDs(table, false)
+        const bytes = pointerCast<*u8>(table)
+        const slots = pointerCast<*u32>(bytes +
+            offsetOf<ProxyView4ClassData>("Offsets"))
+        var index usize = 0
+        while index < 27 {
+            const offset = layout.ClassBytes + *(slots + index) * 8
+            const name = (*(names + index)).Value
+            *(ids + index) = installView4Signal(name, kind, offset, index)
+            index += 1
+        }
+    }
+}
+
+fn initView4Callbacks(&klass ProxyObjectClass) void {
+    klass.Constructed = view4Constructed
+    klass.Dispose = view4Dispose
+    klass.Finalize = view4Finalize
+    klass.SetProperty = view4SetProperty
+    klass.GetProperty = view4GetProperty
+}
+
+extern c fn view4Class(klass *void, data *void) void as fotone_proxy4_class {
+    // SAFETY: writable GObjectClass prefix is part of the native type.
+    unsafe {
+        const native = pointerCast<*ProxyObjectClass>(klass)
+        initView4Callbacks(&(*native))
+        discard GTKFaviconType()
+        const raw = engineAllocate(sizeOf<ProxyView4ClassData>())
+        const table = pointerCast<*ProxyView4ClassData>(raw)
+        initView4Table(table)
+        installView4Properties(table, klass, (*native).Kind)
+        installView4Signals(table, (*native).Kind)
+        engineSetData(engineSymbolOwner(),
+            cString("fotone-proxy-gtk4-view-table"), raw)
+    }
+}

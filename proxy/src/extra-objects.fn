@@ -1,0 +1,232 @@
+package fotone.proxy
+
+/// Completion state for the nested GTK print dialog loop.
+@layout(c)
+struct ProxyPrintWait {
+    /// Main loop borrowed from the dialog entry point.
+    Loop *void
+    /// Native completion status.
+    OK i32
+    /// Completion arrived before the loop was entered.
+    Done bool
+}
+
+fn extraFinish(object *void, kind usize) void {
+    // SAFETY: the class owns the finished signal for its live instance.
+    unsafe {
+        const id = signalID(cString("finished"), kind)
+        proxySignalEmit(object, id, 0)
+    }
+}
+
+/// Construct a print operation for a weakly associated web view.
+/// SAFETY: viewObject is null or a valid GObject.
+extern c fn NewPrintOperation(viewObject *void) *void
+    as webkit_print_operation_new {
+    newExtra(PrintOperationType(), viewObject)
+}
+
+/// Borrow the retained GTK print settings.
+/// SAFETY: operation is a live print operation.
+extern c fn PrintSettings(operation *void) *void
+    as webkit_print_operation_get_print_settings {
+    // SAFETY: extraData refers to the operation's registered instance data.
+    unsafe { return (*extraData(operation)).Settings }
+}
+
+/// Set the operation's optional GTK print settings.
+/// SAFETY: operation is live and settings is null or a valid GTK object.
+extern c fn SetPrintSettings(operation *void, settings *void) void
+    as webkit_print_operation_set_print_settings {
+    // SAFETY: the operation owns exactly one settings reference.
+    unsafe {
+        const data = extraData(operation)
+        (*data).Settings = extraReplace((*data).Settings, settings)
+    }
+}
+
+/// Borrow the retained GTK page setup.
+/// SAFETY: operation is a live print operation.
+extern c fn PrintSetup(operation *void) *void
+    as webkit_print_operation_get_page_setup {
+    // SAFETY: extraData refers to the operation's registered instance data.
+    unsafe { return (*extraData(operation)).Setup }
+}
+
+/// Set the operation's optional GTK page setup.
+/// SAFETY: operation is live and setup is null or a valid GTK object.
+extern c fn SetPrintSetup(operation *void, setup *void) void
+    as webkit_print_operation_set_page_setup {
+    // SAFETY: the operation owns exactly one page setup reference.
+    unsafe {
+        const data = extraData(operation)
+        (*data).Setup = extraReplace((*data).Setup, setup)
+    }
+}
+
+fn markPrintWaited(&pending ProxyPrintWait, ok i32) void {
+    pending.OK = ok
+    pending.Done = true
+    proxyLoopQuit(pending.Loop)
+}
+
+extern c fn extraPrintWaited(raw *void, ok i32) void
+    as fotone_proxy_print_waited {
+    // SAFETY: GTK completes the dialog before the owner frees the context.
+    unsafe {
+        const pending = pointerCast<*ProxyPrintWait>(raw)
+        markPrintWaited(&(*pending), ok)
+    }
+}
+
+fn printDialog(operation *void, parent *void) i32 {
+    // SAFETY: the nested loop keeps the callback context alive.
+    unsafe {
+        const data = extraData(operation)
+        const loop = proxyLoopNew(null<*void>(), 0)
+        const raw = engineAllocate(sizeOf<ProxyPrintWait>())
+        const pending = pointerCast<*ProxyPrintWait>(raw)
+        *pending = ProxyPrintWait { Loop = loop OK = 0 Done = false }
+        const accepted = proxyHostPrint((*data).View, parent,
+            (*data).Settings, (*data).Setup, true, extraPrintWaited, raw)
+        if accepted && !(*pending).Done { proxyLoopRun(loop) }
+        const result i32 = if accepted && (*pending).OK != 0 { 0 } else { 1 }
+        proxyLoopUnref(loop)
+        engineFree(raw)
+        return result
+    }
+}
+
+/// Run the modal print dialog and emit finished once.
+/// SAFETY: operation and the optional parent are valid GTK objects.
+extern c fn RunPrintDialog(operation *void, parent *void) i32
+    as webkit_print_operation_run_dialog {
+    const result = printDialog(operation, parent)
+    extraFinish(operation, PrintOperationType())
+    result
+}
+
+extern c fn extraPrintDone(operation *void, ok i32) void
+    as fotone_proxy_print_finished {
+    extraFinish(operation, PrintOperationType())
+    engineUnref(operation)
+}
+
+/// Start printing with the supplied settings without opening the dialog.
+/// SAFETY: operation is valid on the GTK thread.
+extern c fn RunPrint(operation *void) void as webkit_print_operation_print {
+    // SAFETY: one reference keeps the operation alive until completion.
+    unsafe {
+        const data = extraData(operation)
+        discard engineRef(operation)
+        if !proxyHostPrint((*data).View, null<*void>(), (*data).Settings,
+            (*data).Setup, false, extraPrintDone, operation) {
+            extraPrintDone(operation, 0)
+        }
+    }
+}
+
+/// Copy the chooser's color in the active GTK toolkit's native format.
+/// SAFETY: chooser and the writable GdkRGBA destination are live.
+extern c fn ChooserColor(chooser *void, color *void) void
+    as webkit_color_chooser_request_get_rgba {
+    discard proxyCopy(color, extraColor(extraData(chooser)), extraColorSize())
+}
+
+/// Replace the chooser's native color value.
+/// SAFETY: chooser is live and color points to a GdkRGBA.
+extern c fn SetChooserColor(chooser *void, color *const void) void
+    as webkit_color_chooser_request_set_rgba {
+    discard proxyCopy(extraColor(extraData(chooser)), color, extraColorSize())
+}
+
+/// Report an empty rectangle for the native color chooser.
+/// SAFETY: rectangle points to a writable GdkRectangle.
+extern c fn ChooserRectangle(chooser *void, rectangle *void) void
+    as webkit_color_chooser_request_get_element_rectangle {
+    discard proxyFill(rectangle, 0, 16)
+}
+
+/// Send the chooser's finished signal.
+/// SAFETY: chooser is live on the GTK thread.
+extern c fn FinishChooser(chooser *void) void
+    as webkit_color_chooser_request_finish {
+    extraFinish(chooser, ColorChooserType())
+}
+
+/// Send the chooser's finished signal when canceled.
+/// SAFETY: chooser is live on the GTK thread.
+extern c fn CancelChooser(chooser *void) void
+    as webkit_color_chooser_request_cancel {
+    extraFinish(chooser, ColorChooserType())
+}
+
+/// The inspector uses the existing hosting widget rather than a second view.
+/// SAFETY: the inspector pointer is accepted but not dereferenced.
+extern c fn InspectorView(inspector *void) *void
+    as webkit_web_inspector_get_web_view {
+    // SAFETY: a null result indicates that there is no separate view.
+    unsafe { return null<*void>() }
+}
+
+/// Borrow the interned URI of the live inspected view.
+/// SAFETY: inspector is a live proxy inspector.
+extern c fn InspectorURI(inspector *void) *const u8
+    as webkit_web_inspector_get_inspected_uri {
+    // SAFETY: the associated view is tracked with a native weak pointer.
+    unsafe {
+        const viewObject = (*extraData(inspector)).View
+        const none = null<*const u8>()
+        if isNull(viewObject) { return none }
+        const output = pointerCast<**u8>(engineAllocate(sizeOf<usize>()))
+        proxyGetObject(viewObject, cString("uri"), output, none)
+        const uri = *output
+        engineFree(output)
+        const interned = proxyIntern(uri)
+        engineFree(uri)
+        return interned
+    }
+}
+
+/// Report whether a native inspector can attach.
+/// SAFETY: the inspector pointer is accepted but not dereferenced.
+extern c fn InspectorCanAttach(inspector *void) i32
+    as webkit_web_inspector_get_can_attach {
+    0
+}
+
+/// Report whether the inspector is attached.
+/// SAFETY: the inspector pointer is accepted but not dereferenced.
+extern c fn InspectorAttached(inspector *void) i32
+    as webkit_web_inspector_is_attached {
+    0
+}
+
+/// Report the height of the attached inspector.
+/// SAFETY: the inspector pointer is accepted but not dereferenced.
+extern c fn InspectorHeight(inspector *void) u32
+    as webkit_web_inspector_get_attached_height {
+    0
+}
+
+/// Present the host's developer tools.
+/// SAFETY: inspector is live on the GTK thread.
+extern c fn ShowInspector(inspector *void) void as webkit_web_inspector_show {
+    // SAFETY: the view is either live or was cleared by its weak pointer.
+    unsafe { proxyHostDevtools((*extraData(inspector)).View) }
+}
+
+/// The host owns the inspector presentation lifetime.
+/// SAFETY: the inspector pointer is accepted but not dereferenced.
+extern c fn CloseInspector(inspector *void) void
+    as webkit_web_inspector_close {}
+
+/// This inspector has no independently attachable widget.
+/// SAFETY: the inspector pointer is accepted but not dereferenced.
+extern c fn AttachInspector(inspector *void) void
+    as webkit_web_inspector_attach {}
+
+/// This inspector has no independently detachable widget.
+/// SAFETY: the inspector pointer is accepted but not dereferenced.
+extern c fn DetachInspector(inspector *void) void
+    as webkit_web_inspector_detach {}

@@ -1,0 +1,357 @@
+package fotone.ocdm
+
+/// One worker-owned session and its CDM identifier.
+@layout(c)
+struct CDMSession {
+    /// Raw CDM identifier, which need not be NUL-terminated.
+    Name [128]u8
+    /// OpenCDM session owning this handle.
+    Owner *void
+    /// Number of initialized identifier bytes.
+    Size u32
+    /// License update promise, or zero when no update is pending.
+    Update u32
+}
+
+/// A pending operation in the CDM promise table.
+@layout(c)
+struct CDMPromise {
+    /// Promise number handed to the native CDM.
+    ID u32
+    /// Operation kind, or zero for an empty slot.
+    Kind u32
+    /// Session associated with the operation, if any.
+    Session *void
+}
+
+/// Sessions and promises serialized by the CDM worker.
+@layout(c)
+struct CDMSessions {
+    /// Pending promises in slot order.
+    Promises [64]CDMPromise
+    /// Last promise number handed to the module.
+    Serial u32
+    /// Session receiving early challenges during creation.
+    Creating *void
+    /// Growable array of live CDM session handles.
+    Slots *OcdmSlot
+    /// Number of live entries.
+    Count usize
+    /// Allocated capacity of Slots.
+    Capacity usize
+}
+
+fn processCDMSessions() *CDMSessions {
+    // SAFETY: the process-owned GVfs instance retains the winning registry.
+    unsafe {
+        const owner = registryOwner()
+        const key = cString("fotone-ocdm-cdm-sessions")
+        const existing = registryData(owner, key)
+        if !isNull(existing) { return pointerCast<*CDMSessions>(existing) }
+        const fresh = zeroOcdm(sizeOf<CDMSessions>())
+        if isNull(fresh) { return null<*CDMSessions>() }
+        const none = null<*void>()
+        if publishRegistry(owner, key, none, fresh, none, none) != 0 {
+            return pointerCast<*CDMSessions>(fresh)
+        }
+        ocdmFree(fresh)
+        return pointerCast<*CDMSessions>(registryData(owner, key))
+    }
+}
+
+fn appendCDMSession(&registry CDMSessions, session *CDMSession) bool {
+    if registry.Count == registry.Capacity {
+        const size usize = if registry.Capacity == 0 { 16 } else {
+            registry.Capacity * 2
+        }
+        const slots = growSlots(registry.Slots, size, sizeOf<OcdmSlot>())
+        if isNull(slots) { return false }
+        registry.Slots = slots
+        registry.Capacity = size
+    }
+    // SAFETY: the worker owns the live capacity and slot count.
+    unsafe {
+        *(registry.Slots + registry.Count) = OcdmSlot { Session = session }
+        registry.Count += 1
+        return true
+    }
+}
+
+fn cdmSessionName(session *CDMSession) *u8 {
+    // SAFETY: the name is the first field of the live session.
+    unsafe { return pointerCast<*u8>(session) }
+}
+
+fn nameCDMSession(session *CDMSession, name *const u8, size u32) void {
+    // SAFETY: the module provides a counted name, copied into fixed storage.
+    unsafe {
+        const count u32 = if size < 128 { size } else { 128 }
+        if count != 0 {
+            discard copyOcdm(cdmSessionName(session), name, usize.From(count))
+        }
+        (*session).Size = count
+        const owner = pointerCast<*OcdmSession>((*session).Owner)
+        SetSessionName(owner, name, usize.From(size))
+    }
+}
+
+fn findCDMSession(name *const u8, size u32) *CDMSession {
+    // SAFETY: the worker owns all live registry entries.
+    unsafe {
+        const registry = processCDMSessions()
+        if isNull(registry) { return null<*CDMSession>() }
+        var index usize = 0
+        while index < (*registry).Count {
+            const slot = (*registry).Slots + index
+            const entry = pointerCast<*CDMSession>((*slot).Session)
+            if (*entry).Size == size && (size == 0 ||
+                compareOcdm(cdmSessionName(entry), name, usize.From(size)) == 0
+            ) { return entry }
+            index += 1
+        }
+        return null<*CDMSession>()
+    }
+}
+
+fn removeCDMSession(&registry CDMSessions, session *CDMSession) void {
+    // SAFETY: only the worker mutates the populated queue slots.
+    unsafe {
+        var index usize = 0
+        while index < registry.Count {
+            const slot = registry.Slots + index
+            if (*slot).Session == pointerCast<*void>(session) {
+                registry.Count -= 1
+                *slot = *(registry.Slots + registry.Count)
+                break
+            }
+            index += 1
+        }
+        if registry.Creating == pointerCast<*void>(session) {
+            registry.Creating = null<*void>()
+        }
+    }
+}
+
+fn cdmPromiseSlots(registry *CDMSessions) *CDMPromise {
+    // SAFETY: the promise array is the first field of the worker registry.
+    unsafe { return pointerCast<*CDMPromise>(registry) }
+}
+
+fn addCDMPromise(
+    &registry CDMSessions,
+    slots *CDMPromise,
+    kind u32,
+    session *void
+) u32 {
+    registry.Serial = if registry.Serial == 4294967295 { 0 } else {
+        registry.Serial + 1
+    }
+    const id = registry.Serial
+    // SAFETY: the table has 64 initialized slots.
+    unsafe {
+        var index usize = 0
+        while index < 64 {
+            const slot = slots + index
+            if (*slot).Kind == 0 {
+                *slot = CDMPromise { ID = id Kind = kind Session = session }
+                return id
+            }
+            index += 1
+        }
+        *(slots + usize.From(id % 64)) =
+            CDMPromise { ID = id Kind = kind Session = session }
+        return id
+    }
+}
+
+fn takeCDMPromise(id u32) Option<CDMPromise> {
+    // SAFETY: only the worker reads and retires the promise slots.
+    unsafe {
+        const registry = processCDMSessions()
+        if isNull(registry) { return .None }
+        const slots = cdmPromiseSlots(registry)
+        var index usize = 0
+        while index < 64 {
+            const slot = slots + index
+            const promise = *slot
+            if promise.Kind != 0 && promise.ID == id {
+                (*slot).Kind = 0
+                return .Some(promise)
+            }
+            index += 1
+        }
+        return .None
+    }
+}
+
+fn detachCDMPromises(slots *CDMPromise, session *CDMSession) void {
+    // SAFETY: detached entries stay occupied until the CDM resolves them.
+    unsafe {
+        const handle = pointerCast<*void>(session)
+        var index usize = 0
+        while index < 64 {
+            const slot = slots + index
+            if (*slot).Kind != 0 && (*slot).Session == handle {
+                (*slot).Session = null<*void>()
+            }
+            index += 1
+        }
+    }
+}
+
+fn cdmInitType(kind *const u8, size usize) Option<u32> {
+    // SAFETY: kind points to a buffer of the supplied length.
+    unsafe {
+        if size == 4 {
+            if compareOcdm(kind, cString("cenc"), 4) == 0 { return .Some(0) }
+            if compareOcdm(kind, cString("webm"), 4) == 0 { return .Some(2) }
+        }
+        if size == 6 && compareOcdm(kind, cString("keyids"), 6) == 0 {
+            return .Some(1)
+        }
+        return .None
+    }
+}
+
+fn setCDMCertificate(
+    cdm *void,
+    registry *CDMSessions,
+    cert *const u8,
+    size u32
+) void {
+    // SAFETY: CDM interface 10 slot two accepts the counted certificate.
+    unsafe {
+        const method = cdmMethod(cdm, 2)
+        const set = pointerCast<extern c fn(*void, u32, *const u8, u32) void>(
+            method
+        )
+        const slots = cdmPromiseSlots(registry)
+        const id = addCDMPromise(&(*registry), slots, 3, null<*void>())
+        set(cdm, id, cert, size)
+    }
+}
+
+/// Open a worker-owned session after the module has initialized.
+/// SAFETY: owner and all non-null counted buffers remain live until return.
+extern c fn OpenCDMSession(
+    owner *OcdmSession,
+    cert *const u8,
+    certSize usize,
+    kind *const u8,
+    kindSize usize,
+    input *const u8,
+    size usize
+) u32 as fotone_ocdm_cdm_session_open {
+    const type = match cdmInitType(kind, kindSize) {
+        Some(value): value
+        None: { return 2147942487 }
+    }
+    const certBytes = u32.From(certSize) else { return 2147942487 }
+    const inputBytes = u32.From(size) else { return 2147942487 }
+    // SAFETY: the worker owns the new session and native call arguments.
+    unsafe {
+        const registry = processCDMSessions()
+        const cdm = WidevineInstance()
+        if isNull(registry) { return 2147483653 }
+        if isNull(cdm) { return 2147483651 }
+        const raw = zeroOcdm(sizeOf<CDMSession>())
+        if isNull(raw) { return 2147483653 }
+        const session = pointerCast<*CDMSession>(raw)
+        (*session).Owner = owner
+        if !appendCDMSession(&(*registry), session) {
+            ocdmFree(raw)
+            return 2147483653
+        }
+        AttachWidevine(owner, raw)
+        if !isNull(cert) { setCDMCertificate(cdm, registry, cert, certBytes) }
+        const method = cdmMethod(cdm, 3)
+        const generate = pointerCast<extern c fn(
+            *void, u32, u32, u32, *const u8, u32
+        ) void>(method)
+        const license u32 = if SessionPersistent(owner) { 1 } else { 0 }
+        (*registry).Creating = session
+        const slots = cdmPromiseSlots(registry)
+        const promise = addCDMPromise(&(*registry), slots, 1, session)
+        generate(cdm, promise, license, type, input, inputBytes)
+        (*registry).Creating = null<*void>()
+        return 0
+    }
+}
+
+/// Send a license response to the CDM.
+/// SAFETY: the owner and response bytes outlive the native call.
+extern c fn UpdateCDMSession(owner *OcdmSession, input *const u8, size usize)
+u32 as fotone_ocdm_cdm_session_update {
+    const bytes = u32.From(size) else { return 2147942487 }
+    // SAFETY: the registry and session are borrowed only on the worker.
+    unsafe {
+        const session = pointerCast<*CDMSession>(SessionWidevine(owner))
+        const cdm = WidevineInstance()
+        if isNull(session) || isNull(cdm) { return 2147483651 }
+        const registry = processCDMSessions()
+        if isNull(registry) { return 2147483651 }
+        const slots = cdmPromiseSlots(registry)
+        const id = addCDMPromise(&(*registry), slots, 2, session)
+        (*session).Update = id
+        const method = cdmMethod(cdm, 5)
+        const update = pointerCast<extern c fn(
+            *void, u32, *const u8, u32, *const u8, u32
+        ) void>(method)
+        update(cdm, id, cdmSessionName(session), (*session).Size, input, bytes)
+        return 0
+    }
+}
+
+fn callCDMSession(
+    cdm *void,
+    session *CDMSession,
+    promise u32,
+    index usize
+) void {
+    // SAFETY: both close and remove accept a promise and a counted name.
+    unsafe {
+        const method = cdmMethod(cdm, index)
+        const invoke = pointerCast<extern c fn(
+            *void, u32, *const u8, u32
+        ) void>(method)
+        invoke(cdm, promise, cdmSessionName(session), (*session).Size)
+    }
+}
+
+/// Request removal of the persistent session.
+/// SAFETY: the caller keeps the owner live through the worker operation.
+extern c fn RemoveCDMSession(owner *OcdmSession)
+u32 as fotone_ocdm_cdm_session_remove {
+    // SAFETY: only the worker borrows the live CDM session and registry.
+    unsafe {
+        const session = pointerCast<*CDMSession>(SessionWidevine(owner))
+        const cdm = WidevineInstance()
+        if isNull(session) || isNull(cdm) { return 2147483651 }
+        const registry = processCDMSessions()
+        if isNull(registry) { return 2147483651 }
+        const slots = cdmPromiseSlots(registry)
+        const id = addCDMPromise(&(*registry), slots, 4, session)
+        callCDMSession(cdm, session, id, 7)
+        return 0
+    }
+}
+
+/// Detach promises and close the CDM session on its worker.
+/// SAFETY: raw is this worker's still-live session handle.
+extern c fn CloseCDMSession(raw *void) void as fotone_ocdm_cdm_session_close {
+    // SAFETY: closing removes the handle before invoking the CDM.
+    unsafe {
+        const session = pointerCast<*CDMSession>(raw)
+        const registry = processCDMSessions()
+        if isNull(registry) { return }
+        const slots = cdmPromiseSlots(registry)
+        removeCDMSession(&(*registry), session)
+        detachCDMPromises(slots, session)
+        const cdm = WidevineInstance()
+        if !isNull(cdm) && (*session).Size != 0 {
+            const id = addCDMPromise(&(*registry), slots, 4, null<*void>())
+            callCDMSession(cdm, session, id, 6)
+        }
+        ocdmFree(raw)
+    }
+}

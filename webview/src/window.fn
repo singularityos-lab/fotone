@@ -1,0 +1,172 @@
+package fotone.webview
+
+/// The window observed by one SitWebView.
+struct FullscreenBinding {
+    /// Weak window pointer, cleared by its finalizer.
+    Window *void
+    /// WPE toplevel owned by the widget.
+    Toplevel *void
+    /// Window notification to disconnect on reparenting.
+    Handler usize
+}
+
+/// WebKitColor in platform API channel order.
+struct BackgroundColor {
+    /// Red.
+    Red f64
+    /// Green.
+    Green f64
+    /// Blue.
+    Blue f64
+    /// Alpha.
+    Alpha f64
+}
+
+extern c fn windowFullscreen(window *void) void as gtk_window_fullscreen
+extern c fn windowUnfullscreen(window *void) void as gtk_window_unfullscreen
+extern c fn windowIsFullscreen(window *void) i32 as gtk_window_is_fullscreen
+extern c fn windowSetFullscreen(toplevel *void, on i32)
+void as fotone_toplevel_set_fullscreened
+extern c fn windowWeakRef(
+    window *void,
+    gone extern c fn(*void, *void) void,
+    data *void
+) void as g_object_weak_ref
+extern c fn windowWeakUnref(
+    window *void,
+    gone extern c fn(*void, *void) void,
+    data *void
+) void as g_object_weak_unref
+extern c fn windowConnected(window *void, handler usize) i32
+as g_signal_handler_is_connected
+extern c fn windowDisconnect(window *void, handler usize)
+void as g_signal_handler_disconnect
+
+extern c fn windowColor(web *void, &color BackgroundColor)
+void as webkit_web_view_set_background_color
+extern c fn windowRemoveClass(widget *void, name *const u8)
+void as gtk_widget_remove_css_class
+
+/// Stop observing a window that no longer exists.
+/// SAFETY: the window has a weak notification for the live binding.
+extern c fn WindowGone(data *void, window *void) void as fotone_window_gone {
+    // SAFETY: the widget retains the binding until observation is removed.
+    unsafe {
+        const binding = pointerCast<*FullscreenBinding>(data)
+        (*binding).Window = null<*void>()
+        (*binding).Handler = 0
+    }
+}
+
+fn detachWindow(binding *FullscreenBinding) void {
+    // SAFETY: a finalized window clears the pointer before it becomes invalid.
+    unsafe {
+        const window = (*binding).Window
+        if isNull(window) return
+        const handler = (*binding).Handler
+        if handler != 0 && windowConnected(window, handler) != 0 {
+            windowDisconnect(window, handler)
+        }
+        windowWeakUnref(window, WindowGone, pointerCast<*void>(binding))
+        (*binding).Window = null<*void>()
+        (*binding).Handler = 0
+    }
+}
+
+/// Release the widget's window observation.
+/// SAFETY: data is the binding owned by the widget's property slot.
+extern c fn FreeFullscreen(data *void) void as fotone_fullscreen_free {
+    // SAFETY: detaching removes every pointer to the binding before free.
+    unsafe {
+        detachWindow(pointerCast<*FullscreenBinding>(data))
+        nativeFree(data)
+    }
+}
+
+/// Notify WPE when GTK has entered or left fullscreen.
+/// SAFETY: window delivers a live notification and an attached binding.
+extern c fn FullscreenChanged(window *void, property *void, data *void)
+void as fotone_fullscreen_changed {
+    // SAFETY: the widget owns the toplevel while its signal is connected.
+    unsafe {
+        const binding = pointerCast<*FullscreenBinding>(data)
+        windowSetFullscreen((*binding).Toplevel, windowIsFullscreen(window))
+    }
+}
+
+fn bindWindow(binding *FullscreenBinding, window *void, toplevel *void)
+void {
+    // SAFETY: window is the current root and binding is owned by the widget.
+    unsafe {
+        (*binding).Toplevel = toplevel
+        if (*binding).Window == window return
+        detachWindow(binding)
+        const data = pointerCast<*void>(binding)
+        windowWeakRef(window, WindowGone, data)
+        const changed extern c fn(*void, *void, *void) void = FullscreenChanged
+        const handler = formSignal(window, cString("notify::fullscreened"),
+            pointerCast<extern c fn() void>(changed),
+            pointerCast<*Form>(data), null<*void>(), 0)
+        *binding = FullscreenBinding {
+            Window = window Toplevel = toplevel Handler = handler
+        }
+    }
+}
+
+fn fullscreenKey() u32 {
+    // SAFETY: the quark name is a process-lifetime literal.
+    unsafe { return authnKey(cString("fotone-fullscreen-binding")) }
+}
+
+fn fullscreenBinding(widget *void) *FullscreenBinding {
+    // SAFETY: the registered key owns one zeroed binding in the GTK thread.
+    unsafe {
+        const key = fullscreenKey()
+        var data = authnGet(widget, key)
+        if isNull(data) {
+            data = nativeAllocate(sizeOf<FullscreenBinding>())
+            authnOwn(widget, key, data, FreeFullscreen)
+        }
+        return pointerCast<*FullscreenBinding>(data)
+    }
+}
+
+/// Ask the host GTK window to enter or leave fullscreen.
+/// SAFETY: WPE supplies the live toplevel and its owning widget.
+extern c fn FullscreenRequest(toplevel *void, on i32, widget *void)
+i32 as fotone_fullscreen_request {
+    const window = FormParent(widget)
+    if isNull(window) return 0
+    bindWindow(fullscreenBinding(widget), window, toplevel)
+    // SAFETY: the widget's root is a live GtkWindow.
+    unsafe {
+        if on != 0 { windowFullscreen(window) }
+        else { windowUnfullscreen(window) }
+    }
+    1
+}
+
+/// Disconnect GTK notifications before the widget drops its WPE toplevel.
+/// SAFETY: widget is the SitWebView being disposed.
+extern c fn ForgetFullscreen(widget *void) void as fotone_fullscreen_forget {
+    // SAFETY: clearing the slot invokes its destroy callback once.
+    unsafe { authnSet(widget, fullscreenKey(), null<*void>()) }
+}
+
+/// Apply matching WebKit color and GTK styling for the transparency property.
+/// SAFETY: a nonnull WebKit view and the GTK widget are live.
+extern c fn WindowBackground(web *void, widget *void, transparent bool)
+void as fotone_window_background {
+    if isNull(web) return
+    const channel f64 = if transparent { 0.0 } else { 1.0 }
+    var color = BackgroundColor {
+        Red = channel Green = channel Blue = channel Alpha = channel
+    }
+    // SAFETY: WebKit copies the color and GTK copies the CSS class name.
+    unsafe {
+        windowColor(web, &color)
+        const name = cString("transparent")
+        if transparent { optionClass(widget, name) }
+        else { windowRemoveClass(widget, name) }
+    }
+}

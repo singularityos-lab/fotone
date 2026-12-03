@@ -1,0 +1,35 @@
+package fotone.webgpu.lower
+
+import std.fs as fs
+import std.io as io
+import std.text as text
+
+fn lowerError(message String) void {
+    // A diagnostic cannot change the exit status.
+    discard io.WriteStderrText(message + "\n")
+}
+
+fn main(args [String]) i32 {
+    if len(args) < 2 {
+        lowerError("usage: fotone-lower OUTPUT HEADER...")
+        return 2
+    }
+
+    var output = text.NewBuilder()
+    appendPrelude(&output)
+    var index usize = 1
+    while index < len(args) {
+        const header = fs.ReadTextSync(args[index], 16777216) else {
+            lowerError("fotone-lower: read " + args[index])
+            return 1
+        }
+        appendHeader(&output, header)
+        index += 1
+    }
+    const header = output.Finish() else { return 1 }
+    fs.WriteTextAtomic(args[0], header, 16777216) else {
+        lowerError("fotone-lower: write " + args[0])
+        return 1
+    }
+    0
+}

@@ -1,0 +1,96 @@
+package fotone.proxy
+
+fn gtk3WindowEvents(object *void) i32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_get_events"))
+        const call = pointerCast<extern c fn(*void) i32>(address)
+        return call(object)
+    }
+}
+
+fn gtk3WidgetVisual(object *void) *void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_get_visual"))
+        const call = pointerCast<extern c fn(*void) *void>(address)
+        return call(object)
+    }
+}
+
+fn gtk3NewWindow(
+    parent *void,
+    &options ProxyGtk3Attributes,
+    mask i32
+) *void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_window_new"))
+        const call = pointerCast<extern c fn(
+            *void, &ProxyGtk3Attributes, i32
+        ) *void>(address)
+        return call(parent, &options, mask)
+    }
+}
+
+fn gtk3ParentWindow(object *void) *void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_get_parent_window"))
+        const call = pointerCast<extern c fn(*void) *void>(address)
+        return call(object)
+    }
+}
+
+fn gtk3WidgetWindow(object *void) *void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_get_window"))
+        const call = pointerCast<extern c fn(*void) *void>(address)
+        return call(object)
+    }
+}
+
+fn gtk3SetWindow(object *void, window *void) void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_set_window"))
+        const call = pointerCast<extern c fn(*void, *void) void>(address)
+        call(object, window)
+    }
+}
+
+fn gtk3RegisterWindow(object *void, window *void) void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_register_window"))
+        const call = pointerCast<extern c fn(*void, *void) void>(address)
+        call(object, window)
+    }
+}
+
+fn gtk3MoveWindow(
+    window *void,
+    x i32,
+    y i32,
+    width i32,
+    height i32
+) void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gdk_window_move_resize"))
+        const call = pointerCast<extern c fn(
+            *void, i32, i32, i32, i32
+        ) void>(address)
+        call(window, x, y, width, height)
+    }
+}
+
+fn gtk3ContainerType() usize {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_container_get_type"))
+        const call = pointerCast<extern c fn() usize>(address)
+        return call()
+    }
+}

@@ -1,0 +1,126 @@
+package fotone.webview
+
+/// Null-terminated button labels copied by GtkAlertDialog.
+struct AlertButtons {
+    /// OK for an alert or Cancel for a confirmation.
+    First *const u8
+    /// OK for a confirmation, otherwise null.
+    Second *const u8
+    /// Required final null pointer for two buttons.
+    End *const u8
+}
+
+extern c fn scriptRetain(dialog *void) *void as webkit_script_dialog_ref
+extern c fn scriptRelease(dialog *void) void as webkit_script_dialog_unref
+extern c fn scriptMessage(dialog *void) *const u8
+as webkit_script_dialog_get_message
+extern c fn scriptKind(dialog *void) i32
+as webkit_script_dialog_get_dialog_type
+extern c fn scriptPreset(dialog *void) *const u8
+as webkit_script_dialog_prompt_get_default_text
+extern c fn scriptConfirm(dialog *void, confirm i32) void
+as webkit_script_dialog_confirm_set_confirmed
+extern c fn scriptText(dialog *void, value *const u8) void
+as webkit_script_dialog_prompt_set_text
+extern c fn scriptClose(dialog *void) void as webkit_script_dialog_close
+
+extern c fn alertType() usize as gtk_alert_dialog_get_type
+extern c fn alertMessage(alert *void, message *const u8)
+void as gtk_alert_dialog_set_message
+extern c fn alertButtons(alert *void, &labels AlertButtons)
+void as gtk_alert_dialog_set_buttons
+extern c fn alertCancel(alert *void, index i32)
+void as gtk_alert_dialog_set_cancel_button
+extern c fn alertDefault(alert *void, index i32)
+void as gtk_alert_dialog_set_default_button
+extern c fn alertChoose(
+    alert *void,
+    parent *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    dialog *void
+) void as gtk_alert_dialog_choose
+extern c fn alertResult(alert *void, result *void, errorOut *void)
+i32 as gtk_alert_dialog_choose_finish
+fn closeScript(dialog *void) void {
+    // SAFETY: the close operation uses the reference held for the callback.
+    unsafe {
+        scriptClose(dialog)
+        scriptRelease(dialog)
+    }
+}
+
+/// Finish an alert or confirmation with the selected GTK button.
+/// SAFETY: GTK supplies a pending script dialog and a live result.
+extern c fn AlertChosen(alert *void, result *void, dialog *void)
+void as fotone_script_alert_chosen {
+    // SAFETY: result belongs to this alert and dialog is retained.
+    unsafe {
+        const selected = alertResult(alert, result, null<*void>())
+        if scriptKind(dialog) != 0 {
+            scriptConfirm(dialog, if selected == 1 { 1 } else { 0 })
+        }
+        closeScript(dialog)
+    }
+}
+
+/// Complete a JavaScript prompt using the shared form's answer.
+/// SAFETY: data points to a live form with a retained WebKit dialog.
+extern c fn PromptDone(data *void, accept bool)
+    void as fotone_script_prompt_done {
+    // SAFETY: WebKit copies the borrowed input before the form is destroyed.
+    unsafe {
+        const form = pointerCast<*Form>(data)
+        const dialog = FormData(form)
+        if accept { scriptText(dialog, FormText(form, 0)) }
+        closeScript(dialog)
+    }
+}
+
+fn showAlert(widget *void, dialog *void, message *const u8, kind i32) void {
+    // SAFETY: GTK copies the message and the null-terminated label array.
+    unsafe {
+        const none = null<*void>()
+        const alert = scriptObject(alertType())
+        alertMessage(alert, message)
+        const ok = formTranslate(cString("gtk40"), cString("_OK"))
+        const nullLabel = null<*const u8>()
+        var labels = AlertButtons { First = ok Second = nullLabel
+            End = nullLabel }
+        if kind != 0 {
+            labels.First = formTranslate(cString("gtk40"), cString("_Cancel"))
+            labels.Second = ok
+        }
+        alertButtons(alert, &labels)
+        alertCancel(alert, 0)
+        if kind != 0 { alertDefault(alert, 1) }
+        alertChoose(alert, FormParent(widget), none, AlertChosen, dialog)
+        nativeUnref(alert)
+    }
+}
+
+/// Dispatch WebKit's alert, confirm, unload confirm or prompt.
+/// SAFETY: the view owns widget and the dialog is live or null.
+extern c fn ScriptDialog(
+    web *void,
+    dialog *void,
+    widget *void
+) i32 as fotone_script_dialog {
+    if isNull(dialog) return 0
+    // SAFETY: either pending completion owns the new reference.
+    unsafe {
+        discard scriptRetain(dialog)
+        const message = scriptMessage(dialog)
+        const kind = scriptKind(dialog)
+        if kind == 2 {
+            const ok = formTranslate(cString("gtk40"), cString("_OK"))
+            const form = FormNew(widget, null<*const u8>(), message,
+                PromptDone, dialog)
+            FormEntry(form, 0, scriptPreset(dialog), false)
+            FormShow(form, ok)
+        } else {
+            showAlert(widget, dialog, message, kind)
+        }
+        return 1
+    }
+}

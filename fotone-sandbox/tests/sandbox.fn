@@ -1,13 +1,12 @@
 package fotone.sandbox
 
-extern c fn allocateWords(count usize, size usize) *u64 as fotone_test_alloc
-extern c fn freeWords(words *u64) void as fotone_test_free
+import std.text as text
 
 fn checkFilter(arch u32, length usize, first u64, last u64) void {
 
     // SAFETY: the live allocation holds 90 writable words.
     unsafe {
-        const words = allocateWords(90, 8)
+        const words = pointerCast<*u64>(allocate(90, sizeOf<u64>()))
         if isNull(words) { fail("filter allocation failed") }
         const count = BuildFilter(arch, words, 90)
         if count != length { fail("unexpected filter length") }
@@ -17,7 +16,7 @@ fn checkFilter(arch u32, length usize, first u64, last u64) void {
         if *(words + (count - 1)) != 9223090561878065158 {
             fail("filter lacks final allow")
         }
-        freeWords(words)
+        release(words)
     }
 }
 
@@ -43,4 +42,32 @@ test "file and directory rights follow their access mode" {
     if pathAccess(65535, true, true) != 13 {
         fail("read only directory rights")
     }
+}
+
+test "native string and filter records match their ABI" {
+    if sizeOf<RawPath>() != sizeOf<String>() ||
+        offsetOf<RawPath>("Count") != 8 || offsetOf<RawPath>("Owned") != 16 {
+        fail("unexpected runtime string layout")
+    }
+    if sizeOf<FilterProgram>() != 16 ||
+        offsetOf<FilterProgram>("Filter") != 8 {
+        fail("unexpected sock_fprog layout")
+    }
+}
+
+fn checkRawPath(bytes [u8]) void {
+    // SAFETY: the borrowed string stays within the live byte array.
+    unsafe {
+        const input = rawPath(bytes.pointer, len(bytes))
+        const middle = pathSlice(input, 1, 2)
+        const byte = text.ByteAt(middle, 0) else { fail("missing raw byte") }
+        if text.ByteLen(middle) != 1 || byte != 255 {
+            fail("raw path byte changed")
+        }
+    }
+}
+
+test "path slices preserve non-UTF-8 bytes" {
+    const bytes [3]u8 = [97, 255, 98]
+    checkRawPath(bytes)
 }

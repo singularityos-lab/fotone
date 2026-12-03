@@ -1,0 +1,85 @@
+package fotone.hooks
+
+extern c fn compareHookBytes(a *const void, b *const void, size usize) i32
+as memcmp
+
+/// A temporary segment of a media caps string.
+struct MediaCaps {
+    /// Borrowed bytes.
+    Data *const u8
+    /// Length of the segment.
+    Length usize
+}
+
+fn capsSegmentLength(caps MediaCaps) usize {
+    // SAFETY: caps points to the remaining caps string.
+    unsafe {
+        var index usize = 0
+        while index + 1 < caps.Length {
+            if *(caps.Data + index) == 44 && *(caps.Data + index + 1) == 32 {
+                return index
+            }
+            index += 1
+        }
+    }
+    caps.Length
+}
+
+fn capsValue(part MediaCaps, name MediaCaps) bool {
+    if part.Length < name.Length || part.Length - name.Length < 6 {
+        return false
+    }
+    // SAFETY: both the field name and the marker fit in this segment.
+    unsafe {
+        return compareHookBytes(part.Data, name.Data, name.Length) == 0 &&
+            compareHookBytes(part.Data + name.Length, cString("=(int)"), 6) == 0
+    }
+}
+
+fn readCapsNumber(data *const u8, length usize, &value u32) bool {
+    var count usize = 0
+    var number u64 = 0
+    // SAFETY: length bounds the borrowed numeric field.
+    unsafe {
+        while count < length {
+            const digit = *(data + count)
+            if digit < 48 || digit > 57 { break }
+            number = number * 10 + u64.From(digit - 48)
+            if number > 4294967295 { return false }
+            count += 1
+        }
+    }
+    if count == 0 { return false }
+    const parsed = u32.From(number) else { return false }
+    value = parsed
+    true
+}
+
+/// Read an integer field from the existing comma-space caps format.
+/// SAFETY: data and name borrow the given numbers of readable bytes.
+extern c fn MediaCapsField(
+    data *const u8,
+    length usize,
+    name *const u8,
+    nameLength usize,
+    &out u32
+) bool as fotone_media_caps_field {
+    const field = MediaCaps { Data = name Length = nameLength }
+    var cursor usize = 0
+    // SAFETY: the index is bounded by the current segment and delimiter.
+    unsafe {
+        while cursor <= length {
+            const rest = MediaCaps { Data = data + cursor
+                Length = length - cursor }
+            const size = capsSegmentLength(rest)
+            const segment = MediaCaps { Data = rest.Data Length = size }
+            if capsValue(segment, field) {
+                const start = nameLength + 6
+                return readCapsNumber(rest.Data + start, size - start, &out)
+            }
+            if size == rest.Length { return false }
+            cursor += size + 2
+        }
+        return false
+    }
+}

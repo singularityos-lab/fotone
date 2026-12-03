@@ -1,0 +1,383 @@
+package fotone.webgpu
+
+/// Device wrapper with separate facade and native callback references.
+@layout(c)
+struct GPUDevice {
+    /// WebKit facade references.
+    Refs i32
+    /// Retained facade and Dawn device-lost registration.
+    Life i32
+    /// Retained native Dawn device.
+    Native *void
+    /// Instance borrowed through the retained adapter.
+    Instance *void
+    /// Adapter retained through device destruction.
+    Adapter *void
+    /// Serializes callback state and pending diagnostic queue.
+    Lock usize
+    /// Optional WebKit device-lost block.
+    LostBlock *void
+    /// Optional WebKit device-lost callback.
+    LostCallback *void
+    /// WebKit device-lost callback data.
+    LostData *void
+    /// Whether a native device-lost notification arrived.
+    Lost bool
+    /// Mapped WebKit device-lost reason.
+    LostReason u32
+    /// Owned null-terminated device-lost diagnostic.
+    LostMessage *u8
+    /// Optional WebKit uncaptured error callback.
+    ErrorCallback *void
+    /// WebKit uncaptured error callback data.
+    ErrorData *void
+    /// Oldest queued native error.
+    ErrorHead *void
+    /// Most recently queued native error.
+    ErrorTail *void
+    /// Number of queued errors.
+    ErrorCount u32
+    /// Whether error reporting is paused.
+    Paused bool
+    /// Whether the last facade reference was released.
+    Dying bool
+}
+
+extern c fn clearDeviceMutex(&mutex usize) void as g_mutex_clear
+extern c fn nativeRequestDevice(
+    proc *void,
+    adapter *void,
+    desc *DawnDeviceDescriptor,
+    device *void,
+    request *void
+) void as fotone_webgpu_native_request_device
+
+fn adapterRaw(adapter *void) *void {
+    // SAFETY: the retained adapter facade owns the live Dawn adapter.
+    unsafe { return (*pointerCast<*GPUAdapter>(adapter)).Native }
+}
+
+fn initWebKitDevice(
+    &device GPUDevice,
+    adapter *void,
+    desc *WebKitDeviceDescriptor
+) void {
+    // SAFETY: zeroed fields form empty callback and synchronization state.
+    unsafe {
+        device.Refs = 1
+        device.Life = 2
+        device.Adapter = adapter
+        device.Instance = (*pointerCast<*GPUAdapter>(adapter)).Instance
+        if !isNull(desc) {
+            device.LostCallback = (*desc).DeviceLostCallback
+            device.LostData = (*desc).DeviceLostUserdata
+        }
+    }
+}
+
+fn newDevice(adapter *void, desc *WebKitDeviceDescriptor) *GPUDevice {
+    // SAFETY: the newly allocated device owns a reference to its adapter.
+    unsafe {
+        const raw = pointerCast<*GPUDevice>(allocateZeroed(sizeOf<GPUDevice>()))
+        initWebKitDevice(&(*raw), adapter, desc)
+        AdapterRef(adapter)
+        return raw
+    }
+}
+
+fn dropDevice(device *GPUDevice) void {
+    // SAFETY: the last remaining lifecycle reference owns destruction.
+    unsafe {
+        if addBufferRef(&(*device).Life, -1) != 1 { return }
+        const value = *device
+        BlockRelease(value.LostBlock)
+        releaseBlock(value.LostMessage)
+        releaseErrorQueue(value.ErrorHead)
+        clearDeviceMutex(&(*device).Lock)
+        AdapterRelease(value.Adapter)
+        drop(device)
+    }
+}
+
+/// Retain the WebKit device wrapper.
+/// SAFETY: raw is a live facade reference.
+extern c fn bufferDeviceRef(raw *void) void as wgpuDeviceReference {
+    // SAFETY: the facade reference count is atomic while live.
+    unsafe {
+        const device = pointerCast<*GPUDevice>(raw)
+        discard addBufferRef(&(*device).Refs, 1)
+    }
+}
+
+fn markDeviceDying(&device GPUDevice) void {
+    // SAFETY: the mutex serializes the last facade release against callbacks.
+    unsafe {
+        lockMutex(&device.Lock)
+        device.Dying = true
+        unlockMutex(&device.Lock)
+    }
+}
+
+/// Release the WebKit device wrapper and its native reference.
+/// SAFETY: raw is a live facade reference.
+extern c fn bufferDeviceRelease(raw *void) void as wgpuDeviceRelease {
+    // SAFETY: the last facade release gives up one lifecycle reference.
+    unsafe {
+        const device = pointerCast<*GPUDevice>(raw)
+        if addBufferRef(&(*device).Refs, -1) != 1 { return }
+        markDeviceDying(&(*device))
+        const native = (*device).Native
+        if !isNull(native) {
+            callDawnObject(native, cString("wgpuDeviceRelease"))
+        }
+        dropDevice(device)
+    }
+}
+
+/// Borrow a live facade's Dawn device handle.
+/// SAFETY: the facade is retained throughout use of the borrowed handle.
+extern c fn bufferNativeDevice(raw *void) *void as fotone_webgpu_native_device {
+    // SAFETY: the retained facade owns the native handle.
+    unsafe { return (*pointerCast<*GPUDevice>(raw)).Native }
+}
+
+/// Borrow a live facade's event instance.
+/// SAFETY: the facade is retained throughout use of the borrowed instance.
+extern c fn bufferInstance(raw *void) *GPUInstance
+    as fotone_webgpu_device_instance {
+    // SAFETY: the retained adapter keeps the event instance live.
+    unsafe {
+        const device = pointerCast<*GPUDevice>(raw)
+        return pointerCast<*GPUInstance>((*device).Instance)
+    }
+}
+
+fn appendRequestedFeatures(input *const u32, count usize, out *u32) usize {
+    // SAFETY: incoming count is bounded and out has room for all features.
+    unsafe {
+        if isNull(input) { return 0 }
+        var index usize = 0
+        var actual usize = 0
+        while index < count {
+            const feature = featureToDawn(*(input + index))
+            if feature != 0 {
+                *(out + actual) = feature
+                actual += 1
+            }
+            index += 1
+        }
+        return actual
+    }
+}
+
+fn deviceFeatureList(
+    native *void,
+    input *const u32,
+    count usize,
+    out *u32
+) usize {
+    // SAFETY: output space has room for all requested and optional features.
+    unsafe {
+        var actual = appendRequestedFeatures(input, count, out)
+        const name = cString("wgpuAdapterHasFeature")
+        const has = pointerCast<extern c fn(*void, u32) u32>(
+            requiredBufferSymbol(name)
+        )
+        const extra [3]u32 = [327684, 327711, 327719]
+        var index usize = 0
+        while index < 3 {
+            const feature = extra[index]
+            if has(native, feature) != 0 {
+                *(out + actual) = feature
+                actual += 1
+            }
+            index += 1
+        }
+        return actual
+    }
+}
+
+fn prepareDevice(
+    adapter *void,
+    desc *WebKitDeviceDescriptor,
+    device *GPUDevice
+) DawnDeviceDescriptor {
+    // SAFETY: the device owns its callback registers until native completion.
+    unsafe {
+        const none = null<*void>()
+        var label = null<*const u8>()
+        var queueLabel = null<*const u8>()
+        var limits = none
+        var features = null<*const u32>()
+        var count usize = 0
+        if !isNull(desc) {
+            const source = *desc
+            label = source.Label
+            queueLabel = source.DefaultQueue.Label
+            features = source.RequiredFeatures
+            count = bindingCount(features, source.RequiredFeatureCount)
+            if !isNull(source.RequiredLimits) {
+                limits = allocateZeroed(sizeOf<DawnLimits>())
+                LimitsToDawn(pointerCast<*WebKitLimits>(source.RequiredLimits),
+                    pointerCast<*DawnLimits>(limits))
+            }
+        }
+        var actual usize = 0
+        var chosen = null<*u32>()
+        if count <= 4611686018427387900 {
+            chosen = pointerCast<*u32>(
+                allocateBlock((count + 3) * sizeOf<u32>())
+            )
+            if !isNull(chosen) {
+                actual = deviceFeatureList(adapter, features, count, chosen)
+            }
+        }
+        return DawnDeviceDescriptor {
+            NextInChain = none Label = dawnText(label)
+            RequiredFeatureCount = actual RequiredFeatures = chosen
+            RequiredLimits = limits
+            DefaultQueue = DawnQueueDescriptor {
+                NextInChain = none Label = dawnText(queueLabel)
+            }
+            DeviceLostCallbackInfo = DawnDeviceLostCallbackInfo {
+                NextInChain = none Mode = 0 Callback = none
+                Userdata1 = device Userdata2 = none
+            }
+            UncapturedErrorCallbackInfo = DawnUncapturedErrorCallbackInfo {
+                NextInChain = none Callback = none
+                Userdata1 = device Userdata2 = none
+            }
+        }
+    }
+}
+
+/// Request a Dawn device compatible with the WebKit descriptor.
+/// SAFETY: adapter and any descriptor remain live through native registration.
+extern c fn AdapterRequestDevice(
+    adapter *void,
+    desc *WebKitDeviceDescriptor,
+    callback *void,
+    data *void
+) void as wgpuAdapterRequestDevice {
+    // SAFETY: the request retains its event instance until Dawn completes.
+    unsafe {
+        const facade = pointerCast<*GPUAdapter>(adapter)
+        const instance = pointerCast<*GPUInstance>((*facade).Instance)
+        const request = makeHandleRequest(instance, callback, data,
+            bufferDeviceRelease)
+        if isNull(request) { return }
+        const device = newDevice(adapter, desc)
+        (*request).Handle = device
+        const nativeAdapter = adapterRaw(adapter)
+        var native = prepareDevice(nativeAdapter, desc, device)
+        const name = cString("wgpuAdapterRequestDevice")
+        nativeRequestDevice(requiredBufferSymbol(name), nativeAdapter,
+            pointerCast<*DawnDeviceDescriptor>(&native), device, request)
+        releaseBlock(pointerCast<*void>(native.RequiredFeatures))
+        drop(native.RequiredLimits)
+    }
+}
+
+fn setDeviceResponse(
+    &request HandleRequest,
+    status u32,
+    result *void,
+    text *const u8,
+    length usize
+) void {
+    // SAFETY: the active Dawn callback owns its diagnostic until it returns.
+    unsafe {
+        request.Message = copyNativeMessage(text, length)
+        if status == 1 && !isNull(result) {
+            const device = pointerCast<*GPUDevice>(request.Handle)
+            (*device).Native = result
+            request.Status = 0
+        } else {
+            const device = request.Handle
+            request.Handle = null<*void>()
+            bufferDeviceRelease(device)
+            request.Status = if status == 3 { 1 } else { 2 }
+        }
+    }
+}
+
+/// Deliver the single native device request result.
+/// SAFETY: request stays live through the one Dawn completion callback.
+extern c fn DeviceReady(
+    status u32,
+    result *void,
+    text *const u8,
+    length usize,
+    request *HandleRequest
+) void as fotone_webgpu_device_ready {
+    // SAFETY: the separately retained instance survives wrapper transfer.
+    unsafe {
+        const instance = pointerCast<*GPUInstance>((*request).Instance)
+        setDeviceResponse(&(*request), status, result, text, length)
+        completeHandle(instance, request)
+    }
+}
+
+/// Check whether the facade contains a native device.
+/// SAFETY: a non-null facade is live through the check.
+extern c fn DeviceValid(device *void) u32 as wgpuDeviceIsValid {
+    if isNull(device) || isNull(bufferNativeDevice(device)) { 0 } else { 1 }
+}
+
+/// Explicitly destroy the live native device.
+/// SAFETY: the device facade is retained through the call.
+extern c fn DeviceDestroy(device *void) void as wgpuDeviceDestroy {
+    // SAFETY: invoke Dawn only for a valid native device.
+    unsafe {
+        const native = bufferNativeDevice(device)
+        if !isNull(native) {
+            callDawnObject(native, cString("wgpuDeviceDestroy"))
+        }
+    }
+}
+
+/// Set a live device's native diagnostic label.
+/// SAFETY: the device and optional label are retained through the call.
+extern c fn DeviceSetLabel(device *void, label *const u8) void
+    as wgpuDeviceSetLabel {
+    // SAFETY: invoke Dawn only for a valid native device.
+    unsafe {
+        const native = bufferNativeDevice(device)
+        if !isNull(native) {
+            labelDawnObject(native, cString("wgpuDeviceSetLabel"), label)
+        }
+    }
+}
+
+/// Get WebKit limits for a retained device.
+/// SAFETY: device is live and out is writable.
+extern c fn DeviceGetLimits(device *void, out *WebKitLimits)
+    u32 as wgpuDeviceGetLimits {
+    // SAFETY: the native limits conversion writes the live WebKit output.
+    unsafe {
+        return queryGPULimits(cString("wgpuDeviceGetLimits"),
+            bufferNativeDevice(device), out)
+    }
+}
+
+/// Enumerate WebKit-supported device features.
+/// SAFETY: device is live and out holds all returned entries if non-null.
+extern c fn DeviceEnumerateFeatures(device *void, out *u32)
+    usize as wgpuDeviceEnumerateFeatures {
+    // SAFETY: the device retains the native Dawn handle through the query.
+    unsafe {
+        return enumerateGPUFeatures(cString("wgpuDeviceGetFeatures"),
+            bufferNativeDevice(device), out)
+    }
+}
+
+/// Test for a WebKit feature on the device.
+/// SAFETY: device is a live facade.
+extern c fn DeviceHasFeature(device *void, feature u32)
+    u32 as wgpuDeviceHasFeature {
+    // SAFETY: the device facade retains the native handle through the query.
+    unsafe {
+        return hasGPUFeature(cString("wgpuDeviceHasFeature"),
+            bufferNativeDevice(device), feature)
+    }
+}

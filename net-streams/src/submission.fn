@@ -25,6 +25,7 @@ struct Submission {
 }
 
 /// ABI layout of an nghttp3 name-value entry.
+@layout(c)
 struct NativeHeader {
     /// Borrowed header name.
     Name *const u8
@@ -38,8 +39,33 @@ struct NativeHeader {
     Flags u8
 }
 
+/// Native text view borrowed by the header parser.
+@layout(c)
+struct HeaderText {
+    /// Raw header bytes.
+    Data *const u8
+    /// Header length including field separators.
+    Count usize
+    /// Zero for borrowed bytes.
+    Owned u8
+}
+
+extern c fn parseHeaderSpans(&text HeaderText, offsets *u64, count u64) u64
+as fotone_net_header_spans
+
+/// Write the four offsets for each complete header field.
+/// SAFETY: request stays live. Offsets holds four words per available slot.
 extern c fn requestHeaderSpans(request *void, offsets *u64, count u64) u64
-    as fotone_stream_request_header_spans
+as fotone_stream_request_header_spans {
+    // SAFETY: the live request owns its borrowed header byte range.
+    unsafe {
+        const bytes = (*pointerCast<*TransportRequest>(request)).Bytes
+        var text = HeaderText { Data = bytes.Headers
+            Count = bytes.HeadersLength Owned = 0 }
+        return parseHeaderSpans(&text, offsets, count)
+    }
+}
+
 extern c fn submitHttp3(
     http3 *void,
     id i64,
@@ -61,10 +87,9 @@ fn header(
     }
 }
 
-fn pseudoHeaders(input *const Submission, fields *NativeHeader) void {
+fn pseudoHeaders(&info Submission, fields *NativeHeader) void {
     // SAFETY: four entries are reserved and the input ranges stay live.
     unsafe {
-        const info = *input
         *fields = header(cString(":method"), len(":method"),
             info.Method, info.MethodLength)
         *(fields + 1) = header(cString(":scheme"), len(":scheme"),
@@ -101,19 +126,65 @@ fn writeHeaders(
 }
 
 extern c fn submitHeaders(
-    input *const Submission,
+    &input Submission,
     fields *NativeHeader,
     spans *u64
 ) bool as fotone_stream_submit_headers {
     // SAFETY: caller provides 48 entries and 44 spans for a synchronous call.
     unsafe {
-        const info = *input
-        pseudoHeaders(input, fields)
-        const count = usize.From(requestHeaderSpans(info.Request, spans, 44))
-        writeHeaders(info.Headers, spans, count, fields + 4)
+        pseudoHeaders(&input, fields)
+        const count = usize.From(requestHeaderSpans(input.Request, spans, 44))
+        writeHeaders(input.Headers, spans, count, fields + 4)
         return submitHttp3(
-            info.Http3, info.Id, fields, count + 4,
-            null<*const void>(), info.Request
+            input.Http3, input.Id, fields, count + 4,
+            null<*const void>(), input.Request
         ) == 0
+    }
+}
+
+fn submitStack(
+    &input Submission,
+    &headers [NativeHeader],
+    &offsets [u64]
+) bool {
+    // SAFETY: both scratch slices are live and writable through submission.
+    unsafe { return submitHeaders(&input, headers.pointer, offsets.pointer) }
+}
+
+/// Submit a request using the connection's authority and current stream ID.
+extern c fn submitNativeRequest(conn usize, request usize, id i64) bool
+as fotone_stream_send {
+    // SAFETY: the worker keeps the request and its authority live.
+    unsafe {
+        const raw = streamRequest(request)
+        const bytes = (*pointerCast<*TransportRequest>(raw)).Bytes
+        const tls = tlsState(conn)
+        var input = Submission {
+            Http3 = http3Transport(conn) Request = raw Id = id
+            Method = bytes.Method MethodLength = bytes.MethodLength
+            Authority = (*tls).Name AuthorityLength = (*tls).Length
+            Path = bytes.Path PathLength = bytes.PathLength
+            Headers = bytes.Headers
+        }
+        const empty = header(bytes.Method, 0, bytes.Method, 0)
+        var fields [48]NativeHeader = [
+        empty, empty, empty, empty, empty, empty, empty, empty,
+        empty, empty, empty, empty, empty, empty, empty, empty,
+        empty, empty, empty, empty, empty, empty, empty, empty,
+        empty, empty, empty, empty, empty, empty, empty, empty,
+        empty, empty, empty, empty, empty, empty, empty, empty,
+        empty, empty, empty, empty, empty, empty, empty, empty
+        ]
+        var spans [176]u64 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]
+        return submitStack(&input, &fields, &spans)
     }
 }

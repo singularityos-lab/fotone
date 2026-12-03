@@ -1,0 +1,106 @@
+package fotone.webgpu
+
+/// ABI block descriptor with typed helper pointers.
+@layout(c)
+struct DeliveryDescriptor {
+    /// Native ABI reserved field.
+    Reserved usize
+    /// Complete allocation size.
+    Size usize
+    /// Helper reserved for copies of a stack block.
+    Copy extern c fn(*void, *const void) void
+    /// Called once when the completion payload is disposed.
+    Dispose extern c fn(*void) void
+}
+
+/// A native completion block carrying one owned payload.
+@layout(c)
+struct Delivery {
+    /// Native block class address.
+    Class *void
+    /// ABI flags and saturated reference count.
+    Flags i32
+    /// Native ABI reserved field.
+    Reserved i32
+    /// Invocation function.
+    Invoke extern c fn(*void) void
+    /// Retained ABI descriptor.
+    Descriptor *void
+    /// Retained user payload.
+    Payload *void
+    /// Called when WebKit executes the queued block.
+    Run extern c fn(*void) void
+    /// Called when the native block releases its payload.
+    Drop extern c fn(*void) void
+}
+
+extern c fn invokeDelivery(raw *void) void as fotone_webgpu_deliver_invoke {
+    // SAFETY: the live block owns its payload until disposal.
+    unsafe {
+        const job = pointerCast<*Delivery>(raw)
+        const run = (*job).Run
+        run((*job).Payload)
+    }
+}
+
+extern c fn disposeDelivery(raw *void) void as fotone_webgpu_deliver_dispose {
+    // SAFETY: block disposal runs exactly once after the final release.
+    unsafe {
+        const job = pointerCast<*Delivery>(raw)
+        const release = (*job).Drop
+        release((*job).Payload)
+    }
+}
+
+extern c fn copyDelivery(dst *void, src *const void) void
+    as fotone_webgpu_deliver_copy {}
+
+fn deliveryDescriptor() *void {
+    // SAFETY: all writers publish identical fields into process storage.
+    unsafe {
+        const owner = processOwner()
+        const key = cString("fotone-webgpu-delivery")
+        const existing = objectData(owner, key)
+        if !isNull(existing) { return existing }
+        const raw = allocateZeroed(sizeOf<DeliveryDescriptor>())
+        *pointerCast<*DeliveryDescriptor>(raw) = DeliveryDescriptor {
+            Reserved = 0 Size = sizeOf<Delivery>()
+            Copy = copyDelivery Dispose = disposeDelivery
+        }
+        const none = null<*void>()
+        if replaceData(owner, key, none, raw, none, none) != 0 { return raw }
+        drop(raw)
+        return objectData(owner, key)
+    }
+}
+
+fn deliverGPU(
+    schedule *void,
+    data *void,
+    run extern c fn(*void) void,
+    destroy extern c fn(*void) void
+) void {
+    // SAFETY: the queue must retain the block if it keeps it after returning.
+    unsafe {
+        const raw = allocateBlock(sizeOf<Delivery>())
+        if isNull(raw) {
+            destroy(data)
+            return
+        }
+        *pointerCast<*Delivery>(raw) = Delivery {
+            Class = blockMallocClass() Flags = 50331650 Reserved = 0
+            Invoke = invokeDelivery Descriptor = deliveryDescriptor()
+            Payload = data Run = run Drop = destroy
+        }
+        if isNull(schedule) {
+            invokeDelivery(raw)
+        } else {
+            const block = pointerCast<*BlockLiteral>(schedule)
+            const queue = pointerCast<extern c fn(*void, *void) void>(
+                (*block).Invoke
+            )
+            queue(schedule, raw)
+        }
+        BlockRelease(raw)
+    }
+}

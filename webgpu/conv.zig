@@ -51,26 +51,36 @@ pub fn optionalBool(o: anytype) c.WGPUOptionalBool {
     return if (o.value != 0) c.WGPUOptionalBool_True else c.WGPUOptionalBool_False;
 }
 
-pub fn limits(l: *const wk.WGPULimits) c.WGPULimits {
-    var out = std.mem.zeroes(c.WGPULimits);
-    inline for (@typeInfo(c.WGPULimits).@"struct".fields) |f| {
-        if (comptime @typeInfo(f.type) != .int) continue;
-        @field(out, f.name) = if (comptime @hasField(wk.WGPULimits, f.name)) @field(l, f.name) else std.math.maxInt(f.type);
+extern fn fotone_webgpu_limits_to(*const wk.WGPULimits, *c.WGPULimits) void;
+extern fn fotone_webgpu_limits_from(*const c.WGPULimits, *wk.WGPULimits) void;
+
+comptime {
+    const lead = @offsetOf(c.WGPULimits, "maxTextureDimension1D");
+    for (@typeInfo(wk.WGPULimits).@"struct".fields) |field| {
+        if (@hasField(c.WGPULimits, field.name) and
+            @offsetOf(c.WGPULimits, field.name) != @offsetOf(wk.WGPULimits, field.name) + lead)
+            @compileError("Dawn and WebKit have different common limit layouts");
     }
+    const last = @offsetOf(wk.WGPULimits, "maxComputeWorkgroupsPerDimension") + @sizeOf(u32);
+    if (@offsetOf(c.WGPULimits, "maxImmediateSize") != last + lead or
+        @offsetOf(wk.WGPULimits, "maxStorageBuffersInFragmentStage") != last)
+        @compileError("WebGPU limit records no longer place extensions after the common limits");
+}
+
+pub fn limits(l: *const wk.WGPULimits) c.WGPULimits {
+    var out: c.WGPULimits = undefined;
+    fotone_webgpu_limits_to(l, &out);
     return out;
 }
 
 pub fn limitsBack(l: *const c.WGPULimits) wk.WGPULimits {
-    var out = std.mem.zeroes(wk.WGPULimits);
-    inline for (@typeInfo(wk.WGPULimits).@"struct".fields) |f| {
-        if (comptime @hasField(c.WGPULimits, f.name)) @field(out, f.name) = @field(l, f.name);
-    }
-    out.maxStorageBuffersInFragmentStage = l.maxStorageBuffersPerShaderStage;
-    out.maxStorageTexturesInFragmentStage = l.maxStorageTexturesPerShaderStage;
-    out.maxStorageBuffersInVertexStage = l.maxStorageBuffersPerShaderStage;
-    out.maxStorageTexturesInVertexStage = l.maxStorageTexturesPerShaderStage;
+    var out: wk.WGPULimits = undefined;
+    fotone_webgpu_limits_from(l, &out);
     return out;
 }
+
+extern fn fotone_webgpu_texture_format(wk.WGPUTextureFormat) c.WGPUTextureFormat;
+extern fn fotone_webgpu_texture_format_from(c.WGPUTextureFormat) wk.WGPUTextureFormat;
 
 test "enums follow their names across numbering schemes" {
     try std.testing.expectEqual(@as(c.WGPUTextureFormat, c.WGPUTextureFormat_RGBA8Unorm), to("WGPUTextureFormat", wk.WGPUTextureFormat_RGBA8Unorm));
@@ -79,4 +89,12 @@ test "enums follow their names across numbering schemes" {
     try std.testing.expectEqual(@as(c.WGPUBufferBindingType, c.WGPUBufferBindingType_BindingNotUsed), binding("WGPUBufferBindingType", wk.WGPUBufferBindingType_Undefined));
     try std.testing.expectEqual(@as(c.WGPUBufferBindingType, c.WGPUBufferBindingType_Storage), binding("WGPUBufferBindingType", wk.WGPUBufferBindingType_Storage));
     try std.testing.expectEqual(@as(wk.WGPUFeatureName, wk.WGPUFeatureName_Depth32FloatStencil8), from("WGPUFeatureName", c.WGPUFeatureName_Depth32FloatStencil8));
+    const to_dawn = comptime table(wk, c, "WGPUTextureFormat", c.WGPUTextureFormat);
+    for (to_dawn) |format| {
+        try std.testing.expectEqual(format.to, fotone_webgpu_texture_format(format.from));
+    }
+    const to_webkit = comptime table(c, wk, "WGPUTextureFormat", wk.WGPUTextureFormat);
+    for (to_webkit) |format| {
+        try std.testing.expectEqual(format.to, fotone_webgpu_texture_format_from(format.from));
+    }
 }

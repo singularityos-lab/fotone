@@ -1,0 +1,394 @@
+package fotone.webgpu
+
+/// A retained WebKit wrapper around one Dawn adapter.
+@layout(c)
+struct GPUAdapter {
+    /// Facade references.
+    Refs i32
+    /// Retained Dawn adapter.
+    Native *void
+    /// Retained instance.
+    Instance *void
+    /// Metadata and copied strings returned to WebKit.
+    Properties WebKitAdapterProperties
+}
+
+/// Pending native request and eventual queued handle response.
+@layout(c)
+struct HandleRequest {
+    /// Event instance kept alive while Dawn handles the request.
+    Instance *void
+    /// WebKit completion function.
+    Callback *void
+    /// WebKit callback context.
+    Data *void
+    /// Owned WebKit adapter or device wrapper before delivery.
+    Handle *void
+    /// Handle release function, given a live wrapper.
+    Release extern c fn(*void) void
+    /// Mapped WebKit completion status.
+    Status u32
+    /// Owned null-terminated diagnostic.
+    Message *u8
+}
+
+extern c fn adapterInfoFree(proc *void, info *DawnAdapterInfo)
+    void as fotone_webgpu_adapter_info_free
+extern c fn nativeRequestAdapter(
+    proc *void,
+    instance *void,
+    options *DawnRequestAdapterOptions,
+    request *void
+) void as fotone_webgpu_native_request_adapter
+extern c fn nativeFeatureFree(proc *void, features *DawnSupportedFeatures)
+    void as fotone_webgpu_native_features_free
+
+fn copyNativeMessage(data *const u8, size usize) *u8 {
+    // SAFETY: the source remains live until the native copy is complete.
+    unsafe {
+        const length = nativeMessageLength(data, size)
+        const dest = pointerCast<*u8>(allocateBlock(length + 1))
+        if isNull(dest) { return dest }
+        if length != 0 { discard copyNative(dest, data, length) }
+        *(dest + length) = 0
+        return dest
+    }
+}
+
+fn copyAdapterText(value DawnText) *u8 {
+    copyNativeMessage(value.Data, value.Length)
+}
+
+fn adapterProperties(value DawnAdapterInfo) WebKitAdapterProperties {
+    WebKitAdapterProperties {
+        VendorID = value.VendorID VendorName = copyAdapterText(value.Vendor)
+        Architecture = copyAdapterText(value.Architecture)
+        DeviceID = value.DeviceID Name = copyAdapterText(value.Device)
+        DriverDescription = copyAdapterText(value.Description)
+        AdapterType = adapterTypeFromDawn(value.AdapterType)
+        BackendType = backendFromDawn(value.BackendType)
+        SubgroupMinSize = value.SubgroupMinSize
+        SubgroupMaxSize = value.SubgroupMaxSize
+    }
+}
+
+fn newAdapter(instance *GPUInstance, native *void) *void {
+    // SAFETY: take ownership of the Dawn reference and copy its metadata.
+    unsafe {
+        const raw = allocateBlock(sizeOf<GPUAdapter>())
+        if isNull(raw) {
+            callDawnObject(native, cString("wgpuAdapterRelease"))
+            return raw
+        }
+        InstanceRef(instance)
+        const name = cString("wgpuAdapterGetInfo")
+        const get = pointerCast<extern c fn(*void, *DawnAdapterInfo) u32>(
+            requiredBufferSymbol(name)
+        )
+        const storage = allocateZeroed(sizeOf<DawnAdapterInfo>())
+        const info = pointerCast<*DawnAdapterInfo>(storage)
+        const status = get(native, info)
+        const properties = adapterProperties(*info)
+        if status == 1 {
+            const free = cString("wgpuAdapterInfoFreeMembers")
+            adapterInfoFree(requiredBufferSymbol(free), info)
+        }
+        drop(storage)
+        *pointerCast<*GPUAdapter>(raw) = GPUAdapter {
+            Refs = 1 Native = native Instance = instance Properties = properties
+        }
+        return raw
+    }
+}
+
+/// Retain a live WebKit adapter wrapper.
+/// SAFETY: raw is a live adapter facade reference.
+extern c fn AdapterRef(raw *void) void as wgpuAdapterReference {
+    // SAFETY: the facade reference count is atomic.
+    unsafe {
+        const adapter = pointerCast<*GPUAdapter>(raw)
+        discard addBufferRef(&(*adapter).Refs, 1)
+    }
+}
+
+/// Release the WebKit adapter wrapper and its native reference.
+/// SAFETY: raw is a live adapter facade reference.
+extern c fn AdapterRelease(raw *void) void as wgpuAdapterRelease {
+    // SAFETY: final release owns native reference and copied properties.
+    unsafe {
+        const adapter = pointerCast<*GPUAdapter>(raw)
+        if addBufferRef(&(*adapter).Refs, -1) != 1 { return }
+        const value = *adapter
+        callDawnObject(value.Native, cString("wgpuAdapterRelease"))
+        releaseBlock(pointerCast<*void>(value.Properties.VendorName))
+        releaseBlock(pointerCast<*void>(value.Properties.Architecture))
+        releaseBlock(pointerCast<*void>(value.Properties.Name))
+        releaseBlock(pointerCast<*void>(value.Properties.DriverDescription))
+        InstanceRelease(pointerCast<*GPUInstance>(value.Instance))
+        releaseBlock(raw)
+    }
+}
+
+extern c fn deliverHandle(raw *void) void as fotone_webgpu_deliver_handle {
+    // SAFETY: transfer ownership of the native wrapper to the callback.
+    unsafe {
+        const job = pointerCast<*HandleRequest>(raw)
+        const value = *job
+        if isNull(value.Callback) { return }
+        const callback = pointerCast<extern c fn(
+            u32, *void, *const u8, *void
+        ) void>(value.Callback)
+        (*job).Handle = null<*void>()
+        var message *const u8 = value.Message
+        if isNull(message) { message = cString("") }
+        callback(value.Status, value.Handle, message, value.Data)
+    }
+}
+
+extern c fn disposeHandle(raw *void) void as fotone_webgpu_dispose_handle {
+    // SAFETY: undelivered wrappers and diagnostics belong to the payload.
+    unsafe {
+        const value = *pointerCast<*HandleRequest>(raw)
+        if !isNull(value.Handle) {
+            const release = value.Release
+            release(value.Handle)
+        }
+        releaseBlock(value.Message)
+        releaseBlock(raw)
+    }
+}
+
+fn makeHandleRequest(
+    instance *GPUInstance,
+    callback *void,
+    data *void,
+    release extern c fn(*void) void
+) *HandleRequest {
+    // SAFETY: hold the instance through one native request and completion.
+    unsafe {
+        const raw = pointerCast<*HandleRequest>(
+            allocateBlock(sizeOf<HandleRequest>())
+        )
+        if isNull(raw) { return raw }
+        *raw = HandleRequest {
+            Instance = instance Callback = callback
+            Data = data Release = release
+            Handle = null<*void>() Message = null<*u8>() Status = 0
+        }
+        InstanceRef(instance)
+        InstanceBegin(instance)
+        return raw
+    }
+}
+
+fn setAdapterResponse(
+    &request HandleRequest,
+    instance *GPUInstance,
+    status u32,
+    result *void,
+    text *const u8,
+    length usize
+) void {
+    // SAFETY: the diagnostic remains live while its UTF-8 bytes are copied.
+    unsafe {
+        request.Message = copyNativeMessage(text, length)
+        request.Status = 3
+        if status == 1 && !isNull(result) {
+            request.Handle = newAdapter(instance, result)
+            request.Status = if isNull(request.Handle) { 1 } else { 0 }
+        } else {
+            if status == 1 || status == 3 { request.Status = 1 }
+            if status == 4 { request.Status = 2 }
+        }
+    }
+}
+
+fn completeHandle(instance *GPUInstance, raw *HandleRequest) void {
+    // SAFETY: the instance remains retained until completion has been queued.
+    unsafe {
+        deliverGPU(InstanceSchedule(instance), raw,
+            deliverHandle, disposeHandle)
+        InstanceEnd(instance)
+        InstanceRelease(instance)
+    }
+}
+
+/// Deliver the single native adapter request result.
+/// SAFETY: raw is the live request provided to Dawn.
+extern c fn AdapterReady(
+    status u32,
+    result *void,
+    text *const u8,
+    length usize,
+    raw *HandleRequest
+) void as fotone_webgpu_adapter_ready {
+    // SAFETY: the native request owns the output handle and diagnostic.
+    unsafe {
+        const instance = pointerCast<*GPUInstance>((*raw).Instance)
+        setAdapterResponse(&(*raw), instance, status, result, text, length)
+        completeHandle(instance, raw)
+    }
+}
+
+/// Request a Vulkan adapter with WebKit's optional power preference.
+/// SAFETY: instance and any supplied options remain live through registration.
+extern c fn InstanceRequestAdapter(
+    instance *GPUInstance,
+    options *WebKitRequestAdapterOptions,
+    callback *void,
+    data *void
+) void as wgpuInstanceRequestAdapter {
+    // SAFETY: Dawn copies the options and takes the callback context.
+    unsafe {
+        const request = makeHandleRequest(
+            instance, callback, data, AdapterRelease
+        )
+        if isNull(request) { return }
+        var native = DawnRequestAdapterOptions {
+            NextInChain = null<*void>() FeatureLevel = 2 PowerPreference = 0
+            ForceFallbackAdapter = 0 BackendType = 6
+            CompatibleSurface = null<*void>()
+        }
+        if !isNull(options) {
+            const value = *options
+            native.PowerPreference = powerToDawn(value.PowerPreference)
+            native.ForceFallbackAdapter = value.ForceFallbackAdapter
+        }
+        const name = cString("wgpuInstanceRequestAdapter")
+        nativeRequestAdapter(requiredBufferSymbol(name), InstanceRaw(instance),
+            pointerCast<*DawnRequestAdapterOptions>(&native), request)
+    }
+}
+
+/// Check whether WebKit received an adapter wrapper.
+/// SAFETY: raw is tested for null without being dereferenced.
+extern c fn AdapterValid(raw *void) u32 as wgpuAdapterIsValid {
+    if isNull(raw) { 0 } else { 1 }
+}
+
+/// The adapter has no active XR backend.
+/// SAFETY: raw is not dereferenced.
+extern c fn AdapterXRCompatible(raw *void) u32 as wgpuAdapterXRCompatible { 0 }
+
+/// Copy the properties of a retained adapter.
+/// SAFETY: adapter is a live facade and out is writable.
+extern c fn AdapterGetProperties(
+    adapter *GPUAdapter,
+    out *WebKitAdapterProperties
+) void as wgpuAdapterGetProperties {
+    // SAFETY: the adapter retains the borrowed property strings.
+    unsafe { *out = (*adapter).Properties }
+}
+
+fn queryGPULimits(name *const u8, handle *void, out *WebKitLimits) u32 {
+    // SAFETY: Dawn writes one native limits record and WebKit owns its output.
+    unsafe {
+        const raw = allocateZeroed(sizeOf<DawnLimits>())
+        const limits = pointerCast<*DawnLimits>(raw)
+        const query = pointerCast<extern c fn(*void, *DawnLimits) u32>(
+            requiredBufferSymbol(name)
+        )
+        const status = query(handle, limits)
+        if status == 1 { LimitsFromDawn(limits, out) }
+        drop(raw)
+        return if status == 1 { 1 } else { 0 }
+    }
+}
+
+fn writeGPUFeature(out *u32, index usize, feature u32) void {
+    // SAFETY: if supplied, the output array has one slot per listed feature.
+    unsafe {
+        if !isNull(out) { *(out + index) = feature }
+    }
+}
+
+fn mapSupportedFeatures(source *const u32, length usize, out *u32) usize {
+    // SAFETY: the source list and any output are valid for length elements.
+    unsafe {
+        if isNull(source) { return 0 }
+        var count usize = 0
+        var index usize = 0
+        while index < length {
+            const feature = featureFromDawn(*(source + index))
+            if feature != 0 {
+                writeGPUFeature(out, count, feature)
+                count += 1
+            }
+            index += 1
+        }
+        return count
+    }
+}
+
+fn enumerateGPUFeatures(name *const u8, handle *void, out *u32) usize {
+    // SAFETY: Dawn owns the source feature list until it frees its members.
+    unsafe {
+        const raw = allocateZeroed(sizeOf<DawnSupportedFeatures>())
+        const supported = pointerCast<*DawnSupportedFeatures>(raw)
+        const query = pointerCast<extern c fn(
+            *void, *DawnSupportedFeatures
+        ) void>(requiredBufferSymbol(name))
+        query(handle, supported)
+        const value = *supported
+        const count = mapSupportedFeatures(
+            value.Features, value.FeatureCount, out
+        )
+        const free = cString("wgpuSupportedFeaturesFreeMembers")
+        nativeFeatureFree(requiredBufferSymbol(free), supported)
+        drop(raw)
+        return count
+    }
+}
+
+fn hasGPUFeature(name *const u8, handle *void, value u32) u32 {
+    // SAFETY: the symbol names the pinned native feature query.
+    unsafe {
+        const feature = featureToDawn(value)
+        if feature == 0 { return 0 }
+        const has = pointerCast<extern c fn(*void, u32) u32>(
+            requiredBufferSymbol(name)
+        )
+        return has(handle, feature)
+    }
+}
+
+/// Get WebKit limits for a retained adapter.
+/// SAFETY: adapter is live and out is a writable WebKit limits record.
+extern c fn AdapterGetLimits(adapter *GPUAdapter, out *WebKitLimits)
+    u32 as wgpuAdapterGetLimits {
+    // SAFETY: the native limits conversion writes the live WebKit output.
+    unsafe {
+        return queryGPULimits(cString("wgpuAdapterGetLimits"),
+            (*adapter).Native, out)
+    }
+}
+
+/// Enumerate WebKit-supported features or count them when out is null.
+/// SAFETY: adapter is live and out has room for all returned features.
+extern c fn AdapterEnumerateFeatures(adapter *GPUAdapter, out *u32)
+    usize as wgpuAdapterEnumerateFeatures {
+    // SAFETY: the facade retains the native Dawn adapter through the query.
+    unsafe {
+        return enumerateGPUFeatures(cString("wgpuAdapterGetFeatures"),
+            (*adapter).Native, out)
+    }
+}
+
+/// Test for a WebKit feature on the adapter.
+/// SAFETY: adapter is a live facade.
+extern c fn AdapterHasFeature(adapter *GPUAdapter, feature u32)
+    u32 as wgpuAdapterHasFeature {
+    // SAFETY: the facade retains the native Dawn adapter through the query.
+    unsafe {
+        return hasGPUFeature(cString("wgpuAdapterHasFeature"),
+            (*adapter).Native, feature)
+    }
+}
+
+/// The backend exposes concrete procedures through the native hook exports.
+/// SAFETY: neither argument is dereferenced.
+extern c fn GetProcAddress(device *void, name *const u8)
+    *void as wgpuGetProcAddress {
+    // SAFETY: dynamic WebKit procedure lookup is unsupported.
+    unsafe { return null<*void>() }
+}

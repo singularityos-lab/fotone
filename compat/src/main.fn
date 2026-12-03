@@ -1,0 +1,28 @@
+package fotone.compat
+
+import std.text as text
+
+fn main(args [String]) i32 {
+    if len(args) < 1 {
+        output("usage: fotone-compat <libwebkitgtk.so> [--run]\n")
+        return 2
+    }
+    const path = fiNative(args[0])
+    if isNull(path) return 1
+    // SAFETY: dlopen consumes the terminated name within this call.
+    unsafe {
+        const library = openLibrary(path, 258)
+        freeValue(path)
+        if isNull(library) {
+            output("cannot load " + args[0] + ": ")
+            outputNative(loaderError())
+            output("\n")
+            return 1
+        }
+        if len(args) > 1 && text.Equal(args[1], "--run") {
+            return runPage(library)
+        }
+        report(library)
+        return 0
+    }
+}

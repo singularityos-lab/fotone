@@ -1,0 +1,70 @@
+package fotone.proxy
+
+/// Layout consumed by g_enum_register_static and GEnumClass lookups.
+@layout(c)
+struct ProxyEnumValue {
+    /// Public integer value.
+    Number i32
+    /// Complete GLib enum name.
+    Name *const u8
+    /// Short GLib nick.
+    Nick *const u8
+}
+
+extern c fn proxyEnumRegister(name *const u8, values *ProxyEnumValue)
+usize as g_enum_register_static
+extern c fn proxyTypeClassRef(kind usize) *void as g_type_class_ref
+extern c fn proxyTypeClassUnref(klass *void) void as g_type_class_unref
+extern c fn proxyEnumFindName(klass *void, name *const u8) *ProxyEnumValue
+as g_enum_get_value_by_name
+extern c fn proxyEnumFindNumber(klass *void, number i32) *ProxyEnumValue
+as g_enum_get_value
+
+fn registerProxyEnum(
+    name *const u8,
+    key *const u8,
+    count usize,
+    fill extern c fn(*ProxyEnumValue) void
+) usize {
+    // SAFETY: the retained enum vector ends with an all-zero sentinel.
+    unsafe {
+        const slot = proxyTypeSlot(key)
+        if proxyOnceEnter(slot) != 0 {
+            const raw = engineAllocate((count + 1) * sizeOf<ProxyEnumValue>())
+            const values = pointerCast<*ProxyEnumValue>(raw)
+            fill(values)
+            proxyOnceLeave(slot, proxyEnumRegister(name, values))
+        }
+        return *slot
+    }
+}
+
+fn setProxyEnum(
+    values *ProxyEnumValue,
+    index usize,
+    number i32,
+    name *const u8,
+    nick *const u8
+) void {
+    // SAFETY: the caller holds an enum vector sized for index.
+    unsafe { *(values + index) = ProxyEnumValue {
+        Number = number Name = name Nick = nick
+    } }
+}
+
+fn proxyEnumNumber(klass *void, name *const u8) i32 {
+    // SAFETY: GLib lends a value for the duration of the class reference.
+    unsafe {
+        const item = proxyEnumFindName(klass, name)
+        if isNull(item) { return 0 }
+        return (*item).Number
+    }
+}
+
+fn engineGetType(name *const u8) usize {
+    // SAFETY: this helper is restricted to no-argument native GType getters.
+    unsafe {
+        const call = pointerCast<extern c fn() usize>(engineSymbol(name))
+        return call()
+    }
+}

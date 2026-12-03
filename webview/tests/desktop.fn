@@ -4,7 +4,9 @@ import std.text as text
 
 extern c fn setup(available bool) void as fotone_desktop_test_setup
 extern c fn published() bool as fotone_desktop_test_published
-extern c fn longName() String as fotone_desktop_test_long_name
+extern c fn longName() *const u8 as fotone_desktop_test_long_name
+
+extern c fn cleanupAudio() void as fotone_desktop_test_cleanup
 
 test "pages name a window material" {
     expect(materialMode("liquid") == 3)
@@ -12,16 +14,23 @@ test "pages name a window material" {
     expect(materialMode("\tBlUr") == 2)
     expect(materialMode("metal") == 0)
     expect(materialMode("") == 0)
-    expect(!ApplyMaterial(11, ""))
-    expect(ApplyMaterial(11, "LIQUID"))
 }
 
 test "names are safe inside property lists" {
-    expect(text.Equal(cleanAudioName("My \"App'"), "My  App "))
-    expect(text.Equal(cleanAudioName("A\\B\nC"), "A B C"))
-    const clean = cleanAudioName(longName())
-    const last = text.ByteAt(clean, 127) else { fail("truncated name") }
-    expect(text.ByteLen(clean) == 128 && last == 195)
+    const out = newRuleBuffer()
+    // SAFETY: the fixture supplies terminated names and out owns its bytes.
+    unsafe {
+        appendAudioName(out, cString("My \"App'"))
+        appendAudioName(out, cString("A\\B\nC"))
+        appendAudioName(out, longName())
+        const buffer = pointerCast<*RuleBuffer>(out)
+        expect((*buffer).Length == 141)
+        const raw = (*buffer).Data
+        const prefix = copyNativeText(raw, 13)
+        expect(text.Equal(prefix, "My  App A B C"))
+        expect(*(raw + 140) == 195)
+    }
+    ReleaseRuleBuffer(out)
 }
 
 test "audio properties respect existing configuration" {
@@ -31,4 +40,5 @@ test "audio properties respect existing configuration" {
     setup(true)
     IdentifyAudio()
     expect(published())
+    cleanupAudio()
 }

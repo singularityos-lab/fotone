@@ -1,0 +1,296 @@
+package fotone.viewer
+
+import std.format as format
+import std.io as io
+
+extern c fn viewerTexture(widget *void) *void as sit_web_view_get_frame
+extern c fn viewerPNG(texture *void, path *const u8) i32
+as gdk_texture_save_to_png
+extern c fn viewerEvaluate(
+    web *void,
+    script *const u8,
+    length isize,
+    world *void,
+    source *void,
+    cancellable *void,
+    done extern c fn(*void, *void, *Viewer) void,
+    state *Viewer
+) void as webkit_web_view_evaluate_javascript
+extern c fn viewerFinish(web *void, result *void, &errorValue ErrorSlot)
+*void as webkit_web_view_evaluate_javascript_finish
+extern c fn viewerResult(value *void) *const u8 as jsc_value_to_string
+extern c fn viewerTimeout(
+    ms u32,
+    callback extern c fn(*Viewer) i32,
+    state *Viewer
+) u32 as g_timeout_add
+extern c fn viewerUri(web *void) *const u8 as webkit_web_view_get_uri
+extern c fn viewerTranslate(widget *void) void as sit_web_view_translate
+extern c fn viewerVisible(widget *void, visible i32)
+void as gtk_widget_set_visible
+extern c fn viewerSuspend(web *void, suspended i32)
+void as webkit_fotone_web_view_set_suspended
+
+fn evaluate(
+    state *Viewer,
+    script *const u8,
+    done extern c fn(*void, *void, *Viewer) void
+) void {
+    // SAFETY: WebKit copies the script and returns the state to the callback.
+    unsafe {
+        const none = null<*void>()
+        viewerEvaluate(viewerWeb((*state).View), script, -1, none, none, none,
+            done, state)
+    }
+}
+
+fn resultText(web *void, result *void, &errorValue ErrorSlot) *const u8 {
+    // SAFETY: WebKit returns an owned value, JSC an owned string.
+    unsafe {
+        const value = viewerFinish(web, result, &errorValue)
+        if isNull(value) return null<*const u8>()
+        const text = viewerResult(value)
+        viewerUnref(value)
+        return text
+    }
+}
+
+fn printResult(fd i32, prefix *const u8, value *const u8, suffix *const u8)
+void {
+    // SAFETY: each fragment remains live through the synchronous writes.
+    unsafe {
+        if !isNull(prefix) { writeText(fd, prefix) }
+        writeText(fd, value)
+        writeText(fd, suffix)
+        viewerFree(pointerCast<*void>(value))
+    }
+}
+
+/// Save the most recent rendered texture and close the window.
+/// SAFETY: GTK supplies the live viewer state.
+extern c fn Capture(state *Viewer) i32 as fotone_viewer_capture {
+    // SAFETY: the texture belongs to the widget during the PNG save.
+    unsafe {
+        if isNull((*state).Window) return 0
+        const frame = viewerTexture((*state).View)
+        if isNull(frame) || viewerPNG(frame, (*state).Shot) == 0 {
+            warn(null<*const u8>(), cString("nothing to capture"))
+        }
+        closeViewer(state)
+        return 0
+    }
+}
+
+/// Finish a text dump and close the application window.
+/// SAFETY: the callback borrows the WebKit result and live GTK state.
+extern c fn Dumped(web *void, result *void, state *Viewer)
+void as fotone_viewer_dumped {
+    // SAFETY: the error lives in this temporary result slot.
+    unsafe {
+        var errorValue = ErrorSlot { Value = null<*void>() }
+        const value = resultText(web, result, &errorValue)
+        if isNull(value) { warnError(errorValue.Value) }
+        else { printResult(2, null<*const u8>(), value, cString("\n")) }
+        closeViewer(state)
+    }
+}
+
+/// Read the rendered document text after layout settles.
+/// SAFETY: GTK supplies the live viewer state.
+extern c fn DumpPage(state *Viewer) i32 as fotone_viewer_dump_page {
+    // SAFETY: the script is static.
+    unsafe { evaluate(state, cString("document.body.innerText"), Dumped) }
+    0
+}
+
+/// Run one benchmark poll.
+/// SAFETY: GTK supplies the live viewer state.
+extern c fn PerfPoll(state *Viewer) i32 as fotone_viewer_perf_poll {
+    // SAFETY: the script is static.
+    unsafe { evaluate(state, cString("document.body.dataset.perf || ''"),
+        PerfRead) }
+    0
+}
+
+/// Report a benchmark result or schedule its next poll.
+/// SAFETY: WebKit supplies a live result and GTK state.
+extern c fn PerfRead(web *void, result *void, state *Viewer)
+void as fotone_viewer_perf_read {
+    // SAFETY: the state and error slot are live through this callback.
+    unsafe {
+        var errorValue = ErrorSlot { Value = null<*void>() }
+        const value = resultText(web, result, &errorValue)
+        if !isNull(value) && *value != 0 {
+            printResult(1, null<*const u8>(), value, cString("\n"))
+            closeViewer(state)
+            return
+        }
+        if !isNull(errorValue.Value) { viewerErrorFree(errorValue.Value) }
+        (*state).Polls += 1
+        const exhausted = (*state).Polls >= 100
+        if !isNull(value) {
+            if exhausted {
+                warn(null<*const u8>(),
+                    cString("the page reported no measurements"))
+            }
+            viewerFree(pointerCast<*void>(value))
+        }
+        if exhausted { closeViewer(state) }
+        else { discard viewerTimeout(200, PerfPoll, state) }
+    }
+}
+
+/// Report the document count immediately before suspension.
+/// SAFETY: WebKit lends the native result until the callback returns.
+extern c fn NodesBefore(web *void, result *void, state *Viewer)
+void as fotone_viewer_nodes_before {
+    discard state
+    // SAFETY: this diagnostic intentionally ignores JavaScript errors.
+    unsafe {
+        var errorValue = ErrorSlot { Value = null<*void>() }
+        const value = resultText(web, result, &errorValue)
+        if !isNull(errorValue.Value) { viewerErrorFree(errorValue.Value) }
+        if !isNull(value) {
+            printResult(1, cString("{\"nodes\":"), value, cString("}\n"))
+        }
+    }
+}
+
+/// Report the document count after resumption and close.
+/// SAFETY: the WebKit result and GTK state live throughout the callback.
+extern c fn NodesAfter(web *void, result *void, state *Viewer)
+void as fotone_viewer_nodes_after {
+    // SAFETY: the error slot owns any error allocated by GLib.
+    unsafe {
+        var errorValue = ErrorSlot { Value = null<*void>() }
+        const value = resultText(web, result, &errorValue)
+        if isNull(value) {
+            writeText(1, cString("{\"resumed_nodes\":null}\n"))
+            if !isNull(errorValue.Value) { viewerErrorFree(errorValue.Value) }
+        } else {
+            printResult(1, cString("{\"resumed_nodes\":"), value,
+                cString("}\n"))
+        }
+        closeViewer(state)
+    }
+}
+
+fn nodeCount(state *Viewer, done extern c fn(*void, *void, *Viewer) void)
+void {
+    // SAFETY: the script is static.
+    unsafe {
+        evaluate(state, cString("document.getElementsByTagName('*').length"),
+            done)
+    }
+}
+
+/// Check the resumed widget after the renderer has restarted.
+/// SAFETY: GTK supplies the live viewer state.
+extern c fn ResumeCheck(state *Viewer) i32 as fotone_viewer_resume_check {
+    nodeCount(state, NodesAfter)
+    0
+}
+
+/// Report suspension memory use and resume the renderer.
+/// SAFETY: GTK supplies the live viewer state.
+extern c fn ReportSuspend(state *Viewer) i32
+as fotone_viewer_report_suspend {
+    // SAFETY: the widget stays owned by the application window.
+    unsafe {
+        // A closed output stream must not interrupt the GTK action.
+        discard io.WriteStdoutText("{\"rss_before_kb\":" +
+            format.U64((*state).Rss) + ",\"rss_suspended_kb\":" +
+            format.U64(processRss()) + "}\n")
+        const widget = (*state).View
+        viewerVisible(widget, 1)
+        viewerSuspend(viewerWeb(widget), 0)
+        discard viewerTimeout(1000, ResumeCheck, state)
+        return 0
+    }
+}
+
+/// Record the initial document state and suspend the renderer.
+/// SAFETY: GTK supplies the live viewer state.
+extern c fn BeginSuspend(state *Viewer) i32 as fotone_viewer_begin_suspend {
+    nodeCount(state, NodesBefore)
+    // SAFETY: GTK continues to own the hidden widget.
+    unsafe {
+        (*state).Rss = processRss()
+        const widget = (*state).View
+        viewerVisible(widget, 0)
+        viewerSuspend(viewerWeb(widget), 1)
+        discard viewerTimeout(3000, ReportSuspend, state)
+        return 0
+    }
+}
+
+/// Print the resource timing data returned by WebKit.
+/// SAFETY: the WebKit result is borrowed until this callback returns.
+extern c fn TimesRead(web *void, result *void, state *Viewer)
+void as fotone_viewer_times_read {
+    discard state
+    // SAFETY: errors are released silently as in the main timing probe.
+    unsafe {
+        var errorValue = ErrorSlot { Value = null<*void>() }
+        const value = resultText(web, result, &errorValue)
+        if isNull(value) {
+            if !isNull(errorValue.Value) { viewerErrorFree(errorValue.Value) }
+            return
+        }
+        printResult(1, cString("page "), value, cString("\n"))
+    }
+}
+
+extern c fn timingBuffer(first *const u8) *void as g_string_new
+extern c fn timingAppend(buffer *void, text *const u8)
+*void as g_string_append
+extern c fn timingRelease(buffer *void, release i32) *const u8
+as g_string_free
+
+fn readTimes(web *void, state *Viewer) void {
+    // SAFETY: the URI remains borrowed through the synchronous write.
+    unsafe {
+        // A closed output stream must not interrupt the GTK action.
+        discard io.WriteStdoutText("load " +
+            format.I64((viewerNow() - (*state).Started) / 1000) + " ")
+        writeText(1, viewerUri(web))
+        writeText(1, cString("\n"))
+        const script = timingBuffer(
+            cString("JSON.stringify({ resources: performance.getEntri"))
+        discard timingAppend(script,
+            cString("esByType('resource').length,\n  bytes: performanc"))
+        discard timingAppend(script,
+            cString("e.getEntriesByType('resource').reduce((s, r) => "))
+        discard timingAppend(script,
+            cString("s + (r.transferSize || r.encodedBodySize || 0), "))
+        discard timingAppend(script,
+            cString("0),\n  script_ms: performance.getEntriesByType('r"))
+        discard timingAppend(script,
+            cString("esource').filter(r => r.initiatorType === 'scrip"))
+        discard timingAppend(script,
+            cString("t').reduce((s, r) => s + r.duration, 0) })"))
+        const source = timingRelease(script, 0)
+        evaluate(state, source, TimesRead)
+        viewerFree(pointerCast<*void>(source))
+    }
+}
+
+/// Start the requested diagnostics when WebKit has finished loading.
+/// SAFETY: WebKit and the signal closure keep both pointers live.
+extern c fn ViewerLoaded(web *void, event u32, state *Viewer)
+void as fotone_viewer_loaded {
+    if event != 3 return
+    // SAFETY: only the GTK event-thread callback schedules viewer work.
+    unsafe {
+        const flags = *state
+        if flags.Times { readTimes(web, state) }
+        if flags.Translate { viewerTranslate(flags.View) }
+        if flags.Dump { discard viewerTimeout(3000, DumpPage, state) }
+        if flags.Perf { discard viewerTimeout(200, PerfPoll, state) }
+        if flags.Suspend { discard viewerTimeout(3000, BeginSuspend, state) }
+        if !isNull(flags.Shot) {
+            const delay u32 = if flags.Translate { 5000 } else { 1500 }
+            discard viewerTimeout(delay, Capture, state)
+        }
+    }
+}

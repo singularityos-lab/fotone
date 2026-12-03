@@ -1,0 +1,303 @@
+package fotone.ocdm
+
+import std.bytes as bytes
+import std.json as json
+import std.text as text
+
+/// JWK key identifier and corresponding AES key.
+@layout(c)
+struct ClearKey {
+    /// Identifier used by the encrypted sample.
+    ID CencBlock
+    /// ClearKey license value.
+    Value CencBlock
+}
+
+fn nativeText(raw *const u8, size usize) Option<String> {
+    // SAFETY: the caller keeps the byte range readable.
+    unsafe {
+        if size == 0 return .Some("")
+        const content = bytes.CopyFromRaw(raw, u64.From(size)) else {
+            return .None
+        }
+        const value = content.Text() else { return .None }
+        return .Some(value)
+    }
+}
+
+fn keyArray(value String, field String) Option<own json.Array> {
+    const parsed = json.ParseWithOptions(value,
+        json.ParseOptions { MaxDepth = text.ByteLen(value) }) else {
+        return .None
+    }
+    var root = match parsed {
+        Object(fields): fields
+        _: { return .None }
+    }
+    match root.Take(field) {
+        Some(entry): match entry {
+            Array(items): .Some(items)
+            _: .None
+        }
+        None: .None
+    }
+}
+
+fn unpad(value String) String {
+    var end = text.ByteLen(value)
+    while end != 0 {
+        const last = text.ByteAt(value, end - 1) else { return "" }
+        if last != 61 { break }
+        end -= 1
+    }
+    const result = text.Slice(value, 0, end) else { return "" }
+    result
+}
+
+fn decodeKey(value String) Option<CencBlock> {
+    const trimmed = unpad(value)
+    if text.ByteLen(trimmed) != 22 return .None
+    const decoded = bytes.DecodeBase64URL(trimmed) else { return .None }
+    const length = decoded.Len() else { return .None }
+    if length != 16 return .None
+    var block = emptyBlock()
+    var i usize = 0
+    while i < 16 {
+        const octet = decoded.At(u64.From(i)) else { return .None }
+        const value = u8.From(octet) else { return .None }
+        block.Bytes[i] = value
+        i += 1
+    }
+    .Some(block)
+}
+
+fn rowKey(&row json.Object, field String) Option<CencBlock> {
+    match row.Take(field) {
+        Some(value): match value {
+            Text(encoded): decodeKey(encoded)
+            _: .None
+        }
+        None: .None
+    }
+}
+
+fn octetKey(&row json.Object) bool {
+    match row.Take("kty") {
+        Some(value): match value {
+            Text(kind): text.Equal(kind, "oct")
+            _: false
+        }
+        None: false
+    }
+}
+
+fn licenseKey($entry json.Value) Option<ClearKey> {
+    var row = match entry {
+        Object(fields): fields
+        _: { return .None }
+    }
+    if !octetKey(&row) return .None
+    const id = match rowKey(&row, "kid") {
+        Some(value): value
+        None: { return .None }
+    }
+    const key = match rowKey(&row, "k") {
+        Some(value): value
+        None: { return .None }
+    }
+    .Some(ClearKey { ID = id Value = key })
+}
+
+/// Read a ClearKey JSON web key set.
+/// SAFETY: raw and output hold the stated number of bytes and records.
+extern c fn ClearKeyLicense(
+    raw *const u8,
+    size usize,
+    output *ClearKey,
+    capacity usize
+) isize as fotone_ocdm_clearkey_license {
+    const value = match nativeText(raw, size) {
+        Some(decoded): decoded
+        None: { return -1 }
+    }
+    var keys = match keyArray(value, "keys") {
+        Some(items): items
+        None: { return -1 }
+    }
+    // SAFETY: writes are limited to the caller's allocated key slots.
+    unsafe {
+        var count usize = 0
+        while count < capacity && keys.Len() != 0 {
+            match keys.PopFront() {
+                Some(entry): match licenseKey($entry) {
+                    Some(key): {
+                        *(output + count) = key
+                        count += 1
+                    }
+                    None: {}
+                }
+                None: { break }
+            }
+        }
+        if count == 0 return -1
+        const result = isize.From(count) else { return -1 }
+        return result
+    }
+}
+
+fn jsonKeyIDs(
+    raw *const u8,
+    size usize,
+    output *CencBlock,
+    capacity usize
+) isize {
+    const value = match nativeText(raw, size) {
+        Some(decoded): decoded
+        None: { return -1 }
+    }
+    var kids = match keyArray(value, "kids") {
+        Some(items): items
+        None: { return -1 }
+    }
+    // SAFETY: key identifiers are limited to the allocated output slots.
+    unsafe {
+        var count usize = 0
+        while count < capacity && kids.Len() != 0 {
+            match kids.PopFront() {
+                Some(entry): match entry {
+                    Text(encoded): match decodeKey(encoded) {
+                        Some(kid): {
+                            *(output + count) = kid
+                            count += 1
+                        }
+                        None: {}
+                    }
+                    _: {}
+                }
+                None: { break }
+            }
+        }
+        const result = isize.From(count) else { return -1 }
+        return result
+    }
+}
+
+fn psshBox(
+    raw *const u8,
+    size usize,
+    output *CencBlock,
+    capacity usize
+) usize {
+    // SAFETY: the box was bounded by the containing input length.
+    unsafe {
+        if size < 32 || readBig32(raw + 4) != 1886614376 { return 0 }
+        if *(raw + 8) == 0 { return 0 }
+        const declared = usize.From(readBig32(raw + 28))
+        const available = (size - 32) / 16
+        const usable = if declared < available { declared } else { available }
+        const count = if usable < capacity { usable } else { capacity }
+        var index usize = 0
+        while index < count {
+            *(output + index) = readBlock(raw + 32 + index * 16, 16)
+            index += 1
+        }
+        return count
+    }
+}
+
+fn psshKeyIDs(
+    raw *const u8,
+    size usize,
+    output *CencBlock,
+    capacity usize
+) isize {
+    // SAFETY: each box and the remaining output limit are checked before use.
+    unsafe {
+        var offset usize = 0
+        var count usize = 0
+        while size - offset >= 8 && count < capacity {
+            const box = raw + offset
+            const length = usize.From(readBig32(box))
+            if length < 8 || length > size - offset { break }
+            const added = psshBox(box, length, output + count, capacity - count)
+            count += added
+            offset += length
+        }
+        const result = isize.From(count) else { return -1 }
+        return result
+    }
+}
+
+/// Read the IDs from keyids JSON, a CENC box list or a WebM ID.
+/// SAFETY: raw and output hold the stated number of bytes and records.
+extern c fn ClearKeyIDs(
+    init *const u8,
+    initSize usize,
+    raw *const u8,
+    size usize,
+    output *CencBlock,
+    capacity usize
+) isize as fotone_ocdm_clearkey_ids {
+    const kind = match nativeText(init, initSize) {
+        Some(value): value
+        None: { return -1 }
+    }
+    if text.Equal(kind, "cenc") return psshKeyIDs(raw, size, output, capacity)
+    if text.Equal(kind, "keyids") return jsonKeyIDs(raw, size, output, capacity)
+    if !text.Equal(kind, "webm") || size != 16 || capacity == 0 { return -1 }
+    // SAFETY: one complete ID and one writable slot are available.
+    unsafe { *output = readBlock(raw, 16) }
+    1
+}
+
+fn appendKeyIDs(
+    &builder text.Builder,
+    keys *const CencBlock,
+    count usize
+) bool {
+    // SAFETY: keys points to count packed 16-byte identifiers.
+    unsafe {
+        const raw = pointerCast<*const u8>(keys)
+        var index usize = 0
+        while index < count {
+            const input = bytes.CopyFromRaw(raw + index * 16, 16) else {
+                return false
+            }
+            const encoded = bytes.EncodeBase64URL(input) else { return false }
+            const prefix = if index == 0 { "\"" } else { ",\"" }
+            const written = builder.Write(prefix + encoded + "\"") else {
+                return false
+            }
+            if !written return false
+            index += 1
+        }
+        return true
+    }
+}
+
+/// Write the compact ClearKey challenge into the caller's buffer.
+/// SAFETY: keys and output are valid for their stated counts.
+extern c fn ClearKeyChallenge(
+    keys *const CencBlock,
+    count usize,
+    persistent bool,
+    output *u8,
+    capacity usize
+) isize as fotone_ocdm_clearkey_request {
+    var builder = text.NewBuilder()
+    const opened = builder.Write("{\"kids\":[") else { return -1 }
+    if !opened return -1
+    if !appendKeyIDs(&builder, keys, count) return -1
+    const ending = if persistent { "persistent-license" } else { "temporary" }
+    const closed = builder.Write("],\"type\":\"" + ending + "\"}") else {
+        return -1
+    }
+    if !closed return -1
+    const result = builder.Finish() else { return -1 }
+    const payload = bytes.FromText(result)
+    // SAFETY: CopyToRaw checks capacity before writing the caller's buffer.
+    unsafe { payload.CopyToRaw(output, u64.From(capacity)) else { return -1 } }
+    const written = payload.Len() else { return -1 }
+    const length = isize.From(written) else { return -1 }
+    length
+}

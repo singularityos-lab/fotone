@@ -1,0 +1,169 @@
+package fotone.hooks
+
+fn mediaClient(raw *void) *MediaClient {
+    // SAFETY: the C caller passes the live handle published by OpenMedia.
+    unsafe { return pointerCast<*MediaClient>(raw) }
+}
+
+/// Test whether the media daemon accepts a local connection.
+extern c fn MediaAvailable() i32 as fotone_media_available {
+    const fd = ConnectMediaSocket()
+    if fd < 0 { return 0 }
+    closeMediaDescriptor(fd)
+    1
+}
+
+fn setMediaEvents(&client MediaClient, events MediaEvents) void {
+    client.Events = events
+}
+
+fn openMediaClient(fd i32, events *const MediaEvents) *MediaClient {
+    // SAFETY: events borrows the complete callback table during open.
+    unsafe {
+        const storage = allocateMedia(1, sizeOf<MediaClient>())
+        if isNull(storage) {
+            closeMediaDescriptor(fd)
+            return null<*MediaClient>()
+        }
+        const client = pointerCast<*MediaClient>(storage)
+        (*client).Fd = fd
+        initMediaLock(client)
+        const buffer = reserve(65536)
+        if isNull(buffer) {
+            releaseMediaClient(client)
+            return null<*MediaClient>()
+        }
+        (*client).Buffer = pointerCast<*u8>(buffer)
+        const handlers = *events
+        setMediaEvents(&(*client), handlers)
+        return client
+    }
+}
+
+fn startMediaClient(client *MediaClient, size u64) bool {
+    // SAFETY: the unstarted client owns its descriptor and thread slot.
+    unsafe {
+        if !sendMediaPlay((*client).Fd, size) { return false }
+        return startMediaThread(mediaThreadSlot(client), null<*void>(),
+            runMediaReader, client) == 0
+    }
+}
+
+/// Open a media client and launch its reader.
+/// SAFETY: events borrows a readable callback table for this call.
+extern c fn OpenMedia(size u64, events *const void) *void
+as fotone_media_open {
+    // SAFETY: a failed open does not publish an allocated handle.
+    unsafe {
+        const fd = ConnectMediaSocket()
+        if fd < 0 { return null<*void>() }
+        const callbacks = pointerCast<*const MediaEvents>(events)
+        const client = openMediaClient(fd, callbacks)
+        if isNull(client) { return client }
+        if startMediaClient(client, size) { return client }
+        releaseMediaClient(client)
+        return null<*void>()
+    }
+}
+
+/// Feed bytes to the buffered download and satisfy any pending request.
+/// SAFETY: client is live and data borrows length readable bytes.
+extern c fn FeedMedia(
+    raw *void,
+    offset u64,
+    data *const u8,
+    length usize
+) i32 as fotone_media_feed {
+    const client = mediaClient(raw)
+    lockHookState(client)
+    // SAFETY: the stream and wanted offset are protected by the lock.
+    unsafe {
+        const fed = FeedMediaStream(&(*client).Stream, offset, data, length)
+        const restart = fed == 0 && transitionMediaRequest(client)
+        const wanted = (*client).Need.Offset
+        unlockHookState(client)
+        notifyMediaRestart(client, restart, wanted)
+        if fed == 2 { return 0 }
+        return 1
+    }
+}
+
+fn markMediaEnd(&stream MediaStream, offset u64) void {
+    if offset == stream.Start + u64.From(stream.Length) {
+        stream.End = offset
+        stream.EndKnown = true
+    }
+}
+
+/// Mark the download complete at an offset.
+/// SAFETY: client remains live throughout finish.
+extern c fn FinishMedia(raw *void, offset u64) void
+as fotone_media_finish {
+    const client = mediaClient(raw)
+    lockHookState(client)
+    // SAFETY: both the stream and the pending request are locked.
+    unsafe {
+        markMediaEnd(&(*client).Stream, offset)
+        const restart = transitionMediaRequest(client)
+        const wanted = (*client).Need.Offset
+        unlockHookState(client)
+        notifyMediaRestart(client, restart, wanted)
+    }
+}
+
+/// Send a control message to the media daemon.
+/// SAFETY: client owns a live socket until this call returns.
+extern c fn ControlMedia(raw *void, op u32, value f64) void
+as fotone_media_control {
+    const client = mediaClient(raw)
+    // SAFETY: the caller retains ownership of the client.
+    unsafe { sendMediaControl((*client).Fd, op, value) }
+}
+
+fn copyCurrentFrame(
+    client *MediaClient,
+    copy extern c fn(*void, *const u8, u32, u32, u32, u64) void,
+    context *void
+) i32 {
+    // SAFETY: the frame and caps remain locked while bytes are borrowed.
+    unsafe {
+        const width = (*client).Width
+        const height = (*client).Height
+        const frame = (*client).Shown
+        if isNull(frame.Data) || width == 0 || width > 1073741823 { return 0 }
+        const stride = width * 4
+        if u64.From(stride) * u64.From(height) > u64.From(frame.Length) {
+            return 0
+        }
+        copy(context, frame.Data, width, height, stride, frame.Pts)
+        return 1
+    }
+}
+
+/// Borrow the current BGRA frame through the caller's copy callback.
+/// SAFETY: client and callback context remain live throughout this call.
+extern c fn ReadMediaFrame(
+    raw *void,
+    copy extern c fn(*void, *const u8, u32, u32, u32, u64) void,
+    context *void
+) i32 as fotone_media_frame {
+    const client = mediaClient(raw)
+    lockHookState(client)
+    const result = copyCurrentFrame(client, copy, context)
+    unlockHookState(client)
+    result
+}
+
+/// Stop the reader and release the media client.
+/// SAFETY: the caller owns the client and no concurrent calls are pending.
+extern c fn CloseMedia(raw *void) void as fotone_media_close {
+    const client = mediaClient(raw)
+    // SAFETY: the caller exclusively owns the close sequence.
+    unsafe {
+        discard stopMediaSocket((*client).Fd, 2)
+        discard joinMediaThread((*client).Thread, null<*void>())
+        disposeMediaFrames(client)
+        DisposeMediaStream(&(*client).Stream)
+        releaseMediaClient(client)
+    }
+}

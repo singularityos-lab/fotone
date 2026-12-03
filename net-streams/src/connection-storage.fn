@@ -1,0 +1,213 @@
+package fotone.streams
+
+/// Storage owned by the HTTP/3 worker for one live connection.
+@layout(c)
+struct ConnectionStorage {
+    /// NUL-terminated host name owned by the connection.
+    Host *u8
+    /// UDP socket and its endpoint references.
+    Socket SocketState
+    /// Linux sockaddr_storage for the local endpoint.
+    Local [16]u64
+    /// Linux sockaddr_storage for the peer endpoint.
+    Remote [16]u64
+    /// Native QUIC path borrowing the endpoint addresses.
+    Path QuicPath
+    /// Native QUIC transport.
+    Quic *void
+    /// Native HTTP/3 transport.
+    Http3 *void
+    /// TLS credentials and session.
+    Tls TlsState
+    /// Callback reference passed through GnuTLS.
+    Reference QuicCryptoRef
+    /// Receive buffer reused by every datagram.
+    Packet PacketBuffer
+    /// Request queue and active stream state.
+    Streams StreamState
+    /// Monotonic time when the connection started.
+    Start u64
+    /// Elapsed time until the handshake completed.
+    Handshake u64
+}
+
+fn allocateConnection() usize {
+    transportHandle(allocateZeroed(1, sizeOf<ConnectionStorage>()))
+}
+
+fn allocateHost(length usize) *u8 {
+    // SAFETY: malloc returns an untyped byte allocation or null.
+    unsafe { return pointerCast<*u8>(allocateNative(length)) }
+}
+
+fn populateConnection(
+    &storage ConnectionStorage,
+    data *u8,
+    host *u8,
+    length usize,
+    port u16,
+    start u64
+) void {
+    // SAFETY: data covers the aligned native fields in the same allocation.
+    unsafe {
+        storage.Host = host
+        storage.Socket = SocketState {
+            Fd = -1 LocalLength = 128 RemoteLength = 0 Port = port
+            Local = data + offsetOf<ConnectionStorage>("Local")
+            Remote = data + offsetOf<ConnectionStorage>("Remote")
+        }
+        storage.Tls = TlsState {
+            Credentials = TlsHandle { Value = null<*void>() }
+            Session = TlsHandle { Value = null<*void>() }
+            Name = host Length = length
+        }
+        storage.Reference = QuicCryptoRef {
+            GetConnection = CryptoConnection User = data
+        }
+        storage.Start = start
+    }
+}
+
+fn prepareConnection(conn usize, host *u8, length usize, port u16, start u64)
+void {
+    // SAFETY: conn owns zeroed storage and host is its new allocation.
+    unsafe {
+        const data = pointerCast<*u8>(transportAddress(conn))
+        const storage = pointerCast<*ConnectionStorage>(data)
+        populateConnection(&(*storage), data, host, length, port, start)
+    }
+}
+
+fn releaseHost(conn usize) void {
+    // SAFETY: the connection still owns its host allocation.
+    unsafe {
+        const storage = pointerCast<*ConnectionStorage>(transportAddress(conn))
+        freeNative((*storage).Host)
+    }
+}
+
+fn releaseConnection(conn usize) void {
+    // SAFETY: the worker has released all connection resources.
+    unsafe { freeNative(transportAddress(conn)) }
+}
+
+/// Borrow the socket state held by the connection.
+extern c fn connectionSocket(conn usize) *SocketState
+as fotone_conn_socket {
+    // SAFETY: the aligned field belongs to the live connection.
+    unsafe {
+        const data = pointerCast<*u8>(transportAddress(conn))
+        return pointerCast<*SocketState>(
+            data + offsetOf<ConnectionStorage>("Socket"))
+    }
+}
+
+/// Borrow the TLS state held by the connection.
+extern c fn tlsState(conn usize) *TlsState as fotone_conn_tls_state {
+    // SAFETY: the aligned field belongs to the live connection.
+    unsafe {
+        const data = pointerCast<*u8>(transportAddress(conn))
+        return pointerCast<*TlsState>(
+            data + offsetOf<ConnectionStorage>("Tls"))
+    }
+}
+
+/// Borrow the native TLS reference for the lifetime of the TLS session.
+extern c fn tlsReference(conn usize) *void as fotone_conn_tls_reference {
+    // SAFETY: the aligned field belongs to the live connection.
+    unsafe {
+        const data = pointerCast<*u8>(transportAddress(conn))
+        return data + offsetOf<ConnectionStorage>("Reference")
+    }
+}
+
+/// Borrow the path supplied when creating the native QUIC connection.
+extern c fn connectionPath(conn usize) *void as fotone_packet_path {
+    // SAFETY: the aligned path belongs to the live connection.
+    unsafe {
+        const data = pointerCast<*u8>(transportAddress(conn))
+        return data + offsetOf<ConnectionStorage>("Path")
+    }
+}
+
+/// Return the location of the native QUIC pointer.
+extern c fn quicSlot(conn usize) *void as fotone_conn_quic_slot {
+    // SAFETY: the native constructor writes the aligned pointer slot.
+    unsafe {
+        const data = pointerCast<*u8>(transportAddress(conn))
+        return data + offsetOf<ConnectionStorage>("Quic")
+    }
+}
+
+/// Return the location of the native HTTP/3 pointer.
+extern c fn http3Slot(conn usize) *void as fotone_conn_http3_slot {
+    // SAFETY: the native constructor writes the aligned pointer slot.
+    unsafe {
+        const data = pointerCast<*u8>(transportAddress(conn))
+        return data + offsetOf<ConnectionStorage>("Http3")
+    }
+}
+
+/// Borrow the packet receive buffer slot held by the connection.
+extern c fn packetBuffer(conn usize) *PacketBuffer
+as fotone_packet_buffer_slot {
+    // SAFETY: the aligned field belongs to the live connection.
+    unsafe {
+        const data = pointerCast<*u8>(transportAddress(conn))
+        return pointerCast<*PacketBuffer>(
+            data + offsetOf<ConnectionStorage>("Packet"))
+    }
+}
+
+/// Read the native QUIC transport, which can be null during initialization.
+extern c fn quicTransport(conn usize) *void as fotone_stream_quic_transport {
+    // SAFETY: the worker keeps the connection live through this call.
+    unsafe {
+        const storage = pointerCast<*ConnectionStorage>(transportAddress(conn))
+        return (*storage).Quic
+    }
+}
+
+/// Read the native HTTP/3 transport, which can be null before the handshake.
+extern c fn http3Transport(conn usize) *void as fotone_stream_http3_transport {
+    // SAFETY: the worker keeps the connection live through this call.
+    unsafe {
+        const storage = pointerCast<*ConnectionStorage>(transportAddress(conn))
+        return (*storage).Http3
+    }
+}
+
+/// Borrow the worker's request queue and stream state.
+extern c fn connectionStreams(conn usize) *StreamState
+as fotone_stream_state {
+    // SAFETY: the aligned field belongs to the live connection.
+    unsafe {
+        const data = pointerCast<*u8>(transportAddress(conn))
+        return pointerCast<*StreamState>(
+            data + offsetOf<ConnectionStorage>("Streams"))
+    }
+}
+
+fn handshakeStart(conn usize) u64 {
+    // SAFETY: the worker keeps the connection live through this call.
+    unsafe {
+        const storage = pointerCast<*ConnectionStorage>(transportAddress(conn))
+        return (*storage).Start
+    }
+}
+
+fn setHandshakeTime(conn usize, duration u64) void {
+    // SAFETY: the worker owns the connection and updates its handshake time.
+    unsafe {
+        const storage = pointerCast<*ConnectionStorage>(transportAddress(conn))
+        (*storage).Handshake = duration
+    }
+}
+
+fn handshakeDuration(conn usize) u64 {
+    // SAFETY: the worker keeps the connection live through this call.
+    unsafe {
+        const storage = pointerCast<*ConnectionStorage>(transportAddress(conn))
+        return (*storage).Handshake
+    }
+}

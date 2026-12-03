@@ -1,0 +1,500 @@
+package fotone.webgpu
+
+/// Pending or dispatched WebKit error callback.
+@layout(c)
+struct GPUError {
+    /// Event instance retained by a pending scope request.
+    Instance *void
+    /// Optional WebKit callback.
+    Callback *void
+    /// WebKit callback data.
+    Data *void
+    /// Mapped WebKit error type.
+    Kind u32
+    /// Owned null-terminated diagnostic.
+    Message *u8
+    /// Owned next item in a device queue.
+    Next *void
+}
+
+/// Dispatched WebKit device-lost notification.
+@layout(c)
+struct GPULost {
+    /// Retained optional device-lost block.
+    Block *void
+    /// Optional device-lost callback.
+    Callback *void
+    /// WebKit callback context.
+    Data *void
+    /// Mapped WebKit device-lost reason.
+    Reason u32
+    /// Owned null-terminated diagnostic.
+    Message *u8
+}
+
+/// Error callback replies delivered after updating device state.
+struct ErrorReplies {
+    /// Compensating reply for the previous one-shot callback.
+    Previous *void
+    /// Oldest queued error for the new callback.
+    Pending *void
+}
+
+extern c fn nativePopErrorScope(proc *void, device *void, request *void)
+    void as fotone_webgpu_native_pop_scope
+
+fn mappedDeviceError(kind u32) u32 {
+    if kind >= 1 && kind <= 4 { return kind - 1 }
+    4
+}
+
+fn newDeviceError(callback *void, data *void, kind u32, message *u8) *GPUError {
+    // SAFETY: the freshly allocated payload owns the copied diagnostic.
+    unsafe {
+        const raw = pointerCast<*GPUError>(allocateZeroed(sizeOf<GPUError>()))
+        *raw = GPUError {
+            Instance = null<*void>() Callback = callback Data = data
+            Kind = kind Message = message Next = null<*void>()
+        }
+        return raw
+    }
+}
+
+extern c fn deliverDeviceError(raw *void) void
+    as fotone_webgpu_deliver_device_error {
+    // SAFETY: the live error payload owns the diagnostic.
+    unsafe {
+        const value = *pointerCast<*GPUError>(raw)
+        if isNull(value.Callback) { return }
+        const callback = pointerCast<extern c fn(
+            u32, *const u8, *void
+        ) void>(value.Callback)
+        var message *const u8 = value.Message
+        if isNull(message) { message = cString("") }
+        callback(value.Kind, message, value.Data)
+    }
+}
+
+extern c fn disposeDeviceError(raw *void) void
+    as fotone_webgpu_dispose_device_error {
+    // SAFETY: the payload owns the diagnostic and its record.
+    unsafe {
+        releaseBlock((*pointerCast<*GPUError>(raw)).Message)
+        drop(raw)
+    }
+}
+
+fn releaseErrorQueue(head *void) void {
+    // SAFETY: device disposal owns all remaining linked queue entries.
+    unsafe {
+        var item = head
+        while !isNull(item) {
+            const next = (*pointerCast<*GPUError>(item)).Next
+            disposeDeviceError(item)
+            item = next
+        }
+    }
+}
+
+fn sendDeviceError(instance *GPUInstance, raw *void) void {
+    if isNull(raw) { return }
+    // SAFETY: the scheduler takes ownership of the live payload.
+    unsafe {
+        deliverGPU(InstanceSchedule(instance), raw,
+            deliverDeviceError, disposeDeviceError)
+    }
+}
+
+fn acceptNativeError(
+    &device GPUDevice,
+    kind u32,
+    text *const u8,
+    length usize
+) *void {
+    // SAFETY: the device owns the queue, serialized by its mutex.
+    unsafe {
+        const none = null<*void>()
+        lockMutex(&device.Lock)
+        if device.Paused || device.Dying {
+            unlockMutex(&device.Lock)
+            return none
+        }
+        const mapped = mappedDeviceError(kind)
+        const message = copyNativeMessage(text, length)
+        if !isNull(device.ErrorCallback) {
+            const done = newDeviceError(device.ErrorCallback, device.ErrorData,
+                mapped, message)
+            device.ErrorCallback = none
+            unlockMutex(&device.Lock)
+            return done
+        }
+        if device.ErrorCount >= 16 {
+            unlockMutex(&device.Lock)
+            releaseBlock(message)
+            return none
+        }
+        const pending = newDeviceError(none, none, mapped, message)
+        if isNull(device.ErrorTail) {
+            device.ErrorHead = pending
+        } else {
+            const tail = pointerCast<*GPUError>(device.ErrorTail)
+            (*tail).Next = pending
+        }
+        device.ErrorTail = pending
+        device.ErrorCount += 1
+        unlockMutex(&device.Lock)
+        return none
+    }
+}
+
+/// Handle a native uncaptured device error.
+/// SAFETY: Dawn keeps the device and diagnostic live for this callback.
+extern c fn NativeUncapturedError(
+    kind u32,
+    text *const u8,
+    length usize,
+    device *GPUDevice
+) void as fotone_webgpu_native_uncaptured_error {
+    // SAFETY: the callback borrows the device's retained event instance.
+    unsafe {
+        const instance = pointerCast<*GPUInstance>((*device).Instance)
+        const ready = acceptNativeError(&(*device), kind, text, length)
+        sendDeviceError(instance, ready)
+    }
+}
+
+fn assignErrorCallback(&entry GPUError, callback *void, data *void) void {
+    // SAFETY: the queue owns this record under the device mutex.
+    unsafe {
+        entry.Callback = callback
+        entry.Data = data
+        entry.Next = null<*void>()
+    }
+}
+
+fn takePendingError(
+    &device GPUDevice,
+    callback *void,
+    data *void
+) *void {
+    // SAFETY: caller holds device.Lock while reading or updating the queue.
+    unsafe {
+        const none = null<*void>()
+        if isNull(callback) { return none }
+        const pending = device.ErrorHead
+        if isNull(pending) {
+            device.ErrorCallback = callback
+            device.ErrorData = data
+            return none
+        }
+        const entry = pointerCast<*GPUError>(pending)
+        device.ErrorHead = (*entry).Next
+        if isNull(device.ErrorHead) { device.ErrorTail = none }
+        device.ErrorCount -= 1
+        assignErrorCallback(&(*entry), callback, data)
+        return pending
+    }
+}
+
+fn registerDeviceError(
+    &device GPUDevice,
+    callback *void,
+    data *void
+) ErrorReplies {
+    // SAFETY: modify the old callback and pending queue under device lock.
+    unsafe {
+        const none = null<*void>()
+        lockMutex(&device.Lock)
+        var previous = none
+        if !isNull(device.ErrorCallback) {
+            previous = newDeviceError(device.ErrorCallback, device.ErrorData,
+                0, null<*u8>())
+            device.ErrorCallback = none
+        }
+        const pending = takePendingError(&device, callback, data)
+        unlockMutex(&device.Lock)
+        return ErrorReplies { Previous = previous Pending = pending }
+    }
+}
+
+/// Register a one-shot uncaptured error callback.
+/// SAFETY: device remains live through registration and pending delivery.
+extern c fn DeviceSetErrorCallback(
+    device *GPUDevice,
+    callback *void,
+    data *void
+) void as wgpuDeviceSetUncapturedErrorCallback {
+    // SAFETY: either synchronous response may release the device facade.
+    unsafe {
+        const instance = pointerCast<*GPUInstance>((*device).Instance)
+        InstanceRef(instance)
+        const tasks = registerDeviceError(&(*device), callback, data)
+        sendDeviceError(instance, tasks.Previous)
+        sendDeviceError(instance, tasks.Pending)
+        InstanceRelease(instance)
+    }
+}
+
+/// Clear the one-shot uncaptured error callback.
+/// SAFETY: device remains live through registration and pending delivery.
+extern c fn DeviceClearErrorCallback(device *GPUDevice)
+    void as wgpuDeviceClearUncapturedErrorCallback {
+    // SAFETY: null callback and context clear registration.
+    unsafe { DeviceSetErrorCallback(device, null<*void>(), null<*void>()) }
+}
+
+fn pauseDeviceError(&device GPUDevice, enabled bool) void {
+    // SAFETY: paused status is shared with the native error callback.
+    unsafe {
+        lockMutex(&device.Lock)
+        device.Paused = enabled
+        unlockMutex(&device.Lock)
+    }
+}
+
+/// Pause or resume delivery of uncaptured native errors.
+/// SAFETY: device is a live facade reference.
+extern c fn DevicePauseErrorReporting(device *GPUDevice, enabled u32)
+    void as wgpuDevicePauseErrorReporting {
+    // SAFETY: device is writable while held by the caller.
+    unsafe { pauseDeviceError(&(*device), enabled != 0) }
+}
+
+/// Push a Dawn error scope using the mapped WebKit filter.
+/// SAFETY: the device facade is retained.
+extern c fn DevicePushErrorScope(device *void, filter u32)
+    void as wgpuDevicePushErrorScope {
+    // SAFETY: the native entry point is called with its pinned ABI.
+    unsafe {
+        const name = cString("wgpuDevicePushErrorScope")
+        const push = pointerCast<extern c fn(*void, u32) void>(
+            requiredBufferSymbol(name)
+        )
+        push(bufferNativeDevice(device), errorFilterToDawn(filter))
+    }
+}
+
+/// Pop a native error scope and asynchronously dispatch the result.
+/// SAFETY: the device facade is retained while registering the native request.
+extern c fn DevicePopErrorScope(device *void, callback *void, data *void)
+    void as wgpuDevicePopErrorScope {
+    // SAFETY: the asynchronous request retains its event instance.
+    unsafe {
+        const instance = bufferInstance(device)
+        const raw = newDeviceError(callback, data, 4, null<*u8>())
+        (*raw).Instance = instance
+        InstanceRef(instance)
+        InstanceBegin(instance)
+        const name = cString("wgpuDevicePopErrorScope")
+        nativePopErrorScope(requiredBufferSymbol(name),
+            bufferNativeDevice(device), raw)
+    }
+}
+
+fn setScopeError(&entry GPUError, kind u32, text *const u8, length usize) void {
+    entry.Kind = kind
+    entry.Message = copyNativeMessage(text, length)
+}
+
+/// Process the only response to a Dawn error scope request.
+/// SAFETY: raw is the retained callback context and the diagnostic is borrowed.
+extern c fn NativeScopePopped(
+    status u32,
+    kind u32,
+    text *const u8,
+    length usize,
+    raw *GPUError
+) void as fotone_webgpu_native_scope_popped {
+    // SAFETY: the event instance stays live through completion.
+    unsafe {
+        const instance = pointerCast<*GPUInstance>((*raw).Instance)
+        const mapped u32 = if status == 1 { mappedDeviceError(kind) } else { 4 }
+        setScopeError(&(*raw), mapped, text, length)
+        sendDeviceError(instance, raw)
+        InstanceEnd(instance)
+        InstanceRelease(instance)
+    }
+}
+
+extern c fn deliverDeviceLost(raw *void) void
+    as fotone_webgpu_deliver_device_lost {
+    // SAFETY: the live payload owns the invocation block and message.
+    unsafe {
+        const value = *pointerCast<*GPULost>(raw)
+        var message *const u8 = value.Message
+        if isNull(message) { message = cString("") }
+        if !isNull(value.Block) {
+            const block = pointerCast<*BlockLiteral>(value.Block)
+            const invoke = pointerCast<extern c fn(
+                *void, u32, *const u8
+            ) void>((*block).Invoke)
+            invoke(value.Block, value.Reason, message)
+        }
+        if !isNull(value.Callback) {
+            const callback = pointerCast<extern c fn(
+                u32, *const u8, *void
+            ) void>(value.Callback)
+            callback(value.Reason, message, value.Data)
+        }
+    }
+}
+
+extern c fn disposeDeviceLost(raw *void) void
+    as fotone_webgpu_dispose_device_lost {
+    // SAFETY: payload disposal owns its copied block and diagnostic.
+    unsafe {
+        const value = *pointerCast<*GPULost>(raw)
+        BlockRelease(value.Block)
+        releaseBlock(value.Message)
+        releaseBlock(raw)
+    }
+}
+
+fn takeLostNotification(&device GPUDevice) *void {
+    // SAFETY: caller holds device.Lock and transfers its registered callbacks.
+    unsafe {
+        const none = null<*void>()
+        if !device.Lost { return none }
+        if isNull(device.LostBlock) && isNull(device.LostCallback) {
+            return none
+        }
+        const raw = allocateBlock(sizeOf<GPULost>())
+        if isNull(raw) { return raw }
+        *pointerCast<*GPULost>(raw) = GPULost {
+            Block = device.LostBlock Callback = device.LostCallback
+            Data = device.LostData Reason = device.LostReason
+            Message = copyNativeMessage(
+                device.LostMessage, 18446744073709551615
+            )
+        }
+        device.LostBlock = none
+        device.LostCallback = none
+        device.LostData = none
+        return raw
+    }
+}
+
+fn recordDeviceLoss(
+    &device GPUDevice,
+    reason u32,
+    text *const u8,
+    length usize
+) *void {
+    // SAFETY: native callback state is shared under the device mutex.
+    unsafe {
+        lockMutex(&device.Lock)
+        if device.Dying || device.Lost {
+            unlockMutex(&device.Lock)
+            return null<*void>()
+        }
+        device.Lost = true
+        device.LostReason = if reason == 2 { 1 } else { 0 }
+        device.LostMessage = copyNativeMessage(text, length)
+        const result = takeLostNotification(&device)
+        unlockMutex(&device.Lock)
+        return result
+    }
+}
+
+fn sendDeviceLost(instance *GPUInstance, raw *void) void {
+    if isNull(raw) { return }
+    // SAFETY: the scheduler takes ownership of the completion payload.
+    unsafe {
+        deliverGPU(InstanceSchedule(instance), raw,
+            deliverDeviceLost, disposeDeviceLost)
+    }
+}
+
+/// Receive Dawn's single native device-lost notification.
+/// SAFETY: the native device-lost registration retains the device state.
+extern c fn NativeDeviceLost(
+    reason u32,
+    text *const u8,
+    length usize,
+    device *GPUDevice
+) void as fotone_webgpu_native_device_lost {
+    // SAFETY: the native registration keeps the device alive until drop.
+    unsafe {
+        const instance = pointerCast<*GPUInstance>((*device).Instance)
+        const ready = recordDeviceLoss(&(*device), reason, text, length)
+        sendDeviceLost(instance, ready)
+        dropDevice(device)
+    }
+}
+
+fn registerDeviceLost(
+    &device GPUDevice,
+    callback *void,
+    data *void
+) *void {
+    // SAFETY: update callback state before handing off any pending loss.
+    unsafe {
+        lockMutex(&device.Lock)
+        device.LostCallback = callback
+        device.LostData = data
+        const ready = takeLostNotification(&device)
+        unlockMutex(&device.Lock)
+        return ready
+    }
+}
+
+/// Register the WebKit device-lost function.
+/// SAFETY: device is a live facade reference.
+extern c fn DeviceSetLostCallback(
+    device *GPUDevice,
+    callback *void,
+    data *void
+) void as wgpuDeviceSetDeviceLostCallback {
+    // SAFETY: the device retains its event instance through callback delivery.
+    unsafe {
+        const instance = pointerCast<*GPUInstance>((*device).Instance)
+        sendDeviceLost(instance, registerDeviceLost(&(*device), callback, data))
+    }
+}
+
+fn registerLostBlock(&device GPUDevice, source *void) *void {
+    // SAFETY: block ownership and pending callback state change together.
+    unsafe {
+        const block = BlockCopy(source)
+        lockMutex(&device.Lock)
+        const previous = device.LostBlock
+        device.LostBlock = block
+        const ready = takeLostNotification(&device)
+        unlockMutex(&device.Lock)
+        BlockRelease(previous)
+        return ready
+    }
+}
+
+/// Register the WebKit device-lost closure block.
+/// SAFETY: device and optional closure block are live.
+extern c fn DeviceSetLostBlock(device *GPUDevice, block *void)
+    void as wgpuDeviceSetDeviceLostCallbackWithBlock {
+    // SAFETY: the scheduler borrows the device's retained event instance.
+    unsafe {
+        const instance = pointerCast<*GPUInstance>((*device).Instance)
+        sendDeviceLost(instance, registerLostBlock(&(*device), block))
+    }
+}
+
+fn clearLostCallback(&device GPUDevice) void {
+    // SAFETY: release ownership of the registered block after unlocking.
+    unsafe {
+        const none = null<*void>()
+        lockMutex(&device.Lock)
+        const previous = device.LostBlock
+        device.LostBlock = none
+        device.LostCallback = none
+        device.LostData = none
+        unlockMutex(&device.Lock)
+        BlockRelease(previous)
+    }
+}
+
+/// Clear all registered WebKit device-lost callbacks.
+/// SAFETY: device is a live facade reference.
+extern c fn DeviceClearLostCallback(device *GPUDevice)
+    void as wgpuDeviceClearDeviceLostCallback {
+    // SAFETY: the device is writable while retained by the caller.
+    unsafe { clearLostCallback(&(*device)) }
+}

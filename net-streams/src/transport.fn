@@ -1,0 +1,221 @@
+package fotone.streams
+
+/// Length-delimited request data borrowed for the request lifetime.
+@layout(c)
+struct TransportBytes {
+    /// HTTP method.
+    Method *const u8
+    /// HTTP method length.
+    MethodLength usize
+    /// Request target.
+    Path *const u8
+    /// Request target length.
+    PathLength usize
+    /// NUL-delimited headers.
+    Headers *const u8
+    /// Header buffer length.
+    HeadersLength usize
+}
+
+/// C callbacks used by both the pool and command-line client.
+@layout(c)
+struct TransportSink {
+    /// Receive a header pair.
+    Header extern c fn(usize, *const u8, usize, *const u8, usize) void
+    /// Receive response bytes.
+    Data extern c fn(usize, *const u8, usize) void
+    /// Receive the terminal status.
+    Done extern c fn(usize, bool) void
+}
+
+/// Shared request layout used across the native QUIC boundary.
+@layout(c)
+struct TransportRequest {
+    /// Request byte ranges owned by the caller.
+    Bytes TransportBytes
+    /// Callback data.
+    Context usize
+    /// Callbacks copied from the caller.
+    Sink TransportSink
+    /// Assigned stream ID and terminal state.
+    State RequestState
+}
+
+/// Native word holding the bits of a request pointer.
+@layout(c)
+struct TransportWord {
+    /// Opaque request handle.
+    Value usize
+}
+
+extern c fn transportPointer(&word TransportWord) *void as g_atomic_pointer_get
+extern c fn transportWord(&word TransportWord, value *void)
+void as g_atomic_pointer_set
+
+fn transportHandle(address *void) usize {
+    var word = TransportWord { Value = 0 }
+    // SAFETY: the aligned local word stores the pointer representation.
+    unsafe { transportWord(&word, address) }
+    word.Value
+}
+
+fn transportAddress(handle usize) *void {
+    var word = TransportWord { Value = handle }
+    // SAFETY: the aligned word was built from a native pointer.
+    unsafe { return transportPointer(&word) }
+}
+
+/// Recover the native request pointer for the stream callbacks.
+extern c fn streamRequest(handle usize) *void as fotone_stream_request {
+    transportAddress(handle)
+}
+
+/// Borrow the stream state while the worker owns the request.
+extern c fn requestState(handle usize) *RequestState
+as fotone_stream_request_state {
+    // SAFETY: State is aligned within the live C-layout request.
+    unsafe {
+        const bytes = pointerCast<*u8>(streamRequest(handle))
+        return pointerCast<*RequestState>(
+            bytes + offsetOf<TransportRequest>("State"))
+    }
+}
+
+/// Deliver the terminal status while the stream holds the request.
+extern c fn notifyDone(handle usize, ok bool) void
+as fotone_stream_notify_done {
+    // SAFETY: the worker holds the request while invoking its callback.
+    unsafe {
+        const request = pointerCast<*TransportRequest>(streamRequest(handle))
+        const done = (*request).Sink.Done
+        done((*request).Context, ok)
+    }
+}
+
+/// Pass a borrowed header to the registered callback.
+/// SAFETY: the request is live and both strings are readable for this call.
+extern c fn sinkHeader(
+    raw *void,
+    name *const u8,
+    nameLength usize,
+    value *const u8,
+    valueLength usize
+) void as fotone_h3_sink_header {
+    // SAFETY: the stream keeps the request and both byte buffers live.
+    unsafe {
+        const request = pointerCast<*TransportRequest>(raw)
+        const receive = (*request).Sink.Header
+        receive((*request).Context, name, nameLength, value, valueLength)
+    }
+}
+
+/// Pass borrowed response bytes to the registered callback.
+/// SAFETY: raw is a live request and bytes spans length readable bytes.
+extern c fn sinkData(raw *void, bytes *const u8, length usize) void
+as fotone_h3_sink_data {
+    // SAFETY: the stream holds the request while the sink borrows the data.
+    unsafe {
+        const request = pointerCast<*TransportRequest>(raw)
+        const receive = (*request).Sink.Data
+        receive((*request).Context, bytes, length)
+    }
+}
+
+/// Complete the request associated with an HTTP/3 stream.
+/// SAFETY: conn and request are live handles owned by the current worker.
+extern c fn sinkFinish(conn *void, request *void, ok bool) void
+as fotone_h3_sink_finish {
+    FinishStream(transportHandle(conn), transportHandle(request), ok)
+}
+
+/// Open a pooled connection with native storage.
+/// SAFETY: host has length readable bytes through this call.
+extern c fn TransportOpen(host *const u8, length usize, port u16) usize
+as fotone_transport_open {
+    var handle usize = 0
+    discard OpenConnection(host, length, port, &handle)
+    handle
+}
+
+/// Read the live connection's UDP descriptor.
+extern c fn TransportFd(handle usize) i32 as fotone_transport_fd {
+    // SAFETY: the pool owns the connection throughout this call.
+    unsafe { return (*connectionSocket(handle)).Fd }
+}
+
+/// Compute the bounded delay before handling QUIC expiry.
+extern c fn TransportTimeout(handle usize, cap u64) i32
+as fotone_transport_timeout {
+    const current = clock()
+    const expiry = connectionExpiry(quicTransport(handle))
+    const delay = packetTimeout(expiry, current, cap) & 4294967295
+    if delay < 2147483648 {
+        const value = i32.From(delay) else { return 0 }
+        return value
+    }
+    const value = i32.From(delay - 2147483648) else { return 0 }
+    value - 2147483647 - 1
+}
+
+/// Process readable packets or an expiry tick.
+extern c fn TransportTick(handle usize, readable bool) bool
+as fotone_transport_tick {
+    TickPackets(handle, readable) == 0
+}
+
+/// Fail pending requests owned by the connection.
+extern c fn TransportFail(handle usize) void as fotone_transport_fail {
+    FailWaiting(handle)
+}
+
+/// Close and release a live connection.
+extern c fn TransportClose(handle usize) void as fotone_transport_close {
+    CloseConnection(handle)
+}
+
+/// Allocate request state and copy the callback table.
+/// SAFETY: input and callbacks are readable for this call. The byte buffers
+/// and callback context live through request completion and release.
+extern c fn TransportNewRequest(
+    bytes *const TransportBytes,
+    context usize,
+    sink *const TransportSink
+) usize as fotone_transport_request {
+    // SAFETY: the allocation is private until the complete request is returned.
+    unsafe {
+        const address = allocateNative(sizeOf<TransportRequest>())
+        if isNull(address) return 0
+        const request = pointerCast<*TransportRequest>(address)
+        *request = TransportRequest {
+            Bytes = *bytes Context = context Sink = *sink
+            State = RequestState { Id = -1 Finished = false }
+        }
+        return transportHandle(address)
+    }
+}
+
+/// Release request state after the pool drops the final reference.
+extern c fn TransportFreeRequest(handle usize) void
+as fotone_transport_request_free {
+    // SAFETY: the caller holds the last reference to the allocation.
+    unsafe { freeNative(streamRequest(handle)) }
+}
+
+/// Submit a live request on the connection.
+extern c fn TransportSubmit(handle usize, request usize) void
+as fotone_transport_submit {
+    SubmitStream(handle, request)
+}
+
+/// Cancel a live request, including requests queued before connection.
+extern c fn TransportCancel(handle usize, request usize) void
+as fotone_transport_cancel {
+    if handle == 0 { markFinished(request) }
+    else { CancelStream(handle, request) }
+}
+
+/// Report whether a request has reached its terminal state.
+extern c fn TransportFinished(request usize) bool
+as fotone_transport_finished {
+    finished(request)
+}

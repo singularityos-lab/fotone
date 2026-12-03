@@ -1,0 +1,240 @@
+package fotone.hooks
+
+fn vaBit(value bool) u32 {
+    if value { 1 } else { 0 }
+}
+
+fn vaSequenceFlags(&s VaSps) u32 {
+    s.Chroma | (vaBit(s.Gaps) << 3) | 16 | (vaBit(s.Direct) << 6) |
+        (vaBit(s.Level >= 31) << 7) | ((u32.From(s.FrameBits) - 4) << 8) |
+        (s.OrderType << 12) | ((u32.From(s.OrderBits) - 4) << 14) |
+        (vaBit(s.ZeroDeltas) << 18)
+}
+
+fn vaPictureFlags(&p VaPps, reference bool) u32 {
+    vaBit(p.Entropy) | (vaBit(p.Weighted) << 1) | (p.WeightedBi << 2) |
+        (vaBit(p.Transform) << 4) | (vaBit(p.Constrained) << 6) |
+        (vaBit(p.BottomOrder) << 7) | (vaBit(p.Deblocking) << 8) |
+        (vaBit(p.Redundant) << 9) | (vaBit(reference) << 10)
+}
+
+fn vaRecordSignedByte(record *u8, offset usize, value i32) bool {
+    if value < -128 || value > 127 return false
+    const raw = if value < 0 { value + 256 } else { value }
+    const byte = u8.From(raw) else { return false }
+    vaByte(record, offset, byte)
+    true
+}
+
+fn writeVaDecodedFrame(
+    output *u8,
+    frame VaDpbFrame,
+    id u32,
+    flags u32
+) void {
+    // SAFETY: field order counts occupy signed native words at these offsets.
+    unsafe {
+        vaWord(output, 0, frame.Surface)
+        vaWord(output, 4, id)
+        vaWord(output, 8, flags)
+        const top = pointerCast<*i32>(output + 12)
+        *top = frame.Top
+        const bottom = pointerCast<*i32>(output + 16)
+        *bottom = frame.Bottom
+    }
+}
+
+fn writeVaDecodedReference(output *u8, frame VaDpbFrame) void {
+    if frame.Surface == 4294967295 return
+    const id = if frame.Long { frame.Index } else { frame.Number }
+    const flags u32 = if frame.Long { 16 } else { 8 }
+    writeVaDecodedFrame(output, frame, id, flags)
+}
+
+fn writeVaPictureDimensions(output *u8, &s VaSps) bool {
+    const width = u16.From(s.Width - 1) else { return false }
+    const height = u16.From(s.Height - 1) else { return false }
+    const references = u8.From(s.References) else { return false }
+    vaHalf(output, 612, width)
+    vaHalf(output, 614, height)
+    vaByte(output, 618, references)
+    vaWord(output, 620, vaSequenceFlags(&s))
+    true
+}
+
+fn writeVaPictureControls(
+    output *u8,
+    &p VaPps,
+    frameNumber u32,
+    reference bool
+) bool {
+    const frame = u16.From(frameNumber) else { return false }
+    vaHalf(output, 636, frame)
+    vaWord(output, 632, vaPictureFlags(&p, reference))
+    vaRecordSignedByte(output, 628, p.InitialQp) &&
+        vaRecordSignedByte(output, 629, p.InitialQs) &&
+        vaRecordSignedByte(output, 630, p.ChromaQp) &&
+        vaRecordSignedByte(output, 631, p.SecondChromaQp)
+}
+
+/// Build the decoder's VA picture record from one parsed slice and its DPB.
+/// SAFETY: output borrows 672 aligned bytes; all inputs are live records.
+extern c fn VaDecodedPicture(
+    output *u8,
+    state *const void,
+    sequence *void,
+    picture *void,
+    header *const void,
+    current *const void
+) bool as fotone_vadec_picture_record {
+    // SAFETY: the C inputs have the private checked decoder layouts.
+    unsafe {
+        const d = pointerCast<*const VaDpb>(state)
+        const sps = pointerCast<*VaSps>(sequence)
+        const pps = pointerCast<*VaPps>(picture)
+        const h = pointerCast<*const VaSliceHead>(header)
+        const frame = pointerCast<*const VaDpbFrame>(current)
+        discard clearVaBytes(output, 0, 672)
+        writeVaDecodedFrame(output, *frame, (*h).Frame, 0)
+        if !writeVaPictureDimensions(output, &(*sps)) return false
+        if !writeVaPictureControls(output, &(*pps), (*h).Frame,
+            (*h).Reference != 0) { return false }
+        const references = output + 36
+        initializeVaReferences(references, 16)
+        var index usize = 0
+        while index < (*d).Count {
+            writeVaDecodedReference(references + 36 * index, (*d).Frames[index])
+            index += 1
+        }
+        return true
+    }
+}
+
+/// Initialize flat inverse quantization matrices.
+/// SAFETY: output borrows a writable 240-byte VA record.
+extern c fn VaDecodedMatrix(output *u8) void as fotone_vadec_matrix_record {
+    // SAFETY: the scaling lists occupy the first 224 bytes.
+    unsafe {
+        discard clearVaBytes(output, 16, 224)
+        discard clearVaBytes(output + 224, 0, 16)
+    }
+}
+
+/// Slice framing and reference storage supplied by the decoder.
+@layout(c)
+struct VaSliceRecordInput {
+    /// Decoded picture buffer.
+    State *const void
+    /// Parsed slice header.
+    Header *const void
+    /// Current picture.
+    Current *const void
+    /// Raw size of the slice NAL.
+    Length usize
+    /// Removed emulation prevention offsets.
+    Removed *const usize
+    /// Number of removed offsets.
+    RemovedCount usize
+    /// Native frame-number wrap modulus.
+    Maximum u32
+    /// Workspace for two lists and a temporary list, 34 entries each.
+    Scratch *void
+}
+
+fn writeVaSliceFraming(
+    output *u8,
+    &input VaSliceRecordInput,
+    &h VaSliceHead
+) bool {
+    const length = u32.From(input.Length) else { return false }
+    const bits = VaHeaderOffset(h.Bits, input.Removed, input.RemovedCount)
+    const offset = u16.From(bits) else { return false }
+    const first = u16.From(h.FirstMb) else { return false }
+    vaWord(output, 0, length)
+    vaHalf(output, 12, offset)
+    vaHalf(output, 14, first)
+    true
+}
+
+fn vaRecordByte(record *u8, offset usize, value u32) bool {
+    const byte = u8.From(value) else { return false }
+    vaByte(record, offset, byte)
+    true
+}
+
+fn writeVaSliceControls(output *u8, &h VaSliceHead) bool {
+    discard vaRecordByte(output, 17, vaBit(h.Direct))
+    vaRecordByte(output, 16, h.Kind) &&
+        vaRecordByte(output, 18, h.List0) &&
+        vaRecordByte(output, 19, h.List1) &&
+        vaRecordByte(output, 20, h.Cabac) &&
+        vaRecordSignedByte(output, 21, h.Qp) &&
+        vaRecordByte(output, 22, h.Deblock) &&
+        vaRecordSignedByte(output, 23, h.Alpha) &&
+        vaRecordSignedByte(output, 24, h.Beta)
+}
+
+fn writeVaSliceList(
+    output *u8,
+    list *VaDpbFrame,
+    &modify VaModifyInput
+) i32 {
+    const status = ModifyVaList(&modify)
+    if status != 0 return status
+    var index usize = 0
+    // SAFETY: the completed reference list exposes the requested active slots.
+    unsafe {
+        while index < modify.Active {
+            writeVaDecodedReference(output + index * 36, *(list + index))
+            index += 1
+        }
+    }
+    0
+}
+
+fn writeVaSliceLists(
+    output *u8,
+    &input VaSliceRecordInput,
+    header *const VaSliceHead
+) i32 {
+    // SAFETY: the private workspace holds three lists of 34 frames.
+    unsafe {
+        const left = pointerCast<*VaDpbFrame>(input.Scratch)
+        const right = left + 34
+        const work = right + 34
+        const current = pointerCast<*const VaDpbFrame>(input.Current)
+        const order = vaFrameOrder(*current)
+        const isB = (*header).Kind == 1
+        const count = InitVaLists(input.State, left, right, order, isB)
+        const raw = pointerCast<*const u8>(header)
+        const modifications = pointerCast<*const VaListEdit>(
+            raw + offsetOf<VaSliceHead>("Mods"))
+        var modify = VaModifyInput { State = input.State List = left
+            Length = count Active = usize.From((*header).List0) + 1
+            Mods = modifications ModCount = (*header).ModCount[0]
+            Current = (*header).Frame Maximum = input.Maximum Scratch = work }
+        const status = writeVaSliceList(output + 28, left, &modify)
+        if status != 0 || !isB return status
+        modify.List = right
+        modify.Active = usize.From((*header).List1) + 1
+        modify.Mods = modifications + 33
+        modify.ModCount = (*header).ModCount[1]
+        return writeVaSliceList(output + 1180, right, &modify)
+    }
+}
+
+/// Finish a VA slice record while retaining already parsed prediction weights.
+/// SAFETY: output borrows 3128 aligned bytes and input records are disjoint.
+extern c fn VaDecodedSlice(output *u8, &input VaSliceRecordInput) i32
+as fotone_vadec_slice_record {
+    // SAFETY: only the framing and reference prefix is initialized here.
+    unsafe {
+        const h = pointerCast<*VaSliceHead>(input.Header)
+        discard clearVaBytes(output, 0, 2332)
+        if !writeVaSliceFraming(output, &input, &(*h)) return -2
+        if !writeVaSliceControls(output, &(*h)) return -2
+        initializeVaReferences(output + 28, 64)
+        if (*h).Kind == 2 return 0
+        return writeVaSliceLists(output, &input, h)
+    }
+}

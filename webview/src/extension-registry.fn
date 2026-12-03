@@ -1,0 +1,477 @@
+package fotone.webview
+
+import std.text as text
+
+/// Extension data retained while its content and worker are registered.
+struct InstalledExtension {
+    /// Owned canonical path to the extension package.
+    Root *const u8
+    /// Owned deterministic extension identifier.
+    ID *const u8
+    /// Owned JavaScript world name.
+    World *const u8
+    /// Owned WebKit message handler name.
+    Handler *const u8
+    /// Owned detailed WebKit signal name.
+    Signal *const u8
+    /// Owned WebKit script and style collection.
+    Scripts *void
+    /// Owned active filter identifiers.
+    Rules *void
+    /// Owned storage state.
+    Storage *void
+    /// Optional owned background WebView.
+    Worker *void
+    /// Owned callback data for content scripts.
+    ContentPort *void
+    /// Owned callback data for the worker.
+    BackgroundPort *void
+}
+
+/// Process-wide extension registry on the WebKit UI thread.
+struct ExtensionRegistry {
+    /// Installed extensions in registration order.
+    Installed *void
+    /// Live content managers, held weakly.
+    Managers *void
+}
+
+extern c fn extensionCanonicalPath(
+    path *const u8,
+    relativeTo *const u8
+) *u8 as g_canonicalize_filename
+extern c fn extensionDigest(kind i32, path *const u8, size isize)
+*u8 as g_compute_checksum_for_string
+extern c fn extensionRemoveFast(list *PointerArray, item *void)
+i32 as g_ptr_array_remove_fast
+
+fn extensionAffix(
+    prefix *const u8,
+    name *const u8,
+    suffix *const u8
+) *const u8 {
+    // SAFETY: all three strings are copied before returning the GLib buffer.
+    unsafe {
+        const out = devtoolsString(prefix)
+        ruleRaw(out, name)
+        ruleRaw(out, suffix)
+        return pointerCast<*const u8>(devtoolsFreeString(out, 0))
+    }
+}
+
+/// Derive the Chrome-format ID from a canonical extension path.
+/// SAFETY: path is a NUL-terminated string; the caller owns the returned ID.
+extern c fn ExtensionID(path *const u8) *u8 as fotone_extension_id {
+    // SAFETY: the SHA-256 digest contains 64 ASCII hex characters.
+    unsafe {
+        const hash = extensionDigest(2, path, -1)
+        var index usize = 0
+        while index < 32 {
+            const hex = *(hash + index)
+            *(hash + index) = (hex + 49) if hex <= 57 else hex + 10
+            index += 1
+        }
+        *(hash + 32) = 0
+        return hash
+    }
+}
+
+fn extensionRegistry() *ExtensionRegistry {
+    // SAFETY: the registry is cached and used only on the UI thread.
+    unsafe {
+        const kind = ruleManagerType()
+        const key = authnKey(cString("fotone-installed-extensions"))
+        var state = pointerCast<*ExtensionRegistry>(permissionData(kind, key))
+        if isNull(state) {
+            state = pointerCast<*ExtensionRegistry>(
+                nativeAllocate(sizeOf<ExtensionRegistry>()))
+            *state = ExtensionRegistry {
+                Installed = pointerCast<*void>(ptrArrayNew())
+                Managers = pointerCast<*void>(ptrArrayNew())
+            }
+            permissionSetData(kind, key, pointerCast<*void>(state))
+        }
+        return state
+    }
+}
+
+fn extensionFind(list *PointerArray, id *const u8) *InstalledExtension {
+    // SAFETY: the installed array holds live extension records.
+    unsafe {
+        var index usize = 0
+        while index < ptrArrayLength(list) {
+            const entry = pointerCast<*InstalledExtension>(
+                ptrArrayAt(list, index))
+            if devtoolsCompare((*entry).ID, id) == 0 return entry
+            index += 1
+        }
+        return null<*InstalledExtension>()
+    }
+}
+
+fn updateExtensionManager(
+    extension *InstalledExtension,
+    manager *void,
+    attach bool
+) void {
+    // SAFETY: manager registrations borrow the port until detach.
+    unsafe {
+        const scripts = pointerCast<*PointerArray>((*extension).Scripts)
+        const port = (*extension).ContentPort
+        const world = (*extension).World
+        if attach {
+            if extensionConnectReply(manager, extension, port, world) {
+                UpdateExtensionContents(manager, scripts, true)
+            }
+        } else {
+            extensionRemoveSignal(manager, port)
+            extensionUnregisterReply(manager, (*extension).Handler, world)
+            UpdateExtensionContents(manager, scripts, false)
+        }
+    }
+}
+
+fn updateExtensionManagers(
+    extension *InstalledExtension,
+    managers *PointerArray,
+    attach bool
+) void {
+    var index usize = 0
+    while index < ptrArrayLength(managers) {
+        updateExtensionManager(extension, ptrArrayAt(managers, index), attach)
+        index += 1
+    }
+}
+
+/// Drop a manager's weak registration when GLib destroys it.
+/// SAFETY: data is the process-wide manager list.
+extern c fn ExtensionManagerGone(data *void, gone *void)
+void as fotone_extension_manager_gone {
+    // SAFETY: the manager is removed by pointer identity without dereferencing.
+    unsafe { discard ptrArrayRemove(pointerCast<*PointerArray>(data), gone) }
+}
+
+/// Attach all installed extensions to a newly created content manager.
+/// SAFETY: manager is live and is tracked without retaining it.
+extern c fn TrackExtensionManager(manager *void)
+void as fotone_extensions_track {
+    // SAFETY: all slots and manager weak callbacks are on the UI thread.
+    unsafe {
+        const state = extensionRegistry()
+        const managers = pointerCast<*PointerArray>((*state).Managers)
+        if ruleListFind(managers, manager, null<*void>()) != 0 return
+        ptrArrayAdd(managers, manager)
+        windowWeakRef(manager, ExtensionManagerGone,
+            pointerCast<*void>(managers))
+        const installed = pointerCast<*PointerArray>((*state).Installed)
+        var index usize = 0
+        while index < ptrArrayLength(installed) {
+            const entry = pointerCast<*InstalledExtension>(
+                ptrArrayAt(installed, index))
+            updateExtensionManager(entry, manager, true)
+            index += 1
+        }
+    }
+}
+
+fn newInstalledExtension(root *const u8, id *const u8) *InstalledExtension {
+    // SAFETY: the record takes ownership of root and its terminated ID.
+    unsafe {
+        const handler = extensionAffix(cString("fotoneExt_"), id, cString(""))
+        const extension = pointerCast<*InstalledExtension>(
+            nativeAllocate(sizeOf<InstalledExtension>()))
+        const empty = null<*void>()
+        *extension = InstalledExtension {
+            Root = root
+            ID = id
+            World = extensionAffix(cString("fotone-ext-"), id, cString(""))
+            Handler = handler
+            Signal = extensionAffix(
+                cString("script-message-with-reply-received::"),
+                handler, cString(""))
+            Scripts = empty
+            Rules = empty
+            Storage = empty
+            Worker = empty
+            ContentPort = empty
+            BackgroundPort = empty
+        }
+        return extension
+    }
+}
+
+fn releaseExtensionViews(extension *InstalledExtension) void {
+    // SAFETY: all pointers are owned or NULL if setup did not reach that step.
+    unsafe {
+        const rules = (*extension).Rules
+        if !isNull(rules) {
+            FreeExtensionRules(pointerCast<*PointerArray>(rules))
+        }
+        extensionStopWorker(extension)
+        const scripts = (*extension).Scripts
+        if !isNull(scripts) {
+            FreeExtensionContents(pointerCast<*PointerArray>(scripts))
+        }
+        const storage = (*extension).Storage
+        if !isNull(storage) {
+            CloseExtensionStorage(pointerCast<*ExtensionStorage>(storage))
+        }
+    }
+}
+
+fn releaseInstalledExtension(extension *InstalledExtension) void {
+    releaseExtensionViews(extension)
+    // SAFETY: sites and signals have been removed before freeing the record.
+    unsafe {
+        nativeFree((*extension).ContentPort)
+        nativeFree((*extension).BackgroundPort)
+        nativeFree(pointerCast<*void>((*extension).Signal))
+        nativeFree(pointerCast<*void>((*extension).Handler))
+        nativeFree(pointerCast<*void>((*extension).World))
+        nativeFree(pointerCast<*void>((*extension).ID))
+        nativeFree(pointerCast<*void>((*extension).Root))
+        nativeFree(pointerCast<*void>(extension))
+    }
+}
+
+fn removeInstalledExtension(
+    state *ExtensionRegistry,
+    extension *InstalledExtension
+) void {
+    // SAFETY: the extension is in the installed array until detached.
+    unsafe {
+        updateExtensionManagers(extension,
+            pointerCast<*PointerArray>((*state).Managers), false)
+        UnregisterExtensionResources((*extension).ID)
+        discard extensionRemoveFast(
+            pointerCast<*PointerArray>((*state).Installed),
+            pointerCast<*void>(extension))
+    }
+    releaseInstalledExtension(extension)
+}
+
+/// Remove an extension and its content from every live view.
+/// SAFETY: id is a NUL-terminated identifier owned by the caller.
+extern c fn RemoveInstalledExtension(id *const u8)
+void as fotone_extensions_remove {
+    const state = extensionRegistry()
+    // SAFETY: resource and manager operations use the same UI thread.
+    unsafe {
+        const extension = extensionFind(
+            pointerCast<*PointerArray>((*state).Installed), id)
+        if !isNull(extension) { removeInstalledExtension(state, extension) }
+    }
+}
+
+fn newExtensionPort(id *const u8, storage *void, background bool) *void {
+    // SAFETY: the owning extension disconnects the port before freeing it.
+    unsafe {
+        const data = nativeAllocate(sizeOf<ExtensionPort>())
+        *pointerCast<*ExtensionPort>(data) = ExtensionPort {
+            Store = storage
+            ID = id
+            Worker = null<*void>()
+            Background = background
+            LoadHandler = 0
+        }
+        return data
+    }
+}
+
+fn activateExtensionStorage(extension *InstalledExtension) void {
+    // SAFETY: the record takes ownership of storage and both callback ports.
+    unsafe {
+        const id = (*extension).ID
+        const storage = pointerCast<*void>(
+            OpenExtensionStorage(ExtensionStoragePath(id)))
+        (*extension).Storage = storage
+        const content = newExtensionPort(id, storage, false)
+        (*extension).ContentPort = content
+        const background = newExtensionPort(id, storage, true)
+        (*extension).BackgroundPort = background
+    }
+}
+
+fn publishExtensionResources(
+    extension *InstalledExtension,
+    worker *void,
+    moduleEnabled bool
+) void {
+    // SAFETY: the resource table takes copies of the paths and worker bytes.
+    unsafe {
+        const id = (*extension).ID
+        const root = (*extension).Root
+        if isNull(worker) {
+            RegisterExtensionResources(id, root, null<*const u8>(), 0,
+                moduleEnabled)
+        } else {
+            const data = pointerCast<*RuleBuffer>(worker)
+            RegisterExtensionResources(id, root, (*data).Data, (*data).Length,
+                moduleEnabled)
+        }
+    }
+}
+
+fn extensionBuildScripts(
+    extension *InstalledExtension,
+    manifest *void,
+    catalog *void,
+    shim *const u8
+) i32 {
+    const prelude = extensionBootstrap(extension, manifest, catalog, shim,
+        false)
+    // SAFETY: scripts own their copied JS, CSS and pattern vectors.
+    unsafe {
+        const buffer = pointerCast<*RuleBuffer>(manifest)
+        const source = copyNativeText((*buffer).Data, (*buffer).Length)
+        var status i32 = 0
+        const scripts = LoadExtensionContents(source, (*extension).Root,
+            (*extension).World, storageData(prelude), &status)
+        (*extension).Scripts = pointerCast<*void>(scripts)
+        ReleaseRuleBuffer(prelude)
+        return status
+    }
+}
+
+fn publishExtension(
+    extension *InstalledExtension,
+    manifest *void,
+    metadata ExtensionManifest,
+    shim *const u8,
+    display *void
+) bool {
+    activateExtensionStorage(extension)
+    publishExtensionResources(extension, metadata.Worker, metadata.Module)
+    // SAFETY: the UI thread serializes publication, attachment and removal.
+    unsafe {
+        const state = extensionRegistry()
+        ptrArrayAdd(pointerCast<*PointerArray>((*state).Installed),
+            pointerCast<*void>(extension))
+        updateExtensionManagers(extension,
+            pointerCast<*PointerArray>((*state).Managers), true)
+        const bytes = pointerCast<*RuleBuffer>(manifest)
+        const source = copyNativeText((*bytes).Data, (*bytes).Length)
+        const rules = LoadExtensionRules(source, (*extension).Root,
+            (*extension).ID)
+        (*extension).Rules = pointerCast<*void>(rules)
+        if isNull(metadata.Worker) return true
+        const prelude = extensionBootstrap(extension, manifest,
+            metadata.Messages, shim, true)
+        const started = extensionRunWorker(extension, display, prelude)
+        ReleaseRuleBuffer(prelude)
+        return started
+    }
+}
+
+fn readInstalledManifest(
+    extension *InstalledExtension,
+    manifest *void,
+    &metadata ExtensionManifest
+) i32 {
+    // SAFETY: the manifest buffer owns its bytes and metadata is writable.
+    unsafe {
+        const status = extensionAppendFile(manifest, (*extension).Root,
+            "manifest.json")
+        if status != 0 return status
+        const buffer = pointerCast<*RuleBuffer>(manifest)
+        const length = (*buffer).Length
+        const source = copyNativeText((*buffer).Data, length)
+        if length != 0 && text.ByteLen(source) == 0 return 4
+        return ReadExtensionManifest(source, (*extension).Root, &metadata)
+    }
+}
+
+fn releaseInstallData(manifest *void, metadata ExtensionManifest) void {
+    // SAFETY: manifest and catalog are owned; the worker is optional.
+    unsafe {
+        if !isNull(metadata.Worker) { ReleaseRuleBuffer(metadata.Worker) }
+        ReleaseRuleBuffer(metadata.Messages)
+        ReleaseRuleBuffer(manifest)
+    }
+}
+
+fn extensionInstallResult(
+    extension *InstalledExtension,
+    published bool,
+    code i32
+) *u8 {
+    // SAFETY: success keeps the registry entry and returns a separate ID.
+    unsafe {
+        if code == 0 { return devtoolsCopy((*extension).ID) }
+        if published {
+            removeInstalledExtension(extensionRegistry(), extension)
+        } else { releaseInstalledExtension(extension) }
+        return null<*u8>()
+    }
+}
+
+fn installExtension(
+    extension *InstalledExtension,
+    shim *const u8,
+    display *void,
+    &status i32
+) *u8 {
+    const manifest = newRuleBuffer()
+    // SAFETY: the stage that fails owns cleanup before returning NULL.
+    unsafe {
+        const empty = null<*void>()
+        var metadata = ExtensionManifest {
+            Worker = empty
+            Messages = empty
+            Module = false
+        }
+        const read = readInstalledManifest(extension, manifest, &metadata)
+        if read != 0 {
+            status = read
+            ReleaseRuleBuffer(manifest)
+            releaseInstalledExtension(extension)
+            return null<*u8>()
+        }
+        const built = extensionBuildScripts(extension, manifest,
+            metadata.Messages, shim)
+        var code = built
+        if built == 0 {
+            const started = publishExtension(extension, manifest, metadata,
+                shim, display)
+            code = 0 if started else 7
+        }
+        releaseInstallData(manifest, metadata)
+        status = code
+        return extensionInstallResult(extension, built == 0, code)
+    }
+}
+
+/// Install an extension from an unpacked directory.
+/// SAFETY: path and shim are C strings; result is owned or NULL on failure.
+extern c fn InstallExtension(
+    path *const u8,
+    display *void,
+    shim *const u8,
+    &status i32
+) *u8 as fotone_extensions_install {
+    PrepareExtensionScheme()
+    // SAFETY: GLib returns a fresh canonical path without changing directories.
+    unsafe {
+        const root = extensionCanonicalPath(path, null<*const u8>())
+        const id = ExtensionID(root)
+        RemoveInstalledExtension(id)
+        return installExtension(newInstalledExtension(root, id), shim,
+            display, &status)
+    }
+}
+
+/// Return the installation error label used by the public WebView API.
+/// SAFETY: the returned text is static and must not be freed.
+extern c fn ExtensionInstallError(status i32) *const u8
+as fotone_extensions_error {
+    // SAFETY: each label is a static, terminated byte string.
+    unsafe {
+        if status == 1 return cString("BadPath")
+        if status == 2 return cString("FileNotFound")
+        if status == 3 return cString("NotManifestV3")
+        if status == 5 return cString("UnexpectedEndOfInput")
+        if status == 6 return cString("DuplicateField")
+        if status == 7 return cString("Handler")
+        return cString("SyntaxError")
+    }
+}

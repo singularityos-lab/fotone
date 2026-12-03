@@ -1,0 +1,109 @@
+package fotone.im
+
+/// UTF-16 range sent to WPE's delete-surrounding signal.
+struct DeleteSpan {
+    /// Signed offset from the committed cursor.
+    Offset i32
+    /// Number of UTF-16 code units to delete.
+    Length u32
+}
+
+fn sequenceLength(byte u8) usize {
+    if byte >= 192 && byte <= 223 return 2
+    if byte >= 224 && byte <= 239 return 3
+    if byte >= 240 && byte <= 247 return 4
+    1
+}
+
+/// Count the UTF-16 code units in a UTF-8 byte range.
+/// SAFETY: data is readable for size bytes of valid UTF-8.
+extern c fn UTF16Units(data *const u8, size usize)
+    u32 as fotone_im_utf16_units {
+    var units u32 = 0
+    var i usize = 0
+    // SAFETY: each iteration reads one byte before the end of the range.
+    unsafe {
+        while i < size {
+            const length = sequenceLength(*(data + i))
+            units += if length == 4 { 2 } else { 1 }
+            i += length
+        }
+    }
+    units
+}
+
+fn previousChars(data *const u8, start usize, chars i32) usize {
+    var pos = start
+    var left = chars
+    // SAFETY: the loop reads only at offsets below start.
+    unsafe {
+        while left < 0 && pos > 0 {
+            pos -= 1
+            while pos > 0 && (*(data + pos) & 192) == 128 { pos -= 1 }
+            left += 1
+        }
+    }
+    pos
+}
+
+fn nextChars(data *const u8, size usize, start usize, chars i32) usize {
+    var pos = start
+    var left = chars
+    // SAFETY: each byte is read while pos is inside the range.
+    unsafe {
+        while left > 0 && pos < size {
+            const length = sequenceLength(*(data + pos))
+            pos += length
+            left -= 1
+        }
+    }
+    if pos > size { size } else { pos }
+}
+
+/// Move a UTF-8 byte offset by a signed number of characters.
+/// SAFETY: data is readable for size bytes and start does not exceed size.
+extern c fn CharsToBytes(data *const u8, size usize, start usize, chars i32)
+    usize as fotone_im_chars_to_bytes {
+    if chars < 0 return previousChars(data, start, chars)
+    nextChars(data, size, start, chars)
+}
+
+fn characterOffset(data *const u8, cursor usize, start usize) i32 {
+    // SAFETY: both offsets are in the same live UTF-8 range.
+    unsafe {
+        const first = if start < cursor { start } else { cursor }
+        const end = if start < cursor { cursor } else { start }
+        const units = UTF16Units(data + first, end - first)
+        const offset = i32.From(units) else { panic("UTF-16 offset overflow") }
+        return if start < cursor { 0 - offset } else { offset }
+    }
+}
+
+/// Convert GTK character offsets to the signed UTF-16 range used by WPE.
+/// SAFETY: data is a live UTF-8 range; out is exclusive for this call.
+extern c fn DeleteRange(
+    data *const u8,
+    size usize,
+    cursor i32,
+    offset i32,
+    count i32,
+    &out DeleteSpan
+) void as fotone_im_delete_range {
+    if size == 0 {
+        out = DeleteSpan { Offset = 0 Length = 0 }
+        return
+    }
+    const position = if cursor < 0 { 0 } else { cursor }
+    const byte = usize.From(position) else { panic("invalid input cursor") }
+    const current = if byte > size { size } else { byte }
+    const start = CharsToBytes(data, size, current, offset)
+    const chars = if count < 0 { 0 } else { count }
+    const end = CharsToBytes(data, size, start, chars)
+    // SAFETY: start and end are in the original UTF-8 range.
+    unsafe {
+        out = DeleteSpan {
+            Offset = characterOffset(data, current, start)
+            Length = UTF16Units(data + start, end - start)
+        }
+    }
+}

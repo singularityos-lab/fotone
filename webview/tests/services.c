@@ -1,103 +1,163 @@
+#include <dlfcn.h>
+#include <gio/gio.h>
+#include <glib/gstdio.h>
 #include <stdbool.h>
 #include <stddef.h>
-#include <stdint.h>
 #include <string.h>
-
-typedef struct {
-    const char *data;
-    size_t length;
-    uint8_t owned;
-} fdn_string;
 
 typedef struct {
     char *bus, *path;
 } Provider;
 
 typedef struct {
-    const char *id, *name;
+    char *id, *name;
 } Device;
 
-extern bool fotone_webview_find_provider(const fdn_string *, Provider *);
-extern size_t fotone_webview_select_nearby(uintptr_t, size_t, uintptr_t, size_t);
+extern bool fotone_webview_find_provider(const char *, Provider *);
+extern size_t fotone_webview_select_nearby(GVariant *, Device *, size_t);
 extern const char *fotone_webview_nearby_name(const char *, const char *);
 
-static size_t read_index, opens, closes;
+static const char *fixture_user;
+static const char *fixture_system[2];
 
-const char *fotone_services_user_data(void)
+const char *g_get_user_data_dir(void)
 {
-    return "/user";
+    if (fixture_user)
+        return fixture_user;
+    const char *(*get)(void);
+    void *symbol = dlsym(RTLD_NEXT, "g_get_user_data_dir");
+    _Static_assert(sizeof(get) == sizeof(symbol), "POSIX function pointer size");
+    memcpy(&get, &symbol, sizeof(get));
+    g_assert_nonnull(get);
+    return get();
 }
 
-const char *fotone_services_system_data(size_t index)
+const char *const *g_get_system_data_dirs(void)
 {
-    return index == 0 ? "/system" : NULL;
+    if (fixture_system[0])
+        return fixture_system;
+    const char *const *(*get)(void);
+    void *symbol = dlsym(RTLD_NEXT, "g_get_system_data_dirs");
+    _Static_assert(sizeof(get) == sizeof(symbol), "POSIX function pointer size");
+    memcpy(&get, &symbol, sizeof(get));
+    g_assert_nonnull(get);
+    return get();
 }
 
-uintptr_t fotone_services_open_directory(const char *base, const char *app, const char *group)
+static char *fixture_path(const char *root, const char *file)
 {
-    ++opens;
-    read_index = 0;
-    if (strcmp(app, "singularity") || strcmp(group, "capabilities"))
-        return 0;
-    if (!strcmp(base, "/user"))
-        return 1;
-    return !strcmp(base, "/system") ? 2 : 0;
+    return g_build_filename(root, "singularity", "capabilities", file, NULL);
 }
 
-void fotone_services_close_directory(uintptr_t directory)
+static void write_capability(const char *root, const char *file,
+    const char *interface, const char *bus, const char *path)
 {
-    if (directory == 1 || directory == 2)
-        ++closes;
+    g_autofree char *dir = fixture_path(root, NULL);
+    g_assert_cmpint(g_mkdir_with_parents(dir, 0700), ==, 0);
+    g_autofree char *dest = fixture_path(root, file);
+    g_autofree char *body = g_strdup_printf(
+        "[Capability]\nInterface=%s\nBusName=%s\nObjectPath=%s\n", interface, bus, path);
+    g_assert_true(g_file_set_contents(dest, body, -1, NULL));
 }
 
-bool fotone_services_next_entry(uintptr_t directory, fdn_string *out)
+static void remove_capabilities(const char *root)
 {
-    static const char *const files[] = { "skip.INI", "provider.ini" };
-    if ((directory != 1 && directory != 2) || read_index >= sizeof(files) / sizeof(*files))
-        return false;
-    const char *name = files[read_index++];
-    *out = (fdn_string){ name, strlen(name), 0 };
-    return true;
+    g_autofree char *dir = fixture_path(root, NULL);
+    GDir *files = g_dir_open(dir, 0, NULL);
+    g_assert_nonnull(files);
+    const char *file;
+    while ((file = g_dir_read_name(files))) {
+        g_autofree char *path = fixture_path(root, file);
+        g_assert_cmpint(g_remove(path), ==, 0);
+    }
+    g_dir_close(files);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+    g_autofree char *parent = g_build_filename(root, "singularity", NULL);
+    g_assert_cmpint(g_rmdir(parent), ==, 0);
+    g_assert_cmpint(g_rmdir(root), ==, 0);
 }
 
-bool fotone_services_read_provider(uintptr_t directory, const fdn_string *name,
-    const fdn_string *expected, Provider *out)
+char *fotone_services_test_setup_translation(void)
 {
-    if (strcmp(name->data, "provider.ini"))
-        return false;
-    if (strcmp(expected->data, "dev.sinty.User") && directory == 1)
-        return false;
-    out->bus = directory == 1 ? "dev.sinty.User" : "dev.sinty.System";
-    out->path = "/provider";
-    return true;
+    char *root = g_dir_make_tmp("fotone-translation-XXXXXX", NULL);
+    g_assert_nonnull(root);
+    fixture_user = root;
+    write_capability(root, "translate.ini", "dev.sinty.TranslateService",
+        "dev.sinty.System", "/provider");
+    return root;
 }
 
-bool fotone_services_add_device(uintptr_t list, size_t index, uintptr_t out, size_t slot)
+void fotone_services_test_remove_translation(char *root)
 {
-    if (list != 1 || index % 2 == 0)
-        return false;
-    ((size_t *) out)[slot] = index;
-    return true;
+    fixture_user = NULL;
+    remove_capabilities(root);
+    g_free(root);
+}
+
+static void expect_provider(const char *interface, const char *name)
+{
+    Provider provider = { 0 };
+    g_assert_true(fotone_webview_find_provider(interface, &provider));
+    g_assert_cmpstr(provider.bus, ==, name);
+    g_assert_cmpstr(provider.path, ==, "/provider");
+    g_free(provider.bus);
+    g_free(provider.path);
+}
+
+static void add_device(GVariantBuilder *list, const char *id, const char *name,
+    bool paired, bool reachable)
+{
+    g_variant_builder_open(list, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(list, "{sv}", "paired", g_variant_new_boolean(paired));
+    g_variant_builder_add(list, "{sv}", "reachable", g_variant_new_boolean(reachable));
+    if (id) g_variant_builder_add(list, "{sv}", "id", g_variant_new_string(id));
+    if (name) g_variant_builder_add(list, "{sv}", "name", g_variant_new_string(name));
+    g_variant_builder_close(list);
 }
 
 bool fotone_services_test_scan(void)
 {
-    const fdn_string user = { "dev.sinty.User", 14, 0 };
-    const fdn_string system = { "dev.sinty.System", 16, 0 };
-    Provider provider;
-    opens = closes = 0;
-    if (!fotone_webview_find_provider(&user, &provider) || strcmp(provider.bus, user.data)
-        || opens != 1 || closes != 1)
-        return false;
-    if (!fotone_webview_find_provider(&system, &provider) || strcmp(provider.bus, system.data)
-        || opens != 3 || closes != 3)
-        return false;
+    g_autofree char *root = g_dir_make_tmp("fotone-capabilities-XXXXXX", NULL);
+    g_assert_nonnull(root);
+    g_autofree char *user = g_build_filename(root, "user", NULL);
+    g_autofree char *system = g_build_filename(root, "system", NULL);
+    fixture_user = user;
+    fixture_system[0] = system;
+    write_capability(user, "provider.ini", "dev.sinty.User", "dev.sinty.User", "/provider");
+    write_capability(user, "skip.INI", "dev.sinty.System", "dev.sinty.Wrong", "/provider");
+    write_capability(user, "bad.ini", "dev.sinty.System", "broken", "broken");
+    write_capability(system, "user.ini", "dev.sinty.User", "dev.sinty.Wrong", "/provider");
+    write_capability(system, "system.ini", "dev.sinty.System", "dev.sinty.System", "/provider");
+    expect_provider("dev.sinty.User", "dev.sinty.User");
+    expect_provider("dev.sinty.System", "dev.sinty.System");
+    Provider missing = { 0 };
+    g_assert_false(fotone_webview_find_provider("dev.sinty.Missing", &missing));
+    g_assert_null(missing.bus);
+    g_assert_null(missing.path);
+    fixture_user = NULL;
+    fixture_system[0] = NULL;
+    remove_capabilities(user);
+    remove_capabilities(system);
+    g_assert_cmpint(g_rmdir(root), ==, 0);
 
-    size_t output[] = { 0, 0, 0 };
-    if (fotone_webview_select_nearby(1, 8, (uintptr_t) output, 2) != 2
-        || output[0] != 1 || output[1] != 3 || output[2] != 0)
-        return false;
-    return !strcmp(fotone_webview_nearby_name("device-1", NULL), "device-1")
-        && !strcmp(fotone_webview_nearby_name("device-1", "Laptop"), "Laptop")
-        && !strcmp(fotone_webview_nearby_name("device-1", ""), "");
+    GVariantBuilder list;
+    g_variant_builder_init(&list, G_VARIANT_TYPE("aa{sv}"));
+    add_device(&list, "offline", "Offline", true, false);
+    add_device(&list, "first", NULL, true, true);
+    add_device(&list, NULL, "No ID", true, true);
+    add_device(&list, "second", "Laptop", true, true);
+    add_device(&list, "third", "", true, true);
+    g_autoptr(GVariant) entries = g_variant_ref_sink(g_variant_builder_end(&list));
+    Device devices[4] = { 0 };
+    g_assert_cmpuint(fotone_webview_select_nearby(entries, devices, 2), ==, 2);
+    g_assert_null(devices[2].id);
+    g_assert_cmpstr(devices[0].id, ==, "first");
+    g_assert_cmpstr(devices[0].name, ==, "first");
+    g_assert_cmpstr(devices[1].id, ==, "second");
+    g_assert_cmpstr(devices[1].name, ==, "Laptop");
+    for (unsigned i = 0; i < 2; ++i) {
+        g_free(devices[i].id);
+        g_free(devices[i].name);
+    }
+    return !strcmp(fotone_webview_nearby_name("device-1", ""), "");
 }

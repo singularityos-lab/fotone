@@ -1,21 +1,34 @@
 package fotone.hooks
 
-extern c fn openProc(maps i32) i32 as fotone_memory_proc_open
-extern c fn reserve(capacity usize) *u8 as fotone_memory_buffer
-extern c fn span(data *const u8, count usize) String as fotone_memory_span
+extern c fn nativeOpen(path *const u8, flags i32, mode u32) i32 as open
+extern c fn reserve(capacity usize) *void as malloc
 extern c fn readProc(fd i32, dest *void, length usize) isize as read
 extern c fn freeBuffer(data *void) void as free
 extern c fn closeProc(fd i32) i32 as close
+extern c fn copyHookBytes(target *void, source *const void, size usize) *void
+as memcpy
 extern c fn moveTail(dest *void, source *const void, count usize) *void
     as memmove
-extern c fn advise(start usize, length usize) i32 as fotone_memory_madvise
+// Linux passes a mapping address in the same word as a native pointer.
+extern c fn advise(start usize, length usize, hint i32) i32 as madvise
+
+fn openProc(maps i32) i32 {
+    const closeOnExec i32 = 524288
+    // SAFETY: the procfs paths are terminated and require no create mode.
+    unsafe {
+        const path = if maps != 0 { cString("/proc/self/maps") } else {
+            cString("/proc/pressure/memory")
+        }
+        return nativeOpen(path, closeOnExec, 0)
+    }
+}
 
 fn readPressure() Stall {
     const fd = openProc(0)
     if fd < 0 return Stall {}
     // SAFETY: the buffer is kept live while read and stall borrow it.
     unsafe {
-        const buf = reserve(256)
+        const buf = pointerCast<*u8>(reserve(256))
         if isNull(buf) {
             closeProc(fd)
             return Stall {}
@@ -26,7 +39,8 @@ fn readPressure() Stall {
             freeBuffer(buf)
             return Stall {}
         }
-        const values = stall(span(buf, count))
+        const values = stall(ProcLine { Data = buf Text = ""
+            Count = u64.From(count) })
         freeBuffer(buf)
         return values
     }
@@ -37,11 +51,12 @@ extern c fn PressureLevel(used i32) i32 as fotone_memory_pressure_level {
     level(used, readPressure())
 }
 
-fn pageLine(line String) usize {
+fn pageLine(line ProcLine) usize {
+    const pageOutAdvice i32 = 21
     match anonymous(line) {
         Some(range): {
             const size = range.End - range.Start
-            if advise(range.Start, size) != 0 return 0
+            if advise(range.Start, size, pageOutAdvice) != 0 return 0
             size
         }
         None: 0
@@ -64,7 +79,9 @@ fn pageChunk(data *u8, count usize) Chunk {
     unsafe {
         while at < count {
             if *(data + at) == 10 {
-                total += pageLine(span(data + start, at - start))
+                const line = ProcLine { Data = data + start Text = ""
+                    Count = u64.From(at - start) }
+                total += pageLine(line)
                 start = at + 1
             }
             at += 1
@@ -98,7 +115,7 @@ extern c fn PageOut() usize as fotone_memory_page_out {
     if fd < 0 return 0
     // SAFETY: pageMaps borrows the buffer until this function releases it.
     unsafe {
-        const data = reserve(65536)
+        const data = pointerCast<*u8>(reserve(65536))
         if isNull(data) {
             closeProc(fd)
             return 0

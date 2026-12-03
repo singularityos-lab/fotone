@@ -1,0 +1,203 @@
+package fotone.hooks
+
+fn vaDecoderSequences(d *VaDecoder) *VaSps {
+    // SAFETY: Sequences starts at the aligned array in the live decoder.
+    unsafe {
+        return pointerCast<*VaSps>(
+            decoderBytes(d) + offsetOf<VaDecoder>("Sequences"))
+    }
+}
+
+fn vaDecoderPictures(d *VaDecoder) *VaPps {
+    // SAFETY: Pictures starts at the aligned array in the live decoder.
+    unsafe {
+        return pointerCast<*VaPps>(
+            decoderBytes(d) + offsetOf<VaDecoder>("Pictures"))
+    }
+}
+
+fn vaCompactDecodeNal(&d VaDecoder, nal *const u8, size usize) VaUnescape {
+    // SAFETY: the live decoder buffers borrow their initialized capacities.
+    unsafe {
+        var result = VaUnescape { Bytes = pointerCast<*u8>(d.Rbsp.Data)
+            Removed = pointerCast<*usize>(d.Removed.Data)
+            Capacity = d.Removed.Capacity / sizeOf<usize>() }
+        UnescapeVa(nal, size, &result)
+        return result
+    }
+}
+
+fn vaDecoderRbsp(
+    &d VaDecoder,
+    &work VaDecodeWork,
+    nal *const u8,
+    size usize
+) usize {
+    if !growVaDecoderMemory(&d.Rbsp, size) return 0
+    var compact = vaCompactDecodeNal(&d, nal, size)
+    if compact.Count > compact.Capacity {
+        if compact.Count > 2305843009213693951 return 0
+        if !growVaDecoderMemory(&d.Removed, compact.Count * sizeOf<usize>()) {
+            return 0
+        }
+        compact = vaCompactDecodeNal(&d, nal, size)
+    }
+    work.Removed = compact.Count
+    compact.Length
+}
+
+fn decodeVaSliceNal(
+    d *VaDecoder,
+    work *VaDecodeWork,
+    rbspLength usize,
+    nal *const u8,
+    size usize
+) bool {
+    // SAFETY: parsed parameter IDs are validated before indexing their arrays.
+    unsafe {
+        const h = vaDecodeHeader(work, false)
+        const records = vaDecodeWorkBytes(work)
+        const slice = records + offsetOf<VaDecodeWork>("Slice")
+        discard clearVaBytes(slice, 0, 3128)
+        const sequences = vaDecoderSequences(d)
+        const pictures = vaDecoderPictures(d)
+        var input = VaSliceInput { Data = pointerCast<*const u8>((*d).Rbsp.Data)
+            Length = rbspLength Sequence = sequences SequenceCount = 32
+            Picture = pictures PictureCount = 256 }
+        if ParseVaSlice(&input, h, slice) != 0 return false
+        if (*h).Redundant > 0 return true
+        const pps = pictures + usize.From((*h).PictureSet)
+        const sps = sequences + usize.From((*pps).Sequence)
+        if !(*work).Started && !beginVaDecoderPicture(d, work, sps, pps, h) {
+            return false
+        }
+        return submitVaDecoderSlice(d, work, sps, nal, size)
+    }
+}
+
+fn decodeVaNal(
+    d *VaDecoder,
+    work *VaDecodeWork,
+    nal *const u8,
+    size usize
+) bool {
+    if size < 2 return true
+    // SAFETY: the NAL borrows at least two bytes within the access unit.
+    unsafe {
+        const kind = (*nal) & 31
+        if kind != 1 && kind != 5 && kind != 7 && kind != 8 return true
+        const length = vaDecoderRbsp(&(*d), &(*work), nal, size)
+        if length == 0 return false
+        const rbsp = pointerCast<*const u8>((*d).Rbsp.Data)
+        if kind == 7 {
+            return ParseVaSps(rbsp, length, vaDecoderSequences(d), 32) >= 0
+        }
+        if kind == 8 {
+            return ParseVaPps(rbsp, length, vaDecoderPictures(d), 256) >= 0
+        }
+        return decodeVaSliceNal(d, work, length, nal, size)
+    }
+}
+
+fn decodeVaNalSequence(
+    d *VaDecoder,
+    work *VaDecodeWork,
+    data *const u8,
+    size usize
+) bool {
+    var position usize = 0
+    var range = VaNalRange { Begin = 0 End = 0 Next = 0 }
+    // SAFETY: NextVaNal bounds all returned payload ranges by size.
+    unsafe {
+        while NextVaNal(data, size, position, &range) {
+            if !decodeVaNal(d, work, data + range.Begin,
+                range.End - range.Begin) { return false }
+            position = range.Next
+        }
+    }
+    true
+}
+
+fn rememberVaDecodedFrame(
+    &d VaDecoder,
+    &sps VaSps,
+    surface u32
+) void {
+    d.Output = surface
+    d.Width = sps.Width * 16 - (sps.Left + sps.Right) * 2
+    d.Height = sps.Height * 16 - (sps.Top + sps.Bottom) * 2
+    d.Left = sps.Left * 2
+    d.Top = sps.Top * 2
+}
+
+fn finishVaDecodedPicture(d *VaDecoder, work *VaDecodeWork) bool {
+    // SAFETY: Started implies that the current frame and sequence are valid.
+    unsafe {
+        const frame = vaDecodeCurrent(work)
+        const surface = (*frame).Surface
+        if !endVaDecode(&(*d)) return false
+        if !syncVaDecode(&(*d), surface) return false
+        const header = vaDecodeHeader(work, true)
+        const sps = pointerCast<*VaSps>((*work).Sequence)
+        if (*header).Reference != 0 {
+            const dpb = decoderDpb(d)
+            if MarkVaDpb(dpb, header, frame, (*sps).References) {
+                resetVaDecodeOrder(&(*d), (*frame).Top)
+            }
+        }
+        rememberVaDecodedFrame(&(*d), &(*sps), surface)
+        return true
+    }
+}
+
+fn resetVaDecodeOrder(&d VaDecoder, top i32) void {
+    ResetVaOrder(&d.Order, top)
+}
+
+fn beginVaDecodeWork(&work VaDecodeWork) void {
+    work.Buffers = 0
+    work.Started = false
+}
+
+fn decodeVaAccessUnit(
+    d *VaDecoder,
+    data *const u8,
+    size usize
+) i32 {
+    // SAFETY: the caller keeps the decoder and entire access unit live.
+    unsafe {
+        const work = decoderWork(d)
+        beginVaDecodeWork(&(*work))
+        const parsed = decodeVaNalSequence(d, work, data, size)
+        const started = (*work).Started
+        const complete = parsed && (!started || finishVaDecodedPicture(d, work))
+        destroyVaDecodeBuffers(&(*d), (*work).Buffers)
+        if !complete {
+            if started { discard endVaDecode(&(*d)) }
+            return -1
+        }
+        if started return 1
+        return 0
+    }
+}
+
+/// Decode one borrowed Annex B access unit.
+/// SAFETY: the handle and both output slots are live and exclusively borrowed.
+extern c fn DecodeVa(
+    handle *void,
+    data *const u8,
+    size usize,
+    &width u32,
+    &height u32
+) i32 as fotone_vadec_decode {
+    // SAFETY: handle is the decoder returned by OpenVaDecoder.
+    unsafe {
+        const d = pointerCast<*VaDecoder>(handle)
+        const status = decodeVaAccessUnit(d, data, size)
+        if status == 1 {
+            width = (*d).Width
+            height = (*d).Height
+        }
+        return status
+    }
+}

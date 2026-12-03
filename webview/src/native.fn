@@ -1,0 +1,220 @@
+package fotone.webview
+
+import std.bytes as bytes
+import std.text as text
+
+extern c fn nativeAllocate(size usize) *void as g_malloc0
+extern c fn nativeFree(memory *void) void as g_free
+extern c fn nativeRef(object *void) *void as g_object_ref
+extern c fn nativeUnref(object *void) void as g_object_unref
+extern c fn nativeUserData() *const u8 as g_get_user_data_dir
+
+extern c fn nativeObjectData(object *void, name *const u8) *void
+as g_object_get_data
+extern c fn nativeOwnObjectData(
+    object *void,
+    name *const u8,
+    value *void,
+    destroy extern c fn(*void) void
+) void as g_object_set_data_full
+
+/// Up to two native GVariant pointers passed to a tuple constructor.
+struct VariantTuple {
+    /// First floating variant consumed by the tuple.
+    First *void
+    /// Optional second floating variant consumed by the tuple.
+    Second *void
+}
+
+extern c fn nativeVariantTuple(&children VariantTuple, count usize) *void
+as g_variant_new_tuple
+
+fn nativeStringLength(plug *const u8) usize {
+    // SAFETY: the native caller supplies a NUL-terminated plug string.
+    unsafe {
+        var length usize = 0
+        while *(plug + length) != 0 { length += 1 }
+        return length
+    }
+}
+
+fn copyNativeText(data *const u8, size usize) String {
+    if isNull(data) return ""
+    // SAFETY: the owner keeps size bytes readable throughout the copy.
+    unsafe {
+        const input = bytes.CopyFromRaw(data, u64.From(size)) else { return "" }
+        const value = input.Text() else { return "" }
+        return value
+    }
+}
+
+/// Prefix of the public GLib GPtrArray layout.
+struct PointerArray {
+    /// Contiguous pointer slots owned by the array.
+    Entries *void
+    /// Number of initialized slots.
+    Length u32
+}
+
+/// One pointer in the contiguous storage of a GPtrArray.
+struct PointerSlot {
+    /// Borrowed or owned item depending on the array's caller.
+    Value *void
+}
+
+extern c fn ptrArrayNew() *PointerArray as g_ptr_array_new
+extern c fn ptrArrayAdd(list *PointerArray, item *void) void as g_ptr_array_add
+extern c fn ptrArrayRemove(list *PointerArray, item *void) i32
+as g_ptr_array_remove
+extern c fn nativeTableReplace(table *void, key *void, value *void)
+i32 as g_hash_table_replace
+
+fn ptrArrayLength(list *PointerArray) usize {
+    // SAFETY: the live GLib array's count fits usize on supported hosts.
+    unsafe { return usize.From((*list).Length) }
+}
+
+fn ptrArrayAt(list *PointerArray, index usize) *void {
+    // SAFETY: callers check the index against the array's current length.
+    unsafe {
+        const slot = pointerCast<*PointerSlot>((*list).Entries) + index
+        return (*slot).Value
+    }
+}
+
+fn copyNativeBuffer(value String) *u8 {
+    const length = text.ByteLen(value)
+    const input = bytes.FromText(value)
+    // SAFETY: the allocation holds the bytes and one zero terminator.
+    unsafe {
+        const memory = nativeAllocate(usize.From(length) + 1)
+        const buffer = pointerCast<*u8>(memory)
+        input.CopyToRaw(buffer, length) else {
+            nativeFree(memory)
+            return null<*u8>()
+        }
+        return buffer
+    }
+}
+
+extern c fn nativeOpenDirectory(path *const u8, flags u32, errorOut *void)
+    *void as g_dir_open
+extern c fn nativeNextEntry(directory *void) *const u8 as g_dir_read_name
+extern c fn nativeCloseDirectory(directory *void) void as g_dir_close
+extern c fn nativeEndsWith(name *const u8, suffix *const u8)
+    i32 as g_str_has_suffix
+extern c fn nativePathEqual(left *const u8, right *const u8)
+    i32 as g_str_equal
+fn nativePath(root *const u8, name *const u8, suffix *const u8) *u8 {
+    // SAFETY: GLib copies the terminated components of this local vector.
+    unsafe {
+        var path = DevtoolsPath { Base = root Name = name Suffix = suffix
+            End = null<*const u8>() }
+        return devtoolsBuildFilename(&path)
+    }
+}
+
+/// GLib GError fields used for the stderr diagnostic.
+struct NativeErrorInfo {
+    /// Error domain.
+    Domain u32
+    /// Error code.
+    Code i32
+    /// Borrowed NUL-terminated message.
+    Message *const u8
+}
+
+extern c fn nativeLog(domain *const u8, level u32, format *const u8, ...)
+void as g_log
+extern c fn nativePrint(format *const u8, ...) void as g_printerr
+extern c fn nativeFormat(format *const u8, ...) *u8 as g_strdup_printf
+extern c fn nativeBasename(path *const u8) *u8 as g_path_get_basename
+
+fn nativeErrorText(errorValue *void, fallback *const u8) *const u8 {
+    if isNull(errorValue) return fallback
+    // SAFETY: the error keeps its message live while the caller borrows it.
+    unsafe { return (*pointerCast<*NativeErrorInfo>(errorValue)).Message }
+}
+
+fn extensionStorageWarning(path *const u8, errorValue *void) void {
+    // SAFETY: GLib copies both paths. This call consumes the error.
+    unsafe {
+        const directory = storageDirectory(path)
+        const id = nativeBasename(directory)
+        const line = devtoolsString(cString("fotone extension "))
+        ruleRaw(line, id)
+        ruleRaw(line, cString(": "))
+        ruleRaw(line, nativeErrorText(errorValue, cString("storage not saved")))
+        nativeLog(null<*const u8>(), 16, cString("%s"), storageData(line))
+        ReleaseRuleBuffer(line)
+        nativeFree(id)
+        nativeFree(directory)
+        if !isNull(errorValue) { devtoolsFreeError(errorValue) }
+    }
+}
+
+fn devtoolsLog(message *const u8) void {
+    // SAFETY: GLib copies the terminated message synchronously.
+    unsafe {
+        const line = devtoolsString(cString("devtools: "))
+        ruleRaw(line, message)
+        nativeLog(null<*const u8>(), 64, cString("%s"), storageData(line))
+        ReleaseRuleBuffer(line)
+    }
+}
+
+fn printNativeWarning(prefix *const u8, errorValue *void) void {
+    // SAFETY: the borrowed error is live until the warning has been written.
+    unsafe {
+        const line = devtoolsString(prefix)
+        ruleRaw(line, nativeErrorText(errorValue, cString("unknown error")))
+        ruleByte(line, 10)
+        nativePrint(cString("%s"), storageData(line))
+        ReleaseRuleBuffer(line)
+    }
+}
+
+fn displayWarn(invalid bool, errorValue *void) void {
+    // SAFETY: all diagnostic literals are terminated.
+    unsafe {
+        if invalid {
+            nativePrint(cString("%s"), cString(
+        "warning: fotone devtools: FOTONE_DEVTOOLS must be 1 or host:port\n"))
+            return
+        }
+        printNativeWarning(cString("warning: fotone display: "), errorValue)
+    }
+}
+
+fn frameWarn(errorValue *void) void {
+    // SAFETY: the literal is terminated and the caller keeps the error alive.
+    unsafe {
+        printNativeWarning(cString("warning: fotone dmabuf: "), errorValue)
+    }
+}
+
+extern c fn finishServiceCall(
+    bus *void,
+    result *void,
+    &errorOut DevtoolsError
+) *void as g_dbus_connection_call_finish
+extern c fn nativeWrite(fd i32, data *const u8, size usize)
+isize as write
+
+
+extern c fn nativeValidUTF8(data *const u8, size usize, end *void)
+i32 as g_utf8_validate_len
+
+fn validDocument(source String) bool {
+    const length = text.ByteLen(source)
+    if length == 0 return true
+    // SAFETY: the terminated copy preserves the input's exact byte length.
+    unsafe {
+        const data = copyNativeBuffer(source)
+        if isNull(data) return false
+        const valid = nativeValidUTF8(data, usize.From(length),
+            null<*void>()) != 0
+        nativeFree(data)
+        return valid
+    }
+}

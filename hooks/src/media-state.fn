@@ -1,0 +1,147 @@
+package fotone.hooks
+
+/// Callback table supplied by the WebKit media player.
+@layout(c)
+struct MediaEvents {
+    /// Opaque callback context.
+    Context *void
+    /// Request a download starting at an offset.
+    Restart extern c fn(*void, u64) void
+    /// Notify the player that a frame is available.
+    Frame extern c fn(*void) void
+    /// Deliver position, duration and playback flags.
+    State extern c fn(*void, i64, i64, u32) void
+    /// Deliver new video dimensions.
+    Size extern c fn(*void, u32, u32) void
+    /// Notify the player that playback ended.
+    Ended extern c fn(*void) void
+    /// Deliver a terminated error message.
+    Failed extern c fn(*void, *const u8) void
+}
+
+/// Outstanding request from the media daemon.
+@layout(c)
+struct MediaNeed {
+    /// Requested offset.
+    Offset u64
+    /// Requested bytes.
+    Length u32
+    /// Whether a request is pending.
+    Pending bool
+}
+
+/// Media client state owned by the player and its reader.
+@layout(c)
+struct MediaClient {
+    /// Native GMutex at the start of the allocation.
+    Mutex usize
+    /// Joinable reader thread.
+    Thread usize
+    /// Owned daemon socket.
+    Fd i32
+    /// Reader-owned scratch buffer.
+    Buffer *u8
+    /// Callback table copied from the caller.
+    Events MediaEvents
+    /// Retained video download.
+    Stream MediaStream
+    /// Request most recently received from the daemon.
+    Need MediaNeed
+    /// Aligned storage for eight 24-byte frame mappings.
+    Slots [24]u64
+    /// Mapped frame currently available for copying.
+    Shown MediaShown
+    /// Width from the last caps message.
+    Width u32
+    /// Height from the last caps message.
+    Height u32
+}
+
+extern c fn allocateMedia(count usize, size usize) *void as calloc
+extern c fn initMediaLock(raw *void) void as g_mutex_init
+extern c fn clearMediaLock(raw *void) void as g_mutex_clear
+extern c fn startMediaThread(
+    output *usize,
+    attributes *void,
+    reader extern c fn(*void) *void,
+    context *void
+) i32 as pthread_create
+extern c fn joinMediaThread(thread usize, result *void) i32 as pthread_join
+extern c fn stopMediaSocket(fd i32, direction i32) i32 as shutdown
+
+fn mediaBytes(client *MediaClient) *u8 {
+    // SAFETY: the live client is one aligned C-layout allocation.
+    unsafe { return pointerCast<*u8>(client) }
+}
+
+fn mediaThreadSlot(client *MediaClient) *usize {
+    // SAFETY: Thread is the aligned pthread_t slot owned by the client.
+    unsafe {
+        return pointerCast<*usize>(
+            mediaBytes(client) + offsetOf<MediaClient>("Thread"))
+    }
+}
+
+fn frameSlot(client *MediaClient, index usize) *MediaSlot {
+    // SAFETY: the caller checked index against the eight available slots.
+    unsafe {
+        const base = mediaBytes(client) + offsetOf<MediaClient>("Slots")
+        return pointerCast<*MediaSlot>(base + index * sizeOf<MediaSlot>())
+    }
+}
+
+fn notifyMediaRestart(client *MediaClient, restart bool, offset u64) void {
+    // SAFETY: callbacks and context are retained through close.
+    unsafe {
+        if restart {
+            const event = (*client).Events
+            const callback = event.Restart
+            callback(event.Context, offset)
+        }
+    }
+}
+
+fn releaseMediaClient(client *MediaClient) void {
+    // SAFETY: the caller has stopped any reader before releasing the client.
+    unsafe {
+        clearMediaLock(client)
+        closeMediaDescriptor((*client).Fd)
+        freeBuffer((*client).Buffer)
+        freeBuffer(client)
+    }
+}
+
+/// Numeric kind used by the daemon and the stream reader.
+enum MediaCode {
+    /// Checked message or result kind.
+    Value(u32)
+}
+
+fn transitionMediaRequest(client *MediaClient) bool {
+    // SAFETY: the caller holds the lock for the request and buffered stream.
+    unsafe {
+        const wanted = (*client).Need
+        if !wanted.Pending { return false }
+        var range = MediaTake {
+            Data = null<*const u8>() Length = 0 Kind = 1
+        }
+        TakeMediaStream(&(*client).Stream, wanted.Offset, wanted.Length, &range)
+        match MediaCode.Value(range.Kind) {
+            Value(0): {
+                const end = sendMediaRange((*client).Fd, wanted.Offset, range)
+                ConsumeMediaStream(&(*client).Stream, end)
+                (*client).Need.Pending = false
+            }
+            Value(2): {
+                discard sendMediaNumber((*client).Fd, 10, wanted.Offset)
+                (*client).Need.Pending = false
+            }
+            Value(3): {
+                ResetMediaStream(&(*client).Stream, wanted.Offset)
+                return true
+            }
+            _: {}
+        }
+    }
+    false
+}

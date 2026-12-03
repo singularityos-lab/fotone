@@ -1,0 +1,227 @@
+package fotone.proxy.legacy
+
+/// GList prefix for decoding WebsiteData results.
+@layout(c)
+struct ProxyDataList {
+    /// Owned WebKitWebsiteData reference.
+    Value *void
+    /// Next list link.
+    Next *void
+}
+
+/// Map GTK3 data-type flags to the current WPE bit assignments.
+extern c fn LegacyToEngineKinds(kinds u32) u32
+    as fotone_proxy_legacy_to_engine_kinds {
+    (kinds & 31) | ((kinds & 64) >> 1) | ((kinds & 16128) >> 2)
+}
+
+/// Map native WPE data-type flags to GTK3's bit assignments.
+extern c fn EngineToLegacyKinds(kinds u32) u32
+    as fotone_proxy_engine_to_legacy_kinds {
+    (kinds & 31) | ((kinds & 32) << 1) | ((kinds & 4032) << 2)
+}
+
+fn cookieDataManager(cookies *void) *void {
+    // SAFETY: a supplied cookie manager is a live native GObject.
+    unsafe {
+        if !isNull(cookies) {
+            const attached = legacyDataGet(cookies,
+                cString("fotone-network-session"))
+            if !isNull(attached) { return legacySessionData(attached) }
+        }
+        return legacySessionData(legacySessionDefault())
+    }
+}
+
+fn finishCookieLookup(
+    manager *void,
+    result *void,
+    work *void,
+    &errors [*void]
+) void {
+    // SAFETY: the result transfers the list and each reference to this task.
+    unsafe {
+        const problem = errors.pointer
+        const list = legacyFetchFinish(manager, result, problem)
+        if !isNull(*problem) {
+            legacyTaskFail(work, *problem)
+            return
+        }
+        const names = legacyArrayNew()
+        var node = list
+        while !isNull(node) {
+            const link = *pointerCast<*ProxyDataList>(node)
+            const name = legacyTextCopy(legacyItemName(link.Value))
+            legacyArrayAppend(names, name)
+            legacyItemRelease(link.Value)
+            node = link.Next
+        }
+        legacyListFree(list)
+        legacyArrayAppend(names, null<*void>())
+        legacyTaskComplete(work, legacyArrayRelease(names, 0),
+            legacyStringVectorFree)
+    }
+}
+
+extern c fn legacyDomainsReady(manager *void, result *void, work *void)
+void as fotone_proxy_legacy_domains_ready {
+    // SAFETY: the temporary pointer array accepts at most one GLib error.
+    unsafe {
+        var errors [1]*void = [null<*void>()]
+        finishCookieLookup(manager, result, work, &errors)
+        release(work)
+    }
+}
+
+/// Begin collecting all cookie domains from the engine's data manager.
+/// SAFETY: native cookie manager and asynchronous callback follow GLib ABI.
+extern c fn LegacyCookieDomains(
+    cookies *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    context *void
+) void as webkit_cookie_manager_get_domains_with_cookies {
+    const work = legacyTask(cookies, cancel, callback, context)
+    legacyFetchData(cookieDataManager(cookies), 64, cancel, legacyDomainsReady,
+        work)
+}
+
+/// Extract the owned null-terminated domain vector from the completed task.
+/// SAFETY: result and errorOut follow the GLib async contract.
+extern c fn LegacyFinishCookieDomains(
+    cookies *void,
+    result *void,
+    errorOut *void
+) *void as webkit_cookie_manager_get_domains_with_cookies_finish {
+    legacyTaskResult(result, errorOut)
+}
+
+/// Clear all cookies through the engine's data manager.
+/// SAFETY: cookies is null or a valid native cookie manager.
+extern c fn LegacyClearCookies(cookies *void) void
+    as webkit_cookie_manager_delete_all_cookies {
+    // SAFETY: this operation needs no cancellation or callback state.
+    unsafe {
+        const none = null<*void>()
+        const callback = pointerCast<extern c fn(
+            *void, *void, *void) void>(none)
+        legacyClearData(cookieDataManager(cookies), 64, 0, none, callback, none)
+    }
+}
+
+fn selectCookieDomain(list *void, domain *const u8) *void {
+    // SAFETY: fetch transfers the list and the references it holds.
+    unsafe {
+        var node = list
+        var selected = null<*void>()
+        while !isNull(node) {
+            const link = *pointerCast<*ProxyDataList>(node)
+            if legacyTextCompare(legacyItemName(link.Value), domain) == 0 {
+                selected = legacyListAdd(selected, link.Value)
+            } else {
+                legacyItemRelease(link.Value)
+            }
+            node = link.Next
+        }
+        legacyListFree(list)
+        return selected
+    }
+}
+
+extern c fn legacyDeleteDomainReady(
+    manager *void,
+    result *void,
+    domain *void
+) void as fotone_proxy_legacy_delete_domain_ready {
+    // SAFETY: callback owns the domain copy and fetched data references.
+    unsafe {
+        const none = null<*void>()
+        const list = legacyFetchFinish(manager, result, null<**void>())
+        const selected = selectCookieDomain(
+            list, pointerCast<*const u8>(domain))
+        if !isNull(selected) {
+            const callback = pointerCast<
+                extern c fn(*void, *void, *void) void
+            >(none)
+            legacyRemoveData(manager, 64, selected, none, callback, none)
+        }
+        legacyListRelease(selected, legacyItemRelease)
+        free(domain)
+    }
+}
+
+/// Remove cookies belonging to the named legacy domain.
+/// SAFETY: domain is a NUL-terminated native string.
+extern c fn LegacyDeleteCookieDomain(cookies *void, domain *const u8)
+void as webkit_cookie_manager_delete_cookies_for_domain {
+    // SAFETY: callback owns the copy until matching and removal complete.
+    unsafe {
+        legacyFetchData(cookieDataManager(cookies), 64, null<*void>(),
+            legacyDeleteDomainReady, legacyTextCopy(domain))
+    }
+}
+
+/// Fetch website data using GTK3's legacy type numbering.
+/// SAFETY: the manager and optional callback obey WebKit's async contract.
+extern c fn LegacyFetch(
+    manager *void,
+    kinds u32,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    context *void
+) void as webkit_website_data_manager_fetch {
+    legacyFetchData(manager, LegacyToEngineKinds(kinds), cancel, callback,
+        context)
+}
+
+/// Remove selected website data using GTK3's legacy type numbering.
+/// SAFETY: the list contains native WebKitWebsiteData entries.
+extern c fn LegacyRemove(
+    manager *void,
+    kinds u32,
+    items *void,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    context *void
+) void as webkit_website_data_manager_remove {
+    legacyRemoveData(manager, LegacyToEngineKinds(kinds), items, cancel,
+        callback, context)
+}
+
+/// Clear selected website data using GTK3's legacy type numbering.
+/// SAFETY: the manager and optional callback obey WebKit's async contract.
+extern c fn LegacyClear(
+    manager *void,
+    kinds u32,
+    since i64,
+    cancel *void,
+    callback extern c fn(*void, *void, *void) void,
+    context *void
+) void as webkit_website_data_manager_clear {
+    legacyClearData(manager, LegacyToEngineKinds(kinds), since, cancel,
+        callback, context)
+}
+
+/// Read an item's type flags using the GTK3 numbering.
+/// SAFETY: item is a live native WebKitWebsiteData object.
+extern c fn LegacyDataKinds(item *void) u32
+    as webkit_website_data_get_types {
+    // SAFETY: the resolved native symbol accepts the same WebKitWebsiteData.
+    unsafe {
+        const address = engineSymbol(cString("webkit_website_data_get_types"))
+        const call = pointerCast<extern c fn(*void) u32>(address)
+        return EngineToLegacyKinds(call(item))
+    }
+}
+
+/// Read the size of the selected website data types.
+/// SAFETY: item is a live native WebKitWebsiteData object.
+extern c fn LegacyDataSize(item *void, kinds u32) u64
+    as webkit_website_data_get_size {
+    // SAFETY: the resolved native symbol takes the engine flag mask.
+    unsafe {
+        const address = engineSymbol(cString("webkit_website_data_get_size"))
+        const call = pointerCast<extern c fn(*void, u32) u64>(address)
+        return call(item, LegacyToEngineKinds(kinds))
+    }
+}

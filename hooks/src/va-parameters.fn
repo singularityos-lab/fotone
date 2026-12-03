@@ -1,0 +1,136 @@
+package fotone.hooks
+
+extern c fn clearVaBytes(bytes *void, value i32, length usize) *void as memset
+
+fn vaByte(out *u8, offset usize, value u8) void {
+    // SAFETY: the caller checked the destination record and offset.
+    unsafe { *(out + offset) = value }
+}
+
+fn vaHalf(out *u8, offset usize, value u16) void {
+    // SAFETY: the pinned destination field is a naturally aligned u16.
+    unsafe { *pointerCast<*u16>(out + offset) = value }
+}
+
+fn vaWord(out *u8, offset usize, value u32) void {
+    // SAFETY: the pinned destination field is a naturally aligned u32.
+    unsafe { *pointerCast<*u32>(out + offset) = value }
+}
+
+/// Select the H.264 level based on the coded frame's macroblock dimensions.
+extern c fn VaLevel(width u16, height u16) u8 as fotone_vaenc_level {
+    if u32.From(width) * u32.From(height) <= 3600 { return 31 }
+    41
+}
+
+fn writeVaCrop(out *u8, right u32, bottom u32) void {
+    if right != 0 || bottom != 0 {
+        vaByte(out, 1068, 1)
+        vaWord(out, 1076, right)
+        vaWord(out, 1084, bottom)
+    }
+}
+
+/// Write one VAEncSequenceParameterBufferH264 for constrained baseline.
+/// SAFETY: out points to a writable 1132-byte libva 2.23 sequence record.
+extern c fn VaSequence(
+    out *u8,
+    width u32,
+    height u32,
+    blocksWide u16,
+    blocksHigh u16,
+    bitrate u32,
+    fps u32
+) void as fotone_vaenc_sequence_params {
+    discard clearVaBytes(out, 0, 1132)
+    vaByte(out, 1, VaLevel(blocksWide, blocksHigh))
+    vaWord(out, 4, 256)
+    vaWord(out, 8, 256)
+    vaWord(out, 12, 1)
+    vaWord(out, 16, bitrate)
+    vaWord(out, 20, 1)
+    vaHalf(out, 24, blocksWide)
+    vaHalf(out, 26, blocksHigh)
+    vaWord(out, 28, 1 | (1 << 2) | (1 << 5) | (4 << 6) | (2 << 10))
+    writeVaCrop(out, (u32.From(blocksWide) * 16 - width) / 2,
+        (u32.From(blocksHigh) * 16 - height) / 2)
+    vaByte(out, 1088, 1)
+    vaWord(out, 1092, (1 << 1) | (1 << 2) | (15 << 3) | (15 << 8) | (1 << 15))
+    vaWord(out, 1108, 1)
+    vaWord(out, 1112, fps * 2)
+}
+
+fn writeVaReference(out *u8, id u32, frame u32, flags u32) void {
+    vaWord(out, 0, id)
+    vaWord(out, 4, frame)
+    vaWord(out, 8, flags)
+    vaWord(out, 12, frame * 2)
+    vaWord(out, 16, frame * 2)
+}
+
+fn initializeVaReferences(out *u8, count usize) void {
+    // SAFETY: the caller supplies count complete 36-byte VAPictureH264 slots.
+    unsafe {
+        var index usize = 0
+        while index < count {
+            const item = out + index * 36
+            vaWord(item, 0, 4294967295)
+            vaWord(item, 8, 1)
+            index += 1
+        }
+    }
+}
+
+/// Write one VAEncPictureParameterBufferH264 and its previous reference.
+/// SAFETY: out points to a writable 648-byte libva 2.23 picture record.
+extern c fn VaPicture(
+    out *u8,
+    current u32,
+    previous u32,
+    coded u32,
+    frame u16,
+    idr bool,
+    hasReference bool
+) void as fotone_vaenc_picture_params {
+    discard clearVaBytes(out, 0, 648)
+    const flags u32 = if idr { 515 } else { 514 }
+    const number = u32.From(frame)
+    writeVaReference(out, current, number, 0)
+    // SAFETY: the first reference follows CurrPic in the output record.
+    unsafe {
+        const references = out + 36
+        initializeVaReferences(references, 16)
+        if !idr && hasReference {
+            writeVaReference(references, previous, number - 1, 8)
+        }
+    }
+    vaWord(out, 612, coded)
+    vaHalf(out, 620, frame)
+    vaByte(out, 622, 26)
+    vaWord(out, 628, flags)
+}
+
+/// Write one VAEncSliceParameterBufferH264 from the matching picture.
+/// SAFETY: out borrows 3140 bytes and picture borrows a 648-byte record.
+extern c fn VaSlice(
+    out *u8,
+    picture *const u8,
+    blocks u32,
+    pictureId u16,
+    idr bool
+) void as fotone_vaenc_slice_params {
+    discard clearVaBytes(out, 0, 3140)
+    vaWord(out, 4, blocks)
+    vaWord(out, 8, 4294967295)
+    vaHalf(out, 14, pictureId)
+    // SAFETY: both contiguous reference lists fit within the checked record.
+    unsafe {
+        const list = out + 36
+        initializeVaReferences(list, 64)
+        if idr { vaByte(out, 12, 2) }
+        else {
+            vaByte(out, 33, 1)
+            discard copyHookBytes(list, picture + 36, 36)
+        }
+    }
+}

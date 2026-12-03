@@ -1,0 +1,275 @@
+package fotone.proxy
+
+/// Shared private data for proxy print, chooser and inspector objects.
+@layout(c)
+struct ProxyExtra {
+    /// Weak reference to the hosting view.
+    View *void
+    /// GdkRGBA, sized for GTK3 and interpreted by the active toolkit.
+    Color [4]u64
+    /// Retained GTK print settings.
+    Settings *void
+    /// Retained GTK print page setup.
+    Setup *void
+}
+
+fn extraSlot(object *void) **void {
+    // SAFETY: the appended pointer immediately follows the GObject instance.
+    unsafe {
+        const base = pointerCast<*u8>(object)
+        const layout = proxyTypeInfo(proxyObjectType())
+        return pointerCast<**void>(base + usize.From(layout.InstanceBytes))
+    }
+}
+
+fn extraData(object *void) *ProxyExtra {
+    // SAFETY: all three extra types share the same private data.
+    unsafe { return pointerCast<*ProxyExtra>(*extraSlot(object)) }
+}
+
+fn extraViewSlot(data *ProxyExtra) **void {
+    // SAFETY: View is the leading field of the private allocation.
+    unsafe { return pointerCast<**void>(data) }
+}
+
+fn extraColor(data *ProxyExtra) *void {
+    // SAFETY: the leading pointer is followed by aligned color storage.
+    unsafe { return pointerCast<*u8>(data) + offsetOf<ProxyExtra>("Color") }
+}
+
+fn extraColorSize() usize {
+    if proxyFormat() { 32 } else { 16 }
+}
+
+extern c fn extraInit(object *void, klass *void) void
+    as fotone_proxy_extra_init {
+    // SAFETY: the new GObject owns the extra slot exclusively.
+    unsafe { *extraSlot(object) = engineAllocate(sizeOf<ProxyExtra>()) }
+}
+
+fn extraSetView(data *ProxyExtra, viewObject *void) void {
+    // SAFETY: GLib owns writes to the registered weak pointer.
+    unsafe {
+        const slot = extraViewSlot(data)
+        if !isNull(*slot) { proxyWeakRemove(*slot, slot) }
+        *slot = viewObject
+        if !isNull(viewObject) { proxyWeakAdd(viewObject, slot) }
+    }
+}
+
+extern c fn extraFinalize(object *void) void as fotone_proxy_extra_finalize {
+    // SAFETY: finalization owns the allocation and all remaining references.
+    unsafe {
+        const data = extraData(object)
+        extraSetView(data, null<*void>())
+        if !isNull((*data).Settings) { engineUnref((*data).Settings) }
+        if !isNull((*data).Setup) { engineUnref((*data).Setup) }
+        engineFree(data)
+        const parent = pointerCast<*ProxyObjectClass>(
+            proxyClass(proxyObjectType())
+        )
+        const finalize = (*parent).Finalize
+        finalize(object)
+    }
+}
+
+fn extraReplace(old *void, object *void) *void {
+    const next = if isNull(object) { object } else { engineRef(object) }
+    if !isNull(old) { engineUnref(old) }
+    next
+}
+
+extern c fn extraSetProperty(
+    object *void,
+    id u32,
+    value *const void,
+    spec *void
+) void as fotone_proxy_extra_set_property {
+    // SAFETY: installed GParamSpecs enforce the incoming value type.
+    unsafe {
+        const data = extraData(object)
+        if id == 1 { extraSetView(data, signalGetObject(value)) }
+        if id == 2 {
+            (*data).Settings = extraReplace((*data).Settings,
+                signalGetObject(value))
+        }
+        if id == 3 {
+            (*data).Setup = extraReplace((*data).Setup, signalGetObject(value))
+        }
+        if id == 4 {
+            const boxed = pointerCast<*const PropertyValue>(value)
+            const color = signalGetBoxed(boxed)
+            if !isNull(color) {
+                discard proxyCopy(extraColor(data), color, extraColorSize())
+            }
+        }
+    }
+}
+
+extern c fn extraGetProperty(
+    object *void,
+    id u32,
+    value *void,
+    spec *void
+) void as fotone_proxy_extra_get_property {
+    // SAFETY: the result carries the type registered for the property.
+    unsafe {
+        const data = extraData(object)
+        if id == 1 { signalSetObject(value, (*data).View) }
+        if id == 2 { signalSetObject(value, (*data).Settings) }
+        if id == 3 { signalSetObject(value, (*data).Setup) }
+        if id == 4 {
+            signalSetBoxed(pointerCast<*PropertyValue>(value), extraColor(data))
+        }
+        if id == 5 { proxyValuePutUInt(value, 0) }
+        if id == 6 { propertyPutBool(value, 0) }
+        if id == 7 { proxyValuePutString(value, InspectorURI(object)) }
+    }
+}
+
+fn extraCallbacks(&klass ProxyObjectClass) void {
+    klass.Finalize = extraFinalize
+    klass.SetProperty = extraSetProperty
+    klass.GetProperty = extraGetProperty
+}
+
+fn extraClass(klass *void) usize {
+    // SAFETY: these types all derive directly from GObject.
+    unsafe {
+        const native = pointerCast<*ProxyObjectClass>(klass)
+        extraCallbacks(&(*native))
+        return (*native).Kind
+    }
+}
+
+fn extraSignal(
+    name *const u8,
+    kind usize,
+    returned usize,
+    handled bool
+) void {
+    // SAFETY: all registered names and the GLib methods have static lifetime.
+    unsafe {
+        const none = null<*void>()
+        const enabled extern c fn(*void, *void, *const void, *void) i32 =
+            signalTrue
+        const accumulator = if handled { enabled } else {
+            pointerCast<extern c fn(*void, *void, *const void, *void) i32>(none)
+        }
+        discard proxySignalNew(name, kind, 2, 0, accumulator, none,
+            signalMarshal, returned, 0)
+    }
+}
+
+extern c fn extraPrintClass(klass *void, other *void) void
+    as fotone_proxy_print_class {
+    // SAFETY: the GLib owner holds this class for registration and use.
+    unsafe {
+        const kind = extraClass(klass)
+        const none = null<*const u8>()
+        proxyInstallProperty(klass, 1, objectSpec(cString("web-view"),
+            none, none, proxyViewType(), 235))
+        proxyInstallProperty(klass, 2, objectSpec(
+            cString("print-settings"), none, none, proxySettingsType(), 227))
+        proxyInstallProperty(klass, 3, objectSpec(
+            cString("page-setup"), none, none, proxySetupType(), 227))
+        extraSignal(cString("finished"), kind, 4, false)
+        const data = null<*void>()
+        const accumulator = pointerCast<
+            extern c fn(*void, *void, *const void, *void) i32
+        >(data)
+        discard proxySignalNew(cString("failed"), kind, 2, 0, accumulator,
+            data, signalMarshal, 4, 1, proxyErrorType())
+        if proxyFormat() {
+            extraSignal(cString("create-custom-widget"), kind,
+                proxyCustomWidget(), false)
+        }
+    }
+}
+
+extern c fn extraChooserClass(klass *void, other *void) void
+    as fotone_proxy_chooser_class {
+    // SAFETY: the GLib owner holds this class for registration and use.
+    unsafe {
+        const kind = extraClass(klass)
+        const none = null<*const u8>()
+        proxyInstallProperty(klass, 4, boxedSpec(cString("rgba"),
+            none, none, proxyRGBAType(), 231))
+        extraSignal(cString("finished"), kind, 4, false)
+    }
+}
+
+extern c fn extraInspectorClass(klass *void, other *void) void
+    as fotone_proxy_inspector_class {
+    // SAFETY: the GLib owner holds this class for registration and use.
+    unsafe {
+        const kind = extraClass(klass)
+        const none = null<*const u8>()
+        proxyInstallProperty(klass, 5, uintSpec(
+            cString("attached-height"), none, none, 0, 4294967295, 0, 225))
+        proxyInstallProperty(klass, 6, boolSpec(cString("can-attach"),
+            none, none, 0, 225))
+        proxyInstallProperty(klass, 7, strSpec(
+            cString("inspected-uri"), none, none, none, 225))
+        extraSignal(cString("open-window"), kind, 20, true)
+        extraSignal(cString("attach"), kind, 20, true)
+        extraSignal(cString("detach"), kind, 20, true)
+        extraSignal(cString("bring-to-front"), kind, 20, true)
+        extraSignal(cString("closed"), kind, 4, false)
+    }
+}
+
+/// Register the print operation GType.
+extern c fn PrintOperationType() usize as webkit_print_operation_get_type {
+    // SAFETY: GLib keeps its static type name and registered class callback.
+    unsafe {
+        return proxySubclass(proxyObjectType(), cString("WebKitPrintOperation"),
+            cString("fotone-proxy-print-type"), 0, 8, extraPrintClass,
+            extraInit)
+    }
+}
+
+/// Register the color chooser GType.
+extern c fn ColorChooserType() usize as webkit_color_chooser_request_get_type {
+    // SAFETY: GLib keeps its static type name and registered class callback.
+    unsafe {
+        return proxySubclass(proxyObjectType(),
+            cString("WebKitColorChooserRequest"),
+            cString("fotone-proxy-chooser-type"), 0, 8, extraChooserClass,
+            extraInit)
+    }
+}
+
+/// Register the inspector GType.
+extern c fn InspectorType() usize as webkit_web_inspector_get_type {
+    // SAFETY: GLib keeps its static type name and registered class callback.
+    unsafe {
+        return proxySubclass(proxyObjectType(), cString("WebKitWebInspector"),
+            cString("fotone-proxy-inspector-type"), 0, 8, extraInspectorClass,
+            extraInit)
+    }
+}
+
+fn newExtra(kind usize, viewObject *void) *void {
+    // SAFETY: these registered types allocate the shared private slot.
+    unsafe {
+        const object = proxyNewObject(kind, null<*const u8>())
+        extraSetView(extraData(object), viewObject)
+        return object
+    }
+}
+
+/// Borrow the unique inspector associated with this view.
+/// SAFETY: the caller holds the view throughout the lookup.
+extern c fn ProxyInspector(viewObject *void) *void as fotone_proxy_inspector {
+    if isNull(viewObject) { return viewObject }
+    // SAFETY: the view owns the inspector via qdata.
+    unsafe {
+        const key = proxyQuark(cString("fotone-webkitgtk-inspector"))
+        const current = proxyGetQuark(viewObject, key)
+        if !isNull(current) { return current }
+        const inspector = newExtra(InspectorType(), viewObject)
+        proxyOwnQuark(viewObject, key, inspector, engineUnref)
+        return inspector
+    }
+}
