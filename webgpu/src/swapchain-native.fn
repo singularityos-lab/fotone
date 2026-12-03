@@ -1,0 +1,262 @@
+package fotone.webgpu
+
+/// Dawn's wide-offset DMA-BUF plane.
+@layout(c)
+struct DawnSwapPlane {
+    /// Borrowed surface descriptor.
+    FD i32
+    /// Offset in the shared allocation.
+    Offset u64
+    /// Width of one row in bytes.
+    Stride u32
+}
+
+/// Dawn DMA-BUF descriptor chained into a memory import.
+@layout(c)
+struct DawnSwapDMABuf {
+    /// Native descriptor chain.
+    Chain DawnChainedStruct
+    /// Texture extent.
+    Size TextureExtent
+    /// DRM FourCC format.
+    Format u32
+    /// DRM layout modifier.
+    Modifier u64
+    /// Count of valid borrowed planes.
+    Count usize
+    /// Borrowed Dawn plane array.
+    Planes *const void
+}
+
+/// Dawn shared texture memory import descriptor.
+@layout(c)
+struct DawnSwapMemory {
+    /// DMA-BUF extension chain.
+    NextInChain *void
+    /// Diagnostic label.
+    Label DawnText
+}
+
+/// Image layout chain used by both Vulkan access operations.
+@layout(c)
+struct DawnSwapImageLayout {
+    /// Native descriptor chain.
+    Chain DawnChainedStruct
+    /// Image layout before access.
+    OldLayout i32
+    /// Image layout after access.
+    NewLayout i32
+}
+
+/// Access descriptor for an imported Dawn texture.
+@layout(c)
+struct DawnSwapBegin {
+    /// Vulkan image layout extension.
+    NextInChain *void
+    /// Whether concurrent read is enabled.
+    ConcurrentRead u32
+    /// Whether the texture was initialized.
+    Initialized u32
+    /// Count of prerequisite fences.
+    FenceCount usize
+    /// Borrowed prerequisite fence handles.
+    Fences *const void
+    /// Count of prerequisite fence values.
+    SignalCount usize
+    /// Borrowed prerequisite fence values.
+    Values *const u64
+}
+
+/// Native result of ending access to an imported texture.
+@layout(c)
+struct DawnSwapEnd {
+    /// Output Vulkan image layout extension.
+    NextInChain *void
+    /// Whether Dawn initialized the texture.
+    Initialized u32
+    /// Count of returned fences.
+    FenceCount usize
+    /// Borrowed returned fence handles until native disposal.
+    Fences *void
+    /// Count of returned fence values.
+    SignalCount usize
+    /// Borrowed returned fence values until native disposal.
+    Values *const u64
+}
+
+/// Sync FD extension chained into a Dawn fence export.
+@layout(c)
+struct DawnSwapSyncFD {
+    /// Native descriptor chain.
+    Chain DawnChainedStruct
+    /// Borrowed Linux sync FD.
+    FD i32
+}
+
+/// Dawn fence export result.
+@layout(c)
+struct DawnSwapFence {
+    /// Sync FD output extension.
+    NextInChain *void
+    /// Exported handle type.
+    Type u32
+}
+
+extern c fn freeSwapEnd(procedure *void, state *DawnSwapEnd)
+    void as fotone_webgpu_swap_free_end
+
+fn copySwapPlanes(source *SurfaceBuffer, count usize, &planes [DawnSwapPlane])
+    void {
+    // SAFETY: the surface lease grants access to the counted owned planes.
+    unsafe {
+        var index usize = 0
+        while index < count {
+            const entry = *surfacePlane(source, index)
+            planes[index] = DawnSwapPlane {
+                FD = entry.FD Offset = u64.From(entry.Offset)
+                Stride = entry.Stride
+            }
+            index += 1
+        }
+    }
+}
+
+fn importSwapMemory(
+    start *void,
+    device *void,
+    source *SurfaceBuffer,
+    &planes [DawnSwapPlane]
+) SwapSlot {
+    // SAFETY: the native call borrows the configured inline plane count.
+    unsafe {
+        const buffer = *source
+        const count = usize.From(buffer.Count)
+        copySwapPlanes(source, count, &planes)
+        const none = null<*void>()
+        var dma = DawnSwapDMABuf {
+            Chain = DawnChainedStruct { Next = none SType = 327710 }
+            Size = TextureExtent {
+                Width = buffer.Width Height = buffer.Height Depth = 1
+            }
+            Format = buffer.Format Modifier = buffer.Modifier Count = count
+            Planes = planes.pointer
+        }
+        var desc = DawnSwapMemory {
+            NextInChain = pointerCast<*void>(&dma)
+            Label = dawnText(null<*const u8>())
+        }
+        const load = pointerCast<extern c fn(*void, &DawnSwapMemory) *void>(
+            start
+        )
+        return SwapSlot { Memory = load(device, &desc) Texture = none }
+    }
+}
+
+fn importSwapNative(
+    createMemory *void,
+    createTexture *void,
+    device *void,
+    source *SurfaceBuffer,
+    chain *SwapChain,
+    result *SwapSlot
+) void {
+    // SAFETY: Dawn borrows descriptors while the surface is leased.
+    unsafe {
+        const empty = DawnSwapPlane { FD = -1 Offset = 0 Stride = 0 }
+        var planes [4]DawnSwapPlane = [empty, empty, empty, empty]
+        var imported = importSwapMemory(createMemory, device, source, &planes)
+        if !isNull(imported.Memory) {
+            const buffer = *source
+            const options = *chain
+            const formats = if options.ViewCount == 0 {
+                null<*const u32>()
+            } else {
+                options.Views
+            }
+            var desc = DawnTextureDescriptor {
+                NextInChain = null<*void>() Label = dawnText(null<*const u8>())
+                Usage = options.Usage Dimension = 2 Format = options.Format
+                Size = TextureExtent {
+                    Width = buffer.Width Height = buffer.Height Depth = 1
+                }
+                MipLevelCount = 1 SampleCount = 1
+                ViewFormatCount = options.ViewCount ViewFormats = formats
+            }
+            const create = pointerCast<extern c fn(
+                *void, &DawnTextureDescriptor
+            ) *void>(createTexture)
+            imported.Texture = create(imported.Memory, &desc)
+        }
+        *result = imported
+    }
+}
+
+fn swapImageLayout(kind u32) DawnSwapImageLayout {
+    // SAFETY: the native layout record has no additional chained extension.
+    unsafe {
+        return DawnSwapImageLayout {
+            Chain = DawnChainedStruct { Next = null<*void>() SType = kind }
+            OldLayout = 0 NewLayout = 0
+        }
+    }
+}
+
+fn beginSwapNative(start *void, memory *void, texture *void) bool {
+    // SAFETY: Dawn borrows both imported handles and the access descriptor.
+    unsafe {
+        var layout = swapImageLayout(327719)
+        var desc = DawnSwapBegin {
+            NextInChain = pointerCast<*void>(&layout)
+            ConcurrentRead = 0 Initialized = 0 FenceCount = 0
+            Fences = null<*void>() SignalCount = 0 Values = null<*u64>()
+        }
+        const begin = pointerCast<extern c fn(
+            *void, *void, &DawnSwapBegin
+        ) u32>(start)
+        return begin(memory, texture, &desc) == 1
+    }
+}
+
+fn exportFenceNative(proc *void, fence *void) i32 {
+    // SAFETY: Dawn's fence and the chained output remain live through export.
+    unsafe {
+        var sync = DawnSwapSyncFD {
+            Chain = DawnChainedStruct { Next = null<*void>() SType = 327725 }
+            FD = -1
+        }
+        var info = DawnSwapFence {
+            NextInChain = pointerCast<*void>(&sync) Type = 0
+        }
+        const get = pointerCast<extern c fn(*void, &DawnSwapFence) void>(proc)
+        get(fence, &info)
+        return if info.Type == 2 { sync.FD } else { -1 }
+    }
+}
+
+fn endSwapNative(
+    proc *void,
+    release *void,
+    memory *void,
+    texture *void,
+    out *i32
+) bool {
+    // SAFETY: native fences remain borrowed until their members are released.
+    unsafe {
+        var layout = swapImageLayout(327720)
+        var state = DawnSwapEnd {
+            NextInChain = pointerCast<*void>(&layout)
+            Initialized = 0 FenceCount = 0 Fences = null<*void>()
+            SignalCount = 0 Values = null<*const u64>()
+        }
+        const end = pointerCast<extern c fn(
+            *void, *void, &DawnSwapEnd
+        ) u32>(proc)
+        if end(memory, texture, &state) != 1 { return false }
+        if state.FenceCount != 0 && !isNull(out) {
+            const fences = pointerCast<**void>(state.Fences)
+            copySwapFence(out, *(fences + state.FenceCount - 1))
+        }
+        freeSwapEnd(release, pointerCast<*DawnSwapEnd>(&state))
+        return true
+    }
+}

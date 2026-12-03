@@ -48,7 +48,6 @@ extern c fn nativeRequestDevice(
     proc *void,
     adapter *void,
     desc *DawnDeviceDescriptor,
-    device *void,
     request *void
 ) void as fotone_webgpu_native_request_device
 
@@ -240,7 +239,7 @@ fn prepareDevice(
                 NextInChain = none Label = dawnText(queueLabel)
             }
             DeviceLostCallbackInfo = DawnDeviceLostCallbackInfo {
-                NextInChain = none Mode = 0 Callback = none
+                NextInChain = none Mode = 3 Callback = none
                 Userdata1 = device Userdata2 = none
             }
             UncapturedErrorCallbackInfo = DawnUncapturedErrorCallbackInfo {
@@ -272,7 +271,7 @@ extern c fn AdapterRequestDevice(
         var native = prepareDevice(nativeAdapter, desc, device)
         const name = cString("wgpuAdapterRequestDevice")
         nativeRequestDevice(requiredBufferSymbol(name), nativeAdapter,
-            pointerCast<*DawnDeviceDescriptor>(&native), device, request)
+            pointerCast<*DawnDeviceDescriptor>(&native), request)
         releaseBlock(pointerCast<*void>(native.RequiredFeatures))
         drop(native.RequiredLimits)
     }

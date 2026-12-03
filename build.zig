@@ -391,7 +391,8 @@ pub fn build(b: *std.Build) void {
         "src/native.fn", "src/pass-layouts.fn", "src/pass.fn",
         "src/pipeline-layouts.fn", "src/pipeline.fn", "src/queue.fn",
         "src/resource.fn", "src/shader-layouts.fn", "src/shader.fn",
-        "src/surface.fn", "src/swapchain.fn", "src/texture-formats.fn",
+        "src/surface.fn", "src/swapchain-native.fn", "src/swapchain.fn",
+        "src/texture-formats.fn",
         "src/transfer.fn",
         "src/wtf-string.fn", "src/xr.fn",
     }, false);

@@ -99,12 +99,14 @@ extern c fn bufferSetLabelNative(
 extern c fn bufferInjectNative(
     procedure *void,
     device *void,
+    kind u32,
     message *const u8
 ) void as fotone_webgpu_buffer_inject_native
 extern c fn bufferMapNative(
     procedure *void,
     buffer *void,
     mode u64,
+    offset usize,
     size usize,
     request *void
 ) void as fotone_webgpu_buffer_map_native
@@ -312,7 +314,7 @@ fn injectBufferError(buffer *GPUBuffer, message *const u8) void {
         const device = bufferNativeDevice((*buffer).Device)
         if isNull(device) { return }
         const sym = requiredBufferSymbol(cString("wgpuDeviceInjectError"))
-        bufferInjectNative(sym, device, message)
+        bufferInjectNative(sym, device, 2, message)
     }
 }
 
@@ -402,7 +404,7 @@ void {
     // SAFETY: ownership of the request transfers to Dawn's callback.
     unsafe {
         const symbol = requiredBufferSymbol(cString("wgpuBufferMapAsync"))
-        bufferMapNative(symbol, (*buffer).Native, u64.From(mode),
+        bufferMapNative(symbol, (*buffer).Native, u64.From(mode), 0,
             usize.From(whole), request)
     }
 }

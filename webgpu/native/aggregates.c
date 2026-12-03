@@ -12,14 +12,14 @@ static void map_ready(WGPUMapAsyncStatus status, WGPUStringView message,
 }
 
 void fotone_webgpu_buffer_map_native(WGPUProcBufferMapAsync map, WGPUBuffer buffer,
-    uint64_t mode, size_t size, void *request)
+    uint64_t mode, size_t offset, size_t size, void *request)
 {
     WGPUBufferMapCallbackInfo callback = {
         .mode = WGPUCallbackMode_AllowSpontaneous,
         .callback = map_ready,
         .userdata1 = request,
     };
-    (void)map(buffer, mode, 0, size, callback);
+    (void)map(buffer, mode, offset, size, callback);
 }
 
 void fotone_webgpu_buffer_label_native(WGPUProcBufferSetLabel set,
@@ -29,9 +29,9 @@ void fotone_webgpu_buffer_label_native(WGPUProcBufferSetLabel set,
 }
 
 void fotone_webgpu_buffer_inject_native(WGPUProcDeviceInjectError inject,
-    WGPUDevice device, const char *message)
+    WGPUDevice device, WGPUErrorType kind, const char *message)
 {
-    inject(device, WGPUErrorType_Validation,
+    inject(device, kind,
         (WGPUStringView){ message, WGPU_STRLEN });
 }
 
@@ -211,18 +211,15 @@ static void uncaptured_error(const WGPUDevice *native, WGPUErrorType type,
 }
 
 void fotone_webgpu_native_request_device(WGPUProcAdapterRequestDevice start,
-    WGPUAdapter adapter, WGPUDeviceDescriptor *desc, void *device, void *request)
+    WGPUAdapter adapter, WGPUDeviceDescriptor *desc, void *request)
 {
     const WGPURequestDeviceCallbackInfo cb = {
         .mode = WGPUCallbackMode_AllowSpontaneous,
         .callback = device_ready,
         .userdata1 = request,
     };
-    desc->deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
     desc->deviceLostCallbackInfo.callback = device_lost;
-    desc->deviceLostCallbackInfo.userdata1 = device;
     desc->uncapturedErrorCallbackInfo.callback = uncaptured_error;
-    desc->uncapturedErrorCallbackInfo.userdata1 = device;
     (void)start(adapter, desc, cb);
 }
 

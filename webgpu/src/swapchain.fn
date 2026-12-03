@@ -70,32 +70,6 @@ struct SwapDrain {
     Done i32
 }
 
-extern c fn importSwapNative(
-    createMemory *void,
-    createTexture *void,
-    device *void,
-    source *SurfaceBuffer,
-    usage u64,
-    format u32,
-    count usize,
-    views *const u32,
-    result *SwapSlot
-) void as fotone_webgpu_swap_import_native
-extern c fn beginSwapNative(
-    enter *void,
-    memory *void,
-    texture *void
-) bool as fotone_webgpu_swap_begin_native
-extern c fn endSwapNative(
-    end *void,
-    release *void,
-    memory *void,
-    texture *void,
-    fence extern c fn(*void, *void) void,
-    context *void
-) bool as fotone_webgpu_swap_end_native
-extern c fn exportFenceNative(proc *void, fence *void) i32
-    as fotone_webgpu_fence_native
 extern c fn queueNotifyNative(proc *void, queue *void, wait *void) void
     as fotone_webgpu_swap_queue_notify
 extern c fn setSwapAtom(&value i32, next i32) void as g_atomic_int_set
@@ -160,8 +134,7 @@ fn importSwapSlots(
         var index usize = 0
         while index < count {
             importSwapNative(load, create, device, buffers + index,
-                (*chain).Usage, (*chain).Format,
-                (*chain).ViewCount, (*chain).Views, slots + index)
+                chain, slots + index)
             index += 1
         }
         (*chain).Count = count
@@ -269,17 +242,14 @@ fn drainSwap(device *void) void {
     }
 }
 
-extern c fn swapFence(out *void, fence *void) void
-    as fotone_webgpu_swap_observe_fence {
-    if isNull(out) { return }
+fn copySwapFence(out *i32, fence *void) void {
     // SAFETY: the borrowed Dawn fence stays live until native end returns.
     unsafe {
         const name = cString("wgpuSharedFenceExportInfo")
         const export = requiredBufferSymbol(name)
         const fd = exportFenceNative(export, fence)
         if fd < 0 { return }
-        const result = pointerCast<*i32>(out)
-        *result = duplicateSurfaceFD(fd)
+        *out = duplicateSurfaceFD(fd)
     }
 }
 
@@ -291,7 +261,7 @@ fn endSwapNativeCall(slot *SwapSlot, out *i32) bool {
         const release = requiredBufferSymbol(
             cString("wgpuSharedTextureMemoryEndAccessStateFreeMembers"))
         return endSwapNative(end, release, (*slot).Memory, (*slot).Texture,
-            swapFence, out)
+            out)
     }
 }
 
