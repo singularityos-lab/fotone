@@ -228,9 +228,9 @@ extern c fn RemoveSession(s *OcdmSession) u32 as opencdm_session_remove {
     unsafe {
         const system = sessionSystem(s)
         if (*system).Kind == 1 { return widevineSessionRemove(s) }
+        ReleaseSessionKeys(s, false)
+        return 0
     }
-    ReleaseSessionKeys(s, false)
-    0
 }
 
 fn detachSession(&s OcdmSession) *void {

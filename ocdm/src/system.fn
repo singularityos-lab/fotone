@@ -51,7 +51,11 @@ fn mimeEnd(mime *const u8, size usize) usize {
 }
 
 fn mimeIs(mime *const u8, size usize, known *const u8) bool {
-    size == stringLength(known) && asciiPrefix(mime, known, size) == 0
+    // SAFETY: Both strings have size readable bytes when their lengths agree.
+    unsafe {
+        const knownSize = stringLength(known)
+        return size == knownSize && asciiPrefix(mime, known, size) == 0
+    }
 }
 
 fn knownVideo(mime *const u8, size usize) bool {

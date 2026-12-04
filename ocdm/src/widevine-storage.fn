@@ -57,7 +57,8 @@ extern c fn WidevineLibraryPath(out *u8, capacity usize) isize
 /// SAFETY: path is a NUL-terminated native path.
 extern c fn WidevineLibraryExists(path *const u8) bool
     as fotone_ocdm_widevine_library_exists {
-    cdmFileTest(path, 1) != 0
+    // SAFETY: GLib borrows the NUL-terminated path for the call.
+    unsafe { return cdmFileTest(path, 1) != 0 }
 }
 
 fn validFileByte(byte u8) bool {
@@ -159,7 +160,8 @@ fn saveStorage(path *const u8, bytes *const u8, size usize) bool {
 
 fn writeStorage(path *const u8, bytes *const u8, size usize) bool {
     if size == 0 {
-        discard cdmUnlink(path)
+        // SAFETY: The file path remains valid until unlink returns.
+        unsafe { discard cdmUnlink(path) }
         return true
     }
     saveStorage(path, bytes, size)
@@ -176,7 +178,8 @@ extern c fn WidevineWrite(
     const path = storageFile(name, size)
     if isNull(path) { return 2 }
     const ok = writeStorage(path, bytes, length)
-    ocdmFree(path)
+    // SAFETY: storageFile transferred ownership to this call.
+    unsafe { ocdmFree(path) }
     if ok { 0 } else { 2 }
 }
 

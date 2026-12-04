@@ -10,8 +10,11 @@ extern c fn SetSessionKey(
 ) void as fotone_ocdm_session_set_key {
     const registry = sessionRegistry(s)
     lockRegistry(registry)
-    if StoreOcdmKey(sessionKeys(s), id, value, status) {
-        wakeRegistry(registry)
+    // SAFETY: The live session owns the key slots under the registry lock.
+    unsafe {
+        if StoreOcdmKey(sessionKeys(s), id, value, status) {
+            wakeRegistry(registry)
+        }
     }
     unlockRegistry(registry)
 }

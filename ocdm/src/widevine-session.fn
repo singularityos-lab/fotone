@@ -64,10 +64,13 @@ fn appendCDMSession(&registry CDMSessions, session *CDMSession) bool {
         const size usize = if registry.Capacity == 0 { 16 } else {
             registry.Capacity * 2
         }
-        const slots = growSlots(registry.Slots, size, sizeOf<OcdmSlot>())
-        if isNull(slots) { return false }
-        registry.Slots = slots
-        registry.Capacity = size
+        // SAFETY: The worker owns the registry slot allocation.
+        unsafe {
+            const slots = growSlots(registry.Slots, size, sizeOf<OcdmSlot>())
+            if isNull(slots) { return false }
+            registry.Slots = slots
+            registry.Capacity = size
+        }
     }
     // SAFETY: the worker owns the live capacity and slot count.
     unsafe {

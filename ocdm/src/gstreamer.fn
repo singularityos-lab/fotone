@@ -108,15 +108,18 @@ fn gstMap(buffer *void, flags u32) GstMapping {
 }
 
 fn gstUnmap(&map GstMapping) void {
-    if map.Mapped { unmapBuffer(map.Buffer, &map.Info) }
+    // SAFETY: A successful map keeps its buffer live until unmap.
+    unsafe {
+        if map.Mapped { unmapBuffer(map.Buffer, &map.Info) }
+    }
 }
 
 fn gstCipher(buffer *void) GstCipher {
     var cipher = GstCipher { Mode = 0 Crypt = 0 Skip = 0 }
-    const meta = getProtection(buffer, protectionType())
-    if isNull(meta) { return cipher }
     // SAFETY: the live GstBuffer owns the metadata and its properties.
     unsafe {
+        const meta = getProtection(buffer, protectionType())
+        if isNull(meta) { return cipher }
         const info = (*meta).Info
         if isNull(info) { return cipher }
         const mode = structureString(info, cString("cipher-mode"))

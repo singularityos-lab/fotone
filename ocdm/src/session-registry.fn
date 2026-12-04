@@ -172,11 +172,14 @@ fn growRegistry(&registry OcdmRegistry) bool {
     const size usize = if registry.Capacity == 0 { 16 } else {
         registry.Capacity * 2
     }
-    const slots = growSlots(registry.Slots, size, sizeOf<OcdmSlot>())
-    if isNull(slots) { return false }
-    registry.Slots = slots
-    registry.Capacity = size
-    true
+    // SAFETY: The locked registry owns the existing slot allocation.
+    unsafe {
+        const slots = growSlots(registry.Slots, size, sizeOf<OcdmSlot>())
+        if isNull(slots) { return false }
+        registry.Slots = slots
+        registry.Capacity = size
+        return true
+    }
 }
 
 fn registerSession(&registry OcdmRegistry, s *OcdmSession) bool {
