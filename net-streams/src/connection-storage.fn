@@ -32,7 +32,10 @@ struct ConnectionStorage {
 }
 
 fn allocateConnection() usize {
-    transportHandle(allocateZeroed(1, sizeOf<ConnectionStorage>()))
+    // SAFETY: calloc gives the connection ownership of its native storage.
+    unsafe {
+        return transportHandle(allocateZeroed(1, sizeOf<ConnectionStorage>()))
+    }
 }
 
 fn allocateHost(length usize) *u8 {

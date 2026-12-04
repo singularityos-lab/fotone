@@ -31,12 +31,15 @@ extern c fn newHttp3Client(
 
 /// Initialize settings and publish the native HTTP/3 client.
 extern c fn CreateHttp3Client(&input Http3Setup) bool as fotone_http3_create {
-    defaultHttp3Settings(input.SettingsVersion, input.Settings)
-    newHttp3Client(
-        input.Output, input.CallbacksVersion, input.Callbacks,
-        input.SettingsVersion, input.Settings, defaultHttp3Memory(),
-        input.User
-    ) == 0
+    // SAFETY: The caller owns the initialized settings and callback table.
+    unsafe {
+        defaultHttp3Settings(input.SettingsVersion, input.Settings)
+        return newHttp3Client(
+            input.Output, input.CallbacksVersion, input.Callbacks,
+            input.SettingsVersion, input.Settings, defaultHttp3Memory(),
+            input.User
+        ) == 0
+    }
 }
 
 /// Callback table checked against the pinned nghttp3 headers.
@@ -147,9 +150,12 @@ fn openControl(conn usize, &stream i64) bool {
 
 extern c fn growCredit(conn usize, stream i64, size u64) void
     as fotone_stream_grow_credit {
-    const quic = quicTransport(conn)
-    discard extendStreamCredit(quic, stream, size)
-    extendConnectionCredit(quic, size)
+    // SAFETY: The worker retains its QUIC connection through the credit update.
+    unsafe {
+        const quic = quicTransport(conn)
+        discard extendStreamCredit(quic, stream, size)
+        extendConnectionCredit(quic, size)
+    }
 }
 
 fn bindQpack(conn usize) bool {
@@ -158,7 +164,8 @@ fn bindQpack(conn usize) bool {
     if !openControl(conn, &encoder) || !openControl(conn, &decoder) {
         return false
     }
-    bindQpacks(http3Transport(conn), encoder, decoder) == 0
+    // SAFETY: The worker owns a live HTTP/3 connection.
+    unsafe { return bindQpacks(http3Transport(conn), encoder, decoder) == 0 }
 }
 
 /// Start HTTP/3 and submit requests queued during the handshake.
@@ -167,9 +174,12 @@ extern c fn Handshake(conn usize) bool as fotone_foundation_h3_handshake {
     setHandshakeTime(conn, now - handshakeStart(conn))
     if !createHttp3(conn) { return false }
     var control i64 = -1
-    const http3 = http3Transport(conn)
-    if !openControl(conn, &control) || bindControl(http3, control) != 0 {
-        return false
+    // SAFETY: createHttp3 published this worker's live HTTP/3 transport.
+    unsafe {
+        const http3 = http3Transport(conn)
+        if !openControl(conn, &control) || bindControl(http3, control) != 0 {
+            return false
+        }
     }
     if !bindQpack(conn) { return false }
     SubmitWaiting(conn)
@@ -186,22 +196,28 @@ extern c fn StreamData(
     flags u32,
     finMask u32
 ) bool as fotone_foundation_h3_stream_data {
-    const http3 = http3Transport(conn)
-    if isNull(http3) { return false }
-    const fin i32 = if (flags & finMask) != 0 { 1 } else { 0 }
-    const used = readStream(http3, stream, data, size, fin)
-    if used < 0 { return false }
-    const count = u64.From(used) else { return false }
-    growCredit(conn, stream, count)
-    true
+    // SAFETY: The worker owns the transport and borrows size bytes.
+    unsafe {
+        const http3 = http3Transport(conn)
+        if isNull(http3) { return false }
+        const fin i32 = if (flags & finMask) != 0 { 1 } else { 0 }
+        const used = readStream(http3, stream, data, size, fin)
+        if used < 0 { return false }
+        const count = u64.From(used) else { return false }
+        growCredit(conn, stream, count)
+        return true
+    }
 }
 
 /// Forward acknowledged byte counts to HTTP/3.
 extern c fn AcknowledgeStream(conn usize, stream i64, size u64) bool
 as fotone_foundation_h3_ack_stream {
-    const http3 = http3Transport(conn)
-    if isNull(http3) { return true }
-    acknowledge(http3, stream, size) == 0
+    // SAFETY: The worker checks the HTTP/3 handle before ack.
+    unsafe {
+        const http3 = http3Transport(conn)
+        if isNull(http3) { return true }
+        return acknowledge(http3, stream, size) == 0
+    }
 }
 
 /// Close an HTTP/3 stream with the transport's application code.
@@ -214,26 +230,35 @@ extern c fn CloseStream(
     defaultCode u64,
     notFound i32
 ) bool as fotone_foundation_h3_close_stream {
-    const http3 = http3Transport(conn)
-    if isNull(http3) { return true }
-    var applicationCode = defaultCode
-    if (flags & codeMask) != 0 { applicationCode = code }
-    const result = closeStream(http3, stream, applicationCode)
-    result == 0 || result == notFound
+    // SAFETY: The worker checks the HTTP/3 handle before close.
+    unsafe {
+        const http3 = http3Transport(conn)
+        if isNull(http3) { return true }
+        var applicationCode = defaultCode
+        if (flags & codeMask) != 0 { applicationCode = code }
+        const result = closeStream(http3, stream, applicationCode)
+        return result == 0 || result == notFound
+    }
 }
 
 /// Stop receiving bytes on an HTTP/3 stream.
 extern c fn ShutRead(conn usize, stream i64) bool
     as fotone_foundation_h3_shut_read {
-    const http3 = http3Transport(conn)
-    if isNull(http3) { return true }
-    shutRead(http3, stream) == 0
+    // SAFETY: The worker checks the HTTP/3 handle before shutdown.
+    unsafe {
+        const http3 = http3Transport(conn)
+        if isNull(http3) { return true }
+        return shutRead(http3, stream) == 0
+    }
 }
 
 /// Resume HTTP/3 output after the transport restores credit.
 extern c fn ResumeStream(conn usize, stream i64) bool
     as fotone_foundation_h3_resume_stream {
-    const http3 = http3Transport(conn)
-    if isNull(http3) { return true }
-    resumeStream(http3, stream) == 0
+    // SAFETY: The worker checks the HTTP/3 handle before resume.
+    unsafe {
+        const http3 = http3Transport(conn)
+        if isNull(http3) { return true }
+        return resumeStream(http3, stream) == 0
+    }
 }

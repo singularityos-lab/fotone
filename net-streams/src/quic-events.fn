@@ -35,14 +35,20 @@ extern c fn CryptoConnection(raw *const void) *void
 /// SAFETY: user points to the live connection registered with ngtcp2.
 extern c fn QuicHandshake(quic *void, user *void) i32
     as fotone_quic_handshake {
-    quicStatus(Handshake(quicUserHandle(user)))
+    // SAFETY: user points to the live connection registered with ngtcp2.
+    unsafe {
+        return quicStatus(Handshake(quicUserHandle(user)))
+    }
 }
 
 /// Submit waiting requests when the peer permits more streams.
 /// SAFETY: user points to the live connection registered with ngtcp2.
 extern c fn QuicMoreStreams(quic *void, limit u64, user *void) i32
     as fotone_quic_more_streams {
-    SubmitWaiting(quicUserHandle(user))
+    // SAFETY: user points to the live connection registered with ngtcp2.
+    unsafe {
+        SubmitWaiting(quicUserHandle(user))
+    }
     0
 }
 
@@ -58,7 +64,12 @@ extern c fn QuicStreamData(
     user *void,
     request *void
 ) i32 as fotone_quic_stream_data {
-    quicStatus(StreamData(quicUserHandle(user), stream, data, size, flags, 1))
+    // SAFETY: data borrows size readable bytes; user is the live connection.
+    unsafe {
+        return quicStatus(
+            StreamData(quicUserHandle(user), stream, data, size, flags, 1)
+        )
+    }
 }
 
 /// Report acknowledged stream bytes to HTTP/3.
@@ -71,7 +82,10 @@ extern c fn QuicAcked(
     user *void,
     request *void
 ) i32 as fotone_quic_acked {
-    quicStatus(AcknowledgeStream(quicUserHandle(user), stream, size))
+    // SAFETY: user points to the live connection registered with ngtcp2.
+    unsafe {
+        return quicStatus(AcknowledgeStream(quicUserHandle(user), stream, size))
+    }
 }
 
 /// Forward the stream close and its HTTP/3 error code.
@@ -84,8 +98,11 @@ extern c fn QuicStreamClose(
     user *void,
     request *void
 ) i32 as fotone_quic_stream_close {
-    quicStatus(CloseStream(quicUserHandle(user), stream, code, flags,
-        1, 256, -110))
+    // SAFETY: user points to the live connection registered with ngtcp2.
+    unsafe {
+        return quicStatus(CloseStream(quicUserHandle(user), stream, code, flags,
+            1, 256, -110))
+    }
 }
 
 /// Stop reading a stream reset by the peer.
@@ -98,7 +115,10 @@ extern c fn QuicStreamReset(
     user *void,
     request *void
 ) i32 as fotone_quic_stream_reset {
-    quicStatus(ShutRead(quicUserHandle(user), stream))
+    // SAFETY: user points to the live connection registered with ngtcp2.
+    unsafe {
+        return quicStatus(ShutRead(quicUserHandle(user), stream))
+    }
 }
 
 /// Stop reading after a STOP_SENDING frame.
@@ -110,7 +130,10 @@ extern c fn QuicStopSending(
     user *void,
     request *void
 ) i32 as fotone_quic_stop_sending {
-    quicStatus(ShutRead(quicUserHandle(user), stream))
+    // SAFETY: user points to the live connection registered with ngtcp2.
+    unsafe {
+        return quicStatus(ShutRead(quicUserHandle(user), stream))
+    }
 }
 
 /// Resume HTTP/3 output after the peer restores stream credit.
@@ -122,5 +145,8 @@ extern c fn QuicCredit(
     user *void,
     request *void
 ) i32 as fotone_quic_credit {
-    quicStatus(ResumeStream(quicUserHandle(user), stream))
+    // SAFETY: user points to the live connection registered with ngtcp2.
+    unsafe {
+        return quicStatus(ResumeStream(quicUserHandle(user), stream))
+    }
 }

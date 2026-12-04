@@ -34,7 +34,8 @@ extern c fn shutdownNativeStream(conn *void, flags u32, id i64, code u64) i32
     as ngtcp2_conn_shutdown_stream
 
 extern c fn streamReady(conn usize) bool as fotone_transport_ready {
-    !isNull(http3Transport(conn))
+    // SAFETY: The worker owns the connection and checks its HTTP/3 handle.
+    unsafe { return !isNull(http3Transport(conn)) }
 }
 
 fn growWaiting(&streams StreamState, capacity usize) *usize {
@@ -233,7 +234,12 @@ extern c fn CancelStream(conn usize, request usize) void
     complete(conn, request)
     if queued { return }
     detachStream(conn, streamId(request))
-    discard shutdownNativeStream(quicTransport(conn), 0, streamId(request), 268)
+    // SAFETY: The worker owns the QUIC handle for the submitted request.
+    unsafe {
+        discard shutdownNativeStream(
+            quicTransport(conn), 0, streamId(request), 268
+        )
+    }
 }
 
 /// Fail all queued requests before closing a broken connection.

@@ -108,16 +108,19 @@ fn applyTlsPriority(session *void) bool {
 }
 
 fn setTlsPolicy(conn usize, &tls TlsState) bool {
-    const session = tls.Session.Value
-    if !applyTlsPriority(session) { return false }
-    setSessionReference(session, tlsReference(conn))
-    if attachCredentials(session, 1, tls.Credentials.Value) != 0 {
-        return false
+    // SAFETY: The worker owns the session and its pinned TLS state.
+    unsafe {
+        const session = tls.Session.Value
+        if !applyTlsPriority(session) { return false }
+        setSessionReference(session, tlsReference(conn))
+        if attachCredentials(session, 1, tls.Credentials.Value) != 0 {
+            return false
+        }
+        if !requireHttp3Protocol(session) { return false }
+        if setServerName(session, 1, tls.Name, tls.Length) != 0 { return false }
+        verifyServer(session, tls.Name, 0)
+        return true
     }
-    if !requireHttp3Protocol(session) { return false }
-    if setServerName(session, 1, tls.Name, tls.Length) != 0 { return false }
-    verifyServer(session, tls.Name, 0)
-    true
 }
 
 fn requireHttp3Protocol(session *void) bool {
@@ -129,11 +132,16 @@ fn requireHttp3Protocol(session *void) bool {
 }
 
 fn setupTls(conn usize, &tls TlsState) bool {
-    if allocateCredentials(&tls.Credentials) != 0 { return false }
-    if loadSystemTrust(tls.Credentials.Value) < 0 { return false }
-    if createSession(&tls.Session, 2 | 1048576 | 4194304) != 0 { return false }
-    if configureSession(tls.Session.Value) != 0 { return false }
-    setTlsPolicy(conn, &tls)
+    // SAFETY: The worker exclusively initializes the TLS state.
+    unsafe {
+        if allocateCredentials(&tls.Credentials) != 0 { return false }
+        if loadSystemTrust(tls.Credentials.Value) < 0 { return false }
+        if createSession(&tls.Session, 2 | 1048576 | 4194304) != 0 {
+            return false
+        }
+        if configureSession(tls.Session.Value) != 0 { return false }
+        return setTlsPolicy(conn, &tls)
+    }
 }
 
 fn initializeTls(conn usize) bool {
@@ -214,10 +222,13 @@ extern c fn CloseConnection(conn usize) void as fotone_foundation_conn_close {
         index += 1
     }
     releaseWaiting(conn)
-    const http3 = http3Transport(conn)
-    if !isNull(http3) { deleteHttp3(http3) }
-    const quic = quicTransport(conn)
-    if !isNull(quic) { deleteQuic(quic) }
+    // SAFETY: The closing connection owns both native transports.
+    unsafe {
+        const http3 = http3Transport(conn)
+        if !isNull(http3) { deleteHttp3(http3) }
+        const quic = quicTransport(conn)
+        if !isNull(quic) { deleteQuic(quic) }
+    }
     releaseTls(conn)
     releaseSocket(conn)
     releasePacketBuffer(conn)

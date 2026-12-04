@@ -164,7 +164,10 @@ fn fillCid(cid *void, size usize) bool {
 /// SAFETY: data borrows size writable bytes from ngtcp2.
 extern c fn QuicRandom(data *u8, size usize, context *const void) void
     as fotone_quic_random {
-    discard randomBytes(1, data, size)
+    // SAFETY: data borrows size writable bytes from ngtcp2.
+    unsafe {
+        discard randomBytes(1, data, size)
+    }
 }
 
 /// Generate a new connection ID and reset token.
@@ -176,7 +179,11 @@ extern c fn QuicNewCid(
     size usize,
     user *void
 ) i32 as fotone_quic_new_cid {
-    if !fillCid(cid, size) || randomBytes(1, token, 16) != 0 { return -502 }
+    if !fillCid(cid, size) { return -502 }
+    // SAFETY: ngtcp2 provides a writable 16-byte reset token.
+    unsafe {
+        if randomBytes(1, token, 16) != 0 { return -502 }
+    }
     0
 }
 
@@ -197,15 +204,18 @@ fn prepareQuicPath(&input QuicSetup) void {
 }
 
 fn prepareQuicPolicy(&input QuicSetup) void {
-    defaultSettings(input.SettingsVersion, input.Settings)
-    const timestamp = clock()
-    defaultParameters(input.ParametersVersion, input.Parameters)
-    var policy = QuicPolicy {
-        UnidirectionalStreams = 3 BidirectionalData = 4194304
-        UnidirectionalData = 1048576 ConnectionData = 33554432
-        IdleTimeout = 30000000000
+    // SAFETY: the caller owns both native QUIC configuration records.
+    unsafe {
+        defaultSettings(input.SettingsVersion, input.Settings)
+        const timestamp = clock()
+        defaultParameters(input.ParametersVersion, input.Parameters)
+        var policy = QuicPolicy {
+            UnidirectionalStreams = 3 BidirectionalData = 4194304
+            UnidirectionalData = 1048576 ConnectionData = 33554432
+            IdleTimeout = 30000000000
+        }
+        applyQuicPolicy(input.Settings, input.Parameters, timestamp, &policy)
     }
-    applyQuicPolicy(input.Settings, input.Parameters, timestamp, &policy)
 }
 
 /// Initialize the native QUIC client and bind its existing TLS session.

@@ -31,9 +31,12 @@ extern c fn ReceiveHeader(
     request *void
 ) i32 as fotone_h3_callback_header {
     if isNull(request) { return 0 }
-    const key = headerVector(name)
-    const field = headerVector(value)
-    sinkHeader(request, key.Bytes, key.Length, field.Bytes, field.Length)
+    // SAFETY: nghttp3 keeps both header vectors live until we return.
+    unsafe {
+        const key = headerVector(name)
+        const field = headerVector(value)
+        sinkHeader(request, key.Bytes, key.Length, field.Bytes, field.Length)
+    }
     0
 }
 
@@ -47,8 +50,11 @@ extern c fn ReceiveBody(
     conn *void,
     request *void
 ) i32 as fotone_h3_callback_data {
-    consumeCredit(conn, stream, size)
-    if !isNull(request) { sinkData(request, data, size) }
+    // SAFETY: The worker owns conn and borrows size bytes from nghttp3.
+    unsafe {
+        consumeCredit(conn, stream, size)
+        if !isNull(request) { sinkData(request, data, size) }
+    }
     0
 }
 
@@ -61,7 +67,8 @@ extern c fn DeferredConsume(
     conn *void,
     request *void
 ) i32 as fotone_h3_callback_deferred {
-    consumeCredit(conn, stream, size)
+    // SAFETY: The worker keeps conn live during this deferred read.
+    unsafe { consumeCredit(conn, stream, size) }
     0
 }
 
@@ -69,7 +76,10 @@ extern c fn DeferredConsume(
 /// SAFETY: a non-null request belongs to the live connection.
 extern c fn EndResponse(http3 *void, stream i64, conn *void, request *void) i32
     as fotone_h3_callback_end {
-    if !isNull(request) { sinkFinish(conn, request, true) }
+    // SAFETY: The worker owns conn and retains the request until finish.
+    unsafe {
+        if !isNull(request) { sinkFinish(conn, request, true) }
+    }
     0
 }
 
@@ -82,7 +92,10 @@ extern c fn CloseResponse(
     conn *void,
     request *void
 ) i32 as fotone_h3_callback_close {
-    if !isNull(request) { sinkFinish(conn, request, false) }
+    // SAFETY: The worker owns conn and retains the request until finish.
+    unsafe {
+        if !isNull(request) { sinkFinish(conn, request, false) }
+    }
     0
 }
 

@@ -148,34 +148,43 @@ fn preparePacket(&writer PacketWriter) bool {
     writer.Stream = -1
     writer.Fin = 0
     writer.Count = 0
-    if isNull(writer.Http3) || dataLeft(writer.Quic) == 0 { return true }
-    var stream i64 = -1
-    var fin i32 = 0
-    const count = writeVectors(
-        writer.Http3, &stream, &fin, writer.Vectors, writer.VectorCapacity
-    )
-    const length = usize.From(count) else { return false }
-    writer.Stream = stream
-    writer.Fin = fin
-    writer.Count = length
-    true
+    // SAFETY: the writer borrows the live QUIC and HTTP/3 records.
+    unsafe {
+        if isNull(writer.Http3) || dataLeft(writer.Quic) == 0 { return true }
+        var stream i64 = -1
+        var fin i32 = 0
+        const count = writeVectors(
+            writer.Http3, &stream, &fin, writer.Vectors, writer.VectorCapacity
+        )
+        const length = usize.From(count) else { return false }
+        writer.Stream = stream
+        writer.Fin = fin
+        writer.Count = length
+        return true
+    }
 }
 
 fn writePacket(&writer PacketWriter) isize {
     const finalFlag u32 = if writer.Fin != 0 { writer.FinFlag } else { 0 }
     var written isize = -1
-    const result = writeNativePacket(
-        writer.Quic, writer.Path, writer.Version, writer.Info,
-        writer.Data, writer.Capacity, &written, writer.MoreFlag | finalFlag,
-        writer.Stream, writer.Vectors, writer.Count, writer.Timestamp
-    )
-    writer.Written = written
-    result
+    // SAFETY: the writer borrows the packet and vector buffers.
+    unsafe {
+        const result = writeNativePacket(
+            writer.Quic, writer.Path, writer.Version, writer.Info,
+            writer.Data, writer.Capacity, &written, writer.MoreFlag | finalFlag,
+            writer.Stream, writer.Vectors, writer.Count, writer.Timestamp
+        )
+        writer.Written = written
+        return result
+    }
 }
 
 fn advanceOffset(&writer PacketWriter) bool {
     const written = usize.From(writer.Written) else { return false }
-    commitOffset(writer.Http3, writer.Stream, written) == 0
+    // SAFETY: the writer borrows the HTTP/3 connection.
+    unsafe {
+        return commitOffset(writer.Http3, writer.Stream, written) == 0
+    }
 }
 
 fn retryWrite(
@@ -186,11 +195,17 @@ fn retryWrite(
     more i64
 ) u32 {
     if result == blocked {
-        blockStream(writer.Http3, writer.Stream)
+        // SAFETY: the writer borrows the HTTP/3 connection.
+        unsafe {
+            blockStream(writer.Http3, writer.Stream)
+        }
         return 0
     }
     if result == shut {
-        shutStream(writer.Http3, writer.Stream)
+        // SAFETY: the writer borrows the HTTP/3 connection.
+        unsafe {
+            shutStream(writer.Http3, writer.Stream)
+        }
         return 0
     }
     if result == more {
@@ -224,7 +239,10 @@ extern c fn FlushPackets(
         }
         if size == 0 { return 0 }
         const length = usize.From(size) else { return 1 }
-        discard sendPacket(fd, writer.Data, length, 0)
+        // SAFETY: writePacket produced length bytes in the writer.
+        unsafe {
+            discard sendPacket(fd, writer.Data, length, 0)
+        }
     }
     0
 }
@@ -240,24 +258,30 @@ extern c fn ReceivePackets(
     closing i32
 ) u32 as fotone_foundation_receive_packets {
     while true {
-        const size = receivePacket(fd, data, capacity, 0)
-        if size <= 0 { return 0 }
-        const length = usize.From(size) else { return 1 }
-        const result = readNativePacket(
-            reader.Quic, reader.Path, reader.Version, reader.Info, data, length,
-            clock()
-        )
-        if result == draining || result == closing { return 3 }
-        if result != 0 { return 1 }
+        // SAFETY: the caller keeps the reader and data buffer live.
+        unsafe {
+            const size = receivePacket(fd, data, capacity, 0)
+            if size <= 0 { return 0 }
+            const length = usize.From(size) else { return 1 }
+            const result = readNativePacket(
+                reader.Quic, reader.Path, reader.Version, reader.Info,
+                data, length, clock()
+            )
+            if result == draining || result == closing { return 3 }
+            if result != 0 { return 1 }
+        }
     }
     0
 }
 
 fn expireConnection(conn usize) bool {
-    const quic = quicTransport(conn)
-    const expiry = connectionExpiry(quic)
-    if !deadlineReached(expiry, clock()) { return true }
-    handleExpiry(quic, clock()) == 0
+    // SAFETY: the worker holds the live QUIC connection.
+    unsafe {
+        const quic = quicTransport(conn)
+        const expiry = connectionExpiry(quic)
+        if !deadlineReached(expiry, clock()) { return true }
+        return handleExpiry(quic, clock()) == 0
+    }
 }
 
 /// Process expiry and input, then send any pending packets.

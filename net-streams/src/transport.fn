@@ -133,7 +133,8 @@ as fotone_h3_sink_finish {
 extern c fn TransportOpen(host *const u8, length usize, port u16) usize
 as fotone_transport_open {
     var handle usize = 0
-    discard OpenConnection(host, length, port, &handle)
+    // SAFETY: The caller lends length bytes and OpenConnection copies them.
+    unsafe { discard OpenConnection(host, length, port, &handle) }
     handle
 }
 
@@ -147,7 +148,9 @@ extern c fn TransportFd(handle usize) i32 as fotone_transport_fd {
 extern c fn TransportTimeout(handle usize, cap u64) i32
 as fotone_transport_timeout {
     const current = clock()
-    const expiry = connectionExpiry(quicTransport(handle))
+    var expiry u64 = 0
+    // SAFETY: The pool retains its live QUIC transport during the query.
+    unsafe { expiry = connectionExpiry(quicTransport(handle)) }
     const delay = packetTimeout(expiry, current, cap) & 4294967295
     if delay < 2147483648 {
         const value = i32.From(delay) else { return 0 }
