@@ -48,11 +48,13 @@ extern c fn DnsLookup(host *const u8, flags u32) *void
 }
 
 fn cacheAddressFamily(host *const u8, flags u32, list *void, expires u64) void {
-    const addresses = addressesOfFamily(list, flags)
-    if isNull(addresses) return
     // SAFETY: the DNS lock is held, and the inputs live through the copy.
-    unsafe { dnsStore(host, flags, addresses, expires) }
-    freeAddressNodes(addresses)
+    unsafe {
+        const addresses = addressesOfFamily(list, flags)
+        if isNull(addresses) return
+        dnsStore(host, flags, addresses, expires)
+        freeAddressNodes(addresses)
+    }
 }
 
 /// Cache resolved addresses for the request and its address families.

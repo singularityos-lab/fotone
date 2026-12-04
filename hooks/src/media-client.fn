@@ -75,9 +75,9 @@ extern c fn FeedMedia(
     length usize
 ) i32 as fotone_media_feed {
     const client = mediaClient(raw)
-    lockHookState(client)
     // SAFETY: the stream and wanted offset are protected by the lock.
     unsafe {
+        lockHookState(client)
         const fed = FeedMediaStream(&(*client).Stream, offset, data, length)
         const restart = fed == 0 && transitionMediaRequest(client)
         const wanted = (*client).Need.Offset
@@ -100,9 +100,9 @@ fn markMediaEnd(&stream MediaStream, offset u64) void {
 extern c fn FinishMedia(raw *void, offset u64) void
 as fotone_media_finish {
     const client = mediaClient(raw)
-    lockHookState(client)
     // SAFETY: both the stream and the pending request are locked.
     unsafe {
+        lockHookState(client)
         markMediaEnd(&(*client).Stream, offset)
         const restart = transitionMediaRequest(client)
         const wanted = (*client).Need.Offset
@@ -148,10 +148,13 @@ extern c fn ReadMediaFrame(
     context *void
 ) i32 as fotone_media_frame {
     const client = mediaClient(raw)
-    lockHookState(client)
-    const result = copyCurrentFrame(client, copy, context)
-    unlockHookState(client)
-    result
+    // SAFETY: client stays live and the lock guards the borrowed frame.
+    unsafe {
+        lockHookState(client)
+        const result = copyCurrentFrame(client, copy, context)
+        unlockHookState(client)
+        return result
+    }
 }
 
 /// Stop the reader and release the media client.

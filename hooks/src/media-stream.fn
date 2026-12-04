@@ -162,5 +162,6 @@ as fotone_media_stream_reset {
 /// Release the stream allocation after its reader has stopped.
 extern c fn DisposeMediaStream(&stream MediaStream) void
 as fotone_media_stream_dispose {
-    freeBuffer(stream.Data)
+    // SAFETY: the reader has stopped and the stream owns its allocation.
+    unsafe { freeBuffer(stream.Data) }
 }

@@ -88,10 +88,10 @@ void {
         return
     }
     const info = readFrameInfo(body)
-    lockHookState(client)
-    const shown = showMediaFrame(client, info, fd)
     // SAFETY: client owns the socket, frame state and copied callbacks.
     unsafe {
+        lockHookState(client)
+        const shown = showMediaFrame(client, info, fd)
         if !shown { discard sendMediaNumber((*client).Fd, 2, info.Id) }
         unlockHookState(client)
         const event = (*client).Events

@@ -134,11 +134,14 @@ fn readDescriptor(fd i32, bytes *u8) bool {
 
 fn descriptorIsFido(path *u8, bytes *u8, node usize) bool {
     descriptorPath(path, node)
-    const fd = nativeOpen(path, 524288, 0)
-    if fd < 0 { return false }
-    const accepted = readDescriptor(fd, bytes)
-    closeProc(fd)
-    accepted
+    // SAFETY: descriptorPath writes a terminated path in the input buffer.
+    unsafe {
+        const fd = nativeOpen(path, 524288, 0)
+        if fd < 0 { return false }
+        const accepted = readDescriptor(fd, bytes)
+        closeProc(fd)
+        return accepted
+    }
 }
 
 fn scanNodes(
@@ -189,7 +192,8 @@ extern c fn ScanHid(
 /// Open a device without blocking reads or leaking it across exec.
 /// SAFETY: path is a readable, terminated native path.
 extern c fn OpenHid(path *const u8) i32 as fotone_hid_open {
-    nativeOpen(path, 2 | 2048 | 524288, 0)
+    // SAFETY: path is a readable, terminated native path.
+    unsafe { return nativeOpen(path, 2 | 2048 | 524288, 0) }
 }
 
 /// Close a live HID device.
@@ -225,5 +229,6 @@ as fotone_hid_write {
 /// SAFETY: bytes borrows length writable bytes.
 extern c fn ReadHid(fd i32, bytes *u8, length usize) isize
 as fotone_hid_read {
-    readProc(fd, bytes, length)
+    // SAFETY: bytes borrows length writable bytes.
+    unsafe { return readProc(fd, bytes, length) }
 }

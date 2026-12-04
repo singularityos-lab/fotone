@@ -113,8 +113,10 @@ fn addCacheEvent(&state BytecodeCounters, hit i32) void {
 /// Count a bytecode cache result and report it on the existing schedule.
 extern c fn BytecodeCacheCount(hit i32) void as fotone_bytecode_cache_count {
     const state = bytecodeCounters()
-    lockHookState(state)
-    // SAFETY: this thread holds the process lock through the update.
-    unsafe { addCacheEvent(&(*state), hit) }
-    unlockHookState(state)
+    // SAFETY: the process owns the counters; the lock guards the update.
+    unsafe {
+        lockHookState(state)
+        addCacheEvent(&(*state), hit)
+        unlockHookState(state)
+    }
 }

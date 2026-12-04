@@ -147,13 +147,16 @@ fn writeVaSliceFraming(
     &h VaSliceHead
 ) bool {
     const length = u32.From(input.Length) else { return false }
-    const bits = VaHeaderOffset(h.Bits, input.Removed, input.RemovedCount)
-    const offset = u16.From(bits) else { return false }
-    const first = u16.From(h.FirstMb) else { return false }
-    vaWord(output, 0, length)
-    vaHalf(output, 12, offset)
-    vaHalf(output, 14, first)
-    true
+    // SAFETY: Removed borrows RemovedCount offsets for the slice.
+    unsafe {
+        const bits = VaHeaderOffset(h.Bits, input.Removed, input.RemovedCount)
+        const offset = u16.From(bits) else { return false }
+        const first = u16.From(h.FirstMb) else { return false }
+        vaWord(output, 0, length)
+        vaHalf(output, 12, offset)
+        vaHalf(output, 14, first)
+        return true
+    }
 }
 
 fn vaRecordByte(record *u8, offset usize, value u32) bool {

@@ -42,7 +42,8 @@ extern c fn VaSequence(
     bitrate u32,
     fps u32
 ) void as fotone_vaenc_sequence_params {
-    discard clearVaBytes(out, 0, 1132)
+    // SAFETY: out borrows a writable 1132-byte libva record.
+    unsafe { discard clearVaBytes(out, 0, 1132) }
     vaByte(out, 1, VaLevel(blocksWide, blocksHigh))
     vaWord(out, 4, 256)
     vaWord(out, 8, 256)
@@ -92,7 +93,8 @@ extern c fn VaPicture(
     idr bool,
     hasReference bool
 ) void as fotone_vaenc_picture_params {
-    discard clearVaBytes(out, 0, 648)
+    // SAFETY: out borrows a writable 648-byte libva record.
+    unsafe { discard clearVaBytes(out, 0, 648) }
     const flags u32 = if idr { 515 } else { 514 }
     const number = u32.From(frame)
     writeVaReference(out, current, number, 0)
@@ -119,7 +121,8 @@ extern c fn VaSlice(
     pictureId u16,
     idr bool
 ) void as fotone_vaenc_slice_params {
-    discard clearVaBytes(out, 0, 3140)
+    // SAFETY: out borrows a writable 3140-byte libva record.
+    unsafe { discard clearVaBytes(out, 0, 3140) }
     vaWord(out, 4, blocks)
     vaWord(out, 8, 4294967295)
     vaHalf(out, 14, pictureId)
