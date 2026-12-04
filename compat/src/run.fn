@@ -224,9 +224,11 @@ fn observePage(page *void, state *RunPage) void {
         const load extern c fn(*void, i32, *RunPage) void = LoadChanged
         const title extern c fn(*void, *void, *RunPage) void = TitleChanged
         const loaded = connectSignal(page, cString("load-changed"),
-            pointerCast<extern c fn() void>(load), state, none, 0)
+            pointerFromAddress<extern c fn() void>(pointerAddress(load)),
+            state, none, 0)
         const notified = connectSignal(page, cString("notify::title"),
-            pointerCast<extern c fn() void>(title), state, none, 0)
+            pointerFromAddress<extern c fn() void>(pointerAddress(title)),
+            state, none, 0)
         (*state).Timeout = timerAfter(30000, Timeout, state)
         loadHTML(state)
         loopRun((*state).Loop)

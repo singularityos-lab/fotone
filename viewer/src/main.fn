@@ -219,7 +219,8 @@ void as fotone_viewer_activate {
         viewerChild(window, child)
         const loaded extern c fn(*void, u32, *Viewer) void = ViewerLoaded
         discard viewerConnect(web, cString("load-changed"),
-            pointerCast<extern c fn() void>(loaded), state, null<*void>(), 0)
+            pointerFromAddress<extern c fn() void>(pointerAddress(loaded)),
+            state, null<*void>(), 0)
         const ua = (*state).UserAgent
         if !isNull(ua) { viewerUserAgent(viewerSettings(web), ua) }
         (*state).Started = viewerNow()
@@ -315,7 +316,8 @@ i32 as fotone_viewer_main {
         } else { id }, 32)
         const activate extern c fn(*void, *Viewer) void = ViewerActivate
         discard viewerConnect(app, cString("activate"),
-            pointerCast<extern c fn() void>(activate), state, null<*void>(), 0)
+            pointerFromAddress<extern c fn() void>(pointerAddress(activate)),
+            state, null<*void>(), 0)
         const status = viewerRun(app, 0, null<*const NativeText>())
         viewerUnref(app)
         viewerFree(raw)
