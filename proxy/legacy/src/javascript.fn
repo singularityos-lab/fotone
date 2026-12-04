@@ -57,29 +57,35 @@ extern c fn LegacyIsJSBox(raw *void) bool as fotone_proxy_legacy_js_box {
 /// Retain either a legacy JavaScript result box or a native JSCValue.
 /// SAFETY: raw is a live legacy result or JSCValue.
 extern c fn LegacyJSRef(raw *void) *void as webkit_javascript_result_ref {
-    if !LegacyIsJSBox(raw) { return retain(raw) }
-    // SAFETY: the atomic field belongs to the live result wrapper.
+    // SAFETY: raw is a live legacy result or JSCValue.
     unsafe {
-        const box = pointerCast<*ProxyJSResult>(raw)
-        discard jsAtomicAdd(&(*box).Refs, 1)
-        return raw
+        if !LegacyIsJSBox(raw) { return retain(raw) }
+        // SAFETY: the atomic field belongs to the live result wrapper.
+        unsafe {
+            const box = pointerCast<*ProxyJSResult>(raw)
+            discard jsAtomicAdd(&(*box).Refs, 1)
+            return raw
+        }
     }
 }
 
 /// Release a legacy JavaScript result box or native JSCValue reference.
 /// SAFETY: raw is a live legacy result or JSCValue.
 extern c fn LegacyJSUnref(raw *void) void as webkit_javascript_result_unref {
-    if !LegacyIsJSBox(raw) {
-        release(raw)
-        return
-    }
-    // SAFETY: the last atomic reference owns the result and underlying value.
+    // SAFETY: raw is a live legacy result or JSCValue.
     unsafe {
-        const box = pointerCast<*ProxyJSResult>(raw)
-        if jsAtomicLast(&(*box).Refs) == 0 { return }
-        const value = (*box).Value
-        if !isNull(value) { release(value) }
-        free(raw)
+        if !LegacyIsJSBox(raw) {
+            release(raw)
+            return
+        }
+        // SAFETY: the last reference owns the result and its value.
+        unsafe {
+            const box = pointerCast<*ProxyJSResult>(raw)
+            if jsAtomicLast(&(*box).Refs) == 0 { return }
+            const value = (*box).Value
+            if !isNull(value) { release(value) }
+            free(raw)
+        }
     }
 }
 
@@ -87,9 +93,12 @@ extern c fn LegacyJSUnref(raw *void) void as webkit_javascript_result_unref {
 /// SAFETY: raw is null, a live result box, or a native JSCValue.
 extern c fn LegacyJSValue(raw *void) *void
     as webkit_javascript_result_get_js_value {
-    if !LegacyIsJSBox(raw) { return raw }
-    // SAFETY: the live legacy result keeps its JavaScriptCore value.
-    unsafe { return (*pointerCast<*ProxyJSResult>(raw)).Value }
+    // SAFETY: raw is null, a live result box, or a native JSCValue.
+    unsafe {
+        if !LegacyIsJSBox(raw) { return raw }
+        // SAFETY: the live legacy result keeps its JavaScriptCore value.
+        unsafe { return (*pointerCast<*ProxyJSResult>(raw)).Value }
+    }
 }
 
 /// Register the legacy JavaScript result boxed type.
@@ -304,19 +313,28 @@ extern c fn RunJSFunction(
 /// SAFETY: result is a GTask and errorOut is its optional native error slot.
 extern c fn FinishRunJS(object *void, result *void, errorOut *void) *void
     as webkit_web_view_run_javascript_finish {
-    legacyTaskResult(result, errorOut)
+    // SAFETY: result is a GTask and errorOut is its optional native error slot.
+    unsafe {
+        return legacyTaskResult(result, errorOut)
+    }
 }
 
 /// Complete a legacy named-world evaluation.
 /// SAFETY: result is a GTask and errorOut is its optional native error slot.
 extern c fn FinishRunJSWorld(object *void, result *void, errorOut *void) *void
     as webkit_web_view_run_javascript_in_world_finish {
-    legacyTaskResult(result, errorOut)
+    // SAFETY: result is a GTask and errorOut is its optional native error slot.
+    unsafe {
+        return legacyTaskResult(result, errorOut)
+    }
 }
 
 /// Complete evaluation of a legacy resource script.
 /// SAFETY: result is a GTask and errorOut is its optional native error slot.
 extern c fn FinishRunJSResource(object *void, result *void, errorOut *void)
 *void as webkit_web_view_run_javascript_from_gresource_finish {
-    legacyTaskResult(result, errorOut)
+    // SAFETY: result is a GTask and errorOut is its optional native error slot.
+    unsafe {
+        return legacyTaskResult(result, errorOut)
+    }
 }

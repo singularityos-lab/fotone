@@ -74,9 +74,12 @@ extern c fn extraFinalize(object *void) void as fotone_proxy_extra_finalize {
 }
 
 fn extraReplace(old *void, object *void) *void {
-    const next = if isNull(object) { object } else { engineRef(object) }
-    if !isNull(old) { engineUnref(old) }
-    next
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        const next = if isNull(object) { object } else { engineRef(object) }
+        if !isNull(old) { engineUnref(old) }
+        return next
+    }
 }
 
 extern c fn extraSetProperty(

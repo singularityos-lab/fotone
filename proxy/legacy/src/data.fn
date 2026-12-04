@@ -81,9 +81,13 @@ extern c fn LegacyCookieDomains(
     callback extern c fn(*void, *void, *void) void,
     context *void
 ) void as webkit_cookie_manager_get_domains_with_cookies {
-    const work = legacyTask(cookies, cancel, callback, context)
-    legacyFetchData(cookieDataManager(cookies), 64, cancel, legacyDomainsReady,
-        work)
+    // SAFETY: native cookie manager and asynchronous callback follow GLib ABI.
+    unsafe {
+        const work = legacyTask(cookies, cancel, callback, context)
+        legacyFetchData(
+            cookieDataManager(cookies), 64, cancel, legacyDomainsReady,
+            work)
+    }
 }
 
 /// Extract the owned null-terminated domain vector from the completed task.
@@ -93,7 +97,10 @@ extern c fn LegacyFinishCookieDomains(
     result *void,
     errorOut *void
 ) *void as webkit_cookie_manager_get_domains_with_cookies_finish {
-    legacyTaskResult(result, errorOut)
+    // SAFETY: result and errorOut follow the GLib async contract.
+    unsafe {
+        return legacyTaskResult(result, errorOut)
+    }
 }
 
 /// Clear all cookies through the engine's data manager.

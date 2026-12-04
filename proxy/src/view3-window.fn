@@ -80,9 +80,14 @@ extern c fn proxyConfigureToplevel(top *void, width i32, height i32, scale f64)
 void as fotone_toplevel_configure
 
 fn currentView3Allocation(object *void) ProxyGtk3Allocation {
-    var allocation = ProxyGtk3Allocation { X = 0 Y = 0 Width = 0 Height = 0 }
-    proxyWidgetAllocation(object, &allocation)
-    allocation
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        var allocation = ProxyGtk3Allocation {
+            X = 0 Y = 0 Width = 0 Height = 0
+        }
+        proxyWidgetAllocation(object, &allocation)
+        return allocation
+    }
 }
 
 /// Realize a native GTK3 drawing window.
@@ -144,14 +149,16 @@ struct ProxyWidget3Slot {
 }
 
 fn attachView3Clock(&data ProxyView3Data, object *void) void {
-    data.Clock = proxyWidgetClock(object)
     // SAFETY: the frame clock callback borrows the mapped GTK widget.
     unsafe {
+        data.Clock = proxyWidgetClock(object)
         if !isNull(data.Clock) {
-            const callback extern c fn(*void, *void) void = ProxyView3AfterPaint
+            const callback extern c fn(*void, *void) void =
+                ProxyView3AfterPaint
             data.Paint = relayConnectNotify(data.Clock, cString("after-paint"),
-                pointerCast<extern c fn(*void, *const ParamSpec, *void) void>(
-                    callback), object, null<*void>(), 0)
+                pointerFromAddress<extern c fn(
+                    *void, *const ParamSpec, *void
+                ) void>(pointerAddress(callback)), object, null<*void>(), 0)
         }
     }
 }

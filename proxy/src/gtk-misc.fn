@@ -135,5 +135,8 @@ extern c fn FindFavicon(
 /// SAFETY: result and the optional error pointer follow the GTask contract.
 extern c fn FinishFavicon(database *void, result *void, errorOut *void) *void
     as webkit_favicon_database_get_favicon_finish {
-    proxyTaskTakePointer(result, errorOut)
+    // SAFETY: result and the optional error pointer follow the GTask contract.
+    unsafe {
+        return proxyTaskTakePointer(result, errorOut)
+    }
 }

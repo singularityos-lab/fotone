@@ -30,7 +30,10 @@ extern c fn legacyFreeDirs(raw *void) void as fotone_proxy_legacy_dirs_free {
 /// Allocate the directory state for the variadic constructor's arguments.
 /// SAFETY: release the state with the matching free or constructor call.
 extern c fn LegacyNewDirs() *void as fotone_proxy_legacy_dirs_new {
-    allocate(sizeOf<ProxyLegacyDirs>())
+    // SAFETY: release the state with the matching free or constructor call.
+    unsafe {
+        return allocate(sizeOf<ProxyLegacyDirs>())
+    }
 }
 
 fn legacyCacheDirectoryIndex(name *const u8) i32 {
@@ -175,19 +178,25 @@ extern c fn LegacyCreateManager(raw *void) *void
 /// SAFETY: caller runs on the browser toolkit thread.
 extern c fn LegacyEphemeralManager() *void
     as webkit_website_data_manager_new_ephemeral {
-    const dirs = LegacyNewDirs()
-    LegacySetEphemeral(dirs, 1)
-    LegacyCreateManager(dirs)
+    // SAFETY: caller runs on the browser toolkit thread.
+    unsafe {
+        const dirs = LegacyNewDirs()
+        LegacySetEphemeral(dirs, 1)
+        return LegacyCreateManager(dirs)
+    }
 }
 
 fn legacyManagerSession(manager *void) *void {
-    if isNull(manager) { return legacySessionDefault() }
-    // SAFETY: the manager retains the associated WPE network session.
+    // SAFETY: the GTK operation retains these native arguments.
     unsafe {
-        const attached = legacyDataGet(
-            manager, cString("fotone-network-session"))
-        if !isNull(attached) { return attached }
-        return legacySessionDefault()
+        if isNull(manager) { return legacySessionDefault() }
+        // SAFETY: the manager retains the associated WPE network session.
+        unsafe {
+            const attached = legacyDataGet(
+                manager, cString("fotone-network-session"))
+            if !isNull(attached) { return attached }
+            return legacySessionDefault()
+        }
     }
 }
 

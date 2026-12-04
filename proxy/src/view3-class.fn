@@ -261,16 +261,19 @@ extern c fn ProxyView3Type() usize as fotone_proxy3_type {
 }
 
 extern c fn view3Init(object *void, other *void) void as fotone_proxy3_init {
-    // SAFETY: private pointer follows the registered GTK3 base instance.
+    // SAFETY: the GTK operation retains these native arguments.
     unsafe {
-        const raw = pointerCast<*u8>(object)
-        const slot = pointerCast<**void>(raw + 48)
-        *slot = engineAllocate(sizeOf<ProxyView3Data>())
+        // SAFETY: private pointer follows the registered GTK3 base instance.
+        unsafe {
+            const raw = pointerCast<*u8>(object)
+            const slot = pointerCast<**void>(raw + 48)
+            *slot = engineAllocate(sizeOf<ProxyView3Data>())
+        }
+        gtk3HasWindow(object, 1)
+        gtk3CanFocus(object, 1)
+        proxyExpandX(object, 1)
+        proxyExpandY(object, 1)
     }
-    gtk3HasWindow(object, 1)
-    gtk3CanFocus(object, 1)
-    proxyExpandX(object, 1)
-    proxyExpandY(object, 1)
 }
 
 fn initView3Callbacks(&klass ProxyObjectClass) void {

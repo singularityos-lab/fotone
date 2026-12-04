@@ -72,11 +72,15 @@ fn exportProxy4Color(input ProxyEngineColor, output *ProxyView4Color) void {
 }
 
 fn proxy4ImageTexture(image *void) *void {
-    if isNull(image) { return image }
-    const bytes = proxyImageBytes(image)
-    if isNull(bytes) { return bytes }
-    proxyTexture(imageWidth(image), proxyImageHeight(image), 0, bytes,
-        usize.From(proxyImageStride(image)))
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        if isNull(image) { return image }
+        const bytes = proxyImageBytes(image)
+        if isNull(bytes) { return bytes }
+        return proxyTexture(
+            imageWidth(image), proxyImageHeight(image), 0, bytes,
+            usize.From(proxyImageStride(image)))
+    }
 }
 
 /// Borrow the GTK4 view's icon texture.

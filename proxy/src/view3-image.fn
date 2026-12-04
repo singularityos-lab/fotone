@@ -107,13 +107,16 @@ extern c fn ProxyView3SetBackground(
 }
 
 fn copyView3Surface(surface *void) *void {
-    const copy = proxyCairoNew(0, proxyCairoWidth(surface),
-        proxyCairoHeight(surface))
-    const context = proxyCairoContext(copy)
-    proxyCairoSet(context, surface, 0.0, 0.0)
-    proxyCairoPaint(context)
-    proxyCairoContextFree(context)
-    copy
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        const copy = proxyCairoNew(0, proxyCairoWidth(surface),
+            proxyCairoHeight(surface))
+        const context = proxyCairoContext(copy)
+        proxyCairoSet(context, surface, 0.0, 0.0)
+        proxyCairoPaint(context)
+        proxyCairoContextFree(context)
+        return copy
+    }
 }
 
 /// Complete the snapshot and return the GTK3 caller's owned Cairo surface.

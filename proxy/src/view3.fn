@@ -25,7 +25,11 @@ fn view3PropertyName(id u32) *const u8 {
 }
 
 fn view3IsView(object *void) bool {
-    !isNull(object) && proxyInstanceIsA(object, ProxyView3Type()) != 0
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        return !isNull(object) &&
+            proxyInstanceIsA(object, ProxyView3Type()) != 0
+    }
 }
 
 fn view3Quark() u32 {
@@ -44,10 +48,13 @@ extern c fn ProxyView3Engine(object *void) *void as fotone_proxy3_engine {
 /// Borrow the GTK3 proxy associated with a WPE view, if any.
 /// SAFETY: object is null or a valid GObject instance.
 extern c fn ProxyView3Wrap(object *void) *void as fotone_proxy3_wrap {
-    if isNull(object) || view3IsView(object) { return object }
-    const proxy = proxyGetQuark(object, view3Quark())
-    if isNull(proxy) { return object }
-    proxy
+    // SAFETY: object is null or a valid GObject instance.
+    unsafe {
+        if isNull(object) || view3IsView(object) { return object }
+        const proxy = proxyGetQuark(object, view3Quark())
+        if isNull(proxy) { return object }
+        return proxy
+    }
 }
 
 extern c fn view3SetProperty(
@@ -84,8 +91,11 @@ extern c fn view3GetProperty(
 
 extern c fn view3Notify(web *void, spec *const ParamSpec, object *void)
 void as fotone_proxy3_notify {
-    NotifyProperty(object, spec, view3Names(view3Table(), 0), 26,
-        view3DropIcon)
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        NotifyProperty(object, spec, view3Names(view3Table(), 0), 26,
+            view3DropIcon)
+    }
 }
 
 fn relayView3(
@@ -154,10 +164,13 @@ extern c fn view3Relay(
 }
 
 fn connectView3(web *void, object *void) void {
-    const table = view3Table()
-    ConnectRelays(web, object, ProxyEngineViewType(),
-        view3Names(table, 1), view3SignalIDs(table, true), 28, view3Relay,
-        view3Notify)
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        const table = view3Table()
+        ConnectRelays(web, object, ProxyEngineViewType(),
+            view3Names(table, 1), view3SignalIDs(table, true), 28, view3Relay,
+            view3Notify)
+    }
 }
 
 fn view3ParentClass() *ProxyObjectClass {

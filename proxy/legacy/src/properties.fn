@@ -91,46 +91,56 @@ fn legacyAccessors(object *void) *LegacyAccessors {
 }
 
 fn legacyGetDecision(object *void, id u32, value *void) void {
-    if id == 0 { legacyValuePutText(value,
-        LegacyNavigationPolicyDecisionGetFrameName(object))
-        return }
-    if id == 1 { legacyPutUInt(value,
-        LegacyNavigationPolicyDecisionGetModifiers(object))
-        return }
-    if id == 2 { legacyPutUInt(value,
-        LegacyNavigationPolicyDecisionGetMouseButton(object))
-        return }
-    if id == 3 {
-        const native = LegacyNavigationPolicyDecisionGetNavigationType(object)
-        const navigation = i32.From(native) else { return }
-        legacyPutEnum(value, navigation)
-        return
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        if id == 0 { legacyValuePutText(value,
+            LegacyNavigationPolicyDecisionGetFrameName(object))
+            return }
+        if id == 1 { legacyPutUInt(value,
+            LegacyNavigationPolicyDecisionGetModifiers(object))
+            return }
+        if id == 2 { legacyPutUInt(value,
+            LegacyNavigationPolicyDecisionGetMouseButton(object))
+            return }
+        if id == 3 {
+            const native =
+                LegacyNavigationPolicyDecisionGetNavigationType(object)
+            const navigation = i32.From(native) else { return }
+            legacyPutEnum(value, navigation)
+            return
+        }
+        legacyValuePutObject(value,
+            LegacyNavigationPolicyDecisionGetRequest(object))
     }
-    legacyValuePutObject(value,
-        LegacyNavigationPolicyDecisionGetRequest(object))
 }
 
 fn legacyGetContext(object *void, id u32, value *void) void {
-    if id == 0 { legacyValuePutObject(value, LegacyContextManager(object))
-        return }
-    if id == 1 {
-        const path = LegacyLocalStorageDir(LegacyContextManager(object))
-        legacyValuePutText(value, path)
-        return
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        if id == 0 { legacyValuePutObject(value, LegacyContextManager(object))
+            return }
+        if id == 1 {
+            const path = LegacyLocalStorageDir(LegacyContextManager(object))
+            legacyValuePutText(value, path)
+            return
+        }
+        if id == 2 { legacyPutBool(value, 1)
+            return }
+        legacyPutBool(value, LegacyGetUseSystemAppearanceForScrollbars(object))
     }
-    if id == 2 { legacyPutBool(value, 1)
-        return }
-    legacyPutBool(value, LegacyGetUseSystemAppearanceForScrollbars(object))
 }
 
 fn legacySetContext(object *void, id u32, value *const void) void {
-    if id == 0 {
-        const manager = legacyValueObject(value)
-        if !isNull(manager) { LegacyBindManager(object, manager) }
-    }
-    if id == 3 {
-        LegacySetUseSystemAppearanceForScrollbars(object,
-            legacyValueBool(value))
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        if id == 0 {
+            const manager = legacyValueObject(value)
+            if !isNull(manager) { LegacyBindManager(object, manager) }
+        }
+        if id == 3 {
+            LegacySetUseSystemAppearanceForScrollbars(object,
+                legacyValueBool(value))
+        }
     }
 }
 
@@ -140,23 +150,26 @@ extern c fn getLegacyProperty(
     value *void,
     spec *void
 ) void as fotone_proxy_legacy_property_get {
-    if id >= 16640 && id < 16646 {
-        legacyPutBool(value, legacySettingValue(object, id - 16640))
-        return
-    }
-    if id >= 17152 && id < 17156 {
-        legacyGetContext(object, id - 17152, value)
-        return
-    }
-    if id >= 16896 && id < 16901 {
-        legacyGetDecision(object, id - 16896, value)
-        return
-    }
-    // SAFETY: the retained accessor is the original native class function.
+    // SAFETY: the GTK operation retains these native arguments.
     unsafe {
-        const accessor = (*legacyAccessors(object)).Get
-        if !isNull(accessor) {
-            accessor(object, id, value, spec)
+        if id >= 16640 && id < 16646 {
+            legacyPutBool(value, legacySettingValue(object, id - 16640))
+            return
+        }
+        if id >= 17152 && id < 17156 {
+            legacyGetContext(object, id - 17152, value)
+            return
+        }
+        if id >= 16896 && id < 16901 {
+            legacyGetDecision(object, id - 16896, value)
+            return
+        }
+        // SAFETY: the retained accessor is the original native class function.
+        unsafe {
+            const accessor = (*legacyAccessors(object)).Get
+            if !isNull(accessor) {
+                accessor(object, id, value, spec)
+            }
         }
     }
 }
@@ -167,19 +180,22 @@ extern c fn setLegacyProperty(
     value *const void,
     spec *void
 ) void as fotone_proxy_legacy_property_set {
-    if id >= 16640 && id < 16646 {
-        legacySetSettingValue(object, id - 16640, legacyValueBool(value))
-        return
-    }
-    if id >= 17152 && id < 17156 {
-        legacySetContext(object, id - 17152, value)
-        return
-    }
-    // SAFETY: the retained accessor is the original native class function.
+    // SAFETY: the GTK operation retains these native arguments.
     unsafe {
-        const accessor = (*legacyAccessors(object)).Set
-        if !isNull(accessor) {
-            accessor(object, id, value, spec)
+        if id >= 16640 && id < 16646 {
+            legacySetSettingValue(object, id - 16640, legacyValueBool(value))
+            return
+        }
+        if id >= 17152 && id < 17156 {
+            legacySetContext(object, id - 17152, value)
+            return
+        }
+        // SAFETY: the retained accessor is the original native class function.
+        unsafe {
+            const accessor = (*legacyAccessors(object)).Set
+            if !isNull(accessor) {
+                accessor(object, id, value, spec)
+            }
         }
     }
 }

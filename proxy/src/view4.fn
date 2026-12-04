@@ -43,7 +43,11 @@ fn view4PropertyName(id u32) *const u8 {
 }
 
 fn view4IsView(object *void) bool {
-    !isNull(object) && proxyInstanceIsA(object, ProxyView4Type()) != 0
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        return !isNull(object) &&
+            proxyInstanceIsA(object, ProxyView4Type()) != 0
+    }
 }
 
 fn view4Quark() u32 {
@@ -62,10 +66,13 @@ extern c fn ProxyView4Engine(object *void) *void as fotone_proxy4_engine {
 /// Borrow the GTK4 proxy associated with a WPE view, if any.
 /// SAFETY: object is null or a valid GObject instance.
 extern c fn ProxyView4Wrap(object *void) *void as fotone_proxy4_wrap {
-    if isNull(object) || view4IsView(object) { return object }
-    const proxy = proxyGetQuark(object, view4Quark())
-    if isNull(proxy) { return object }
-    proxy
+    // SAFETY: object is null or a valid GObject instance.
+    unsafe {
+        if isNull(object) || view4IsView(object) { return object }
+        const proxy = proxyGetQuark(object, view4Quark())
+        if isNull(proxy) { return object }
+        return proxy
+    }
 }
 
 extern c fn view4SetProperty(
@@ -215,8 +222,9 @@ extern c fn view4Constructed(object *void) void as fotone_proxy4_constructed {
         (*data).Widget = widget
         const callback extern c fn(*void, *void) i32 = view4PrintRequested
         discard relayConnectNotify(widget, cString("print-requested"),
-            pointerCast<extern c fn(*void, *const ParamSpec, *void) void>(
-                callback), object, null<*void>(), 0)
+            pointerFromAddress<extern c fn(
+                *void, *const ParamSpec, *void
+            ) void>(pointerAddress(callback)), object, null<*void>(), 0)
     }
 }
 

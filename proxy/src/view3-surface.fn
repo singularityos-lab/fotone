@@ -108,21 +108,27 @@ fn view3BufferSurface(buffer *void) *void {
 /// Convert the supplied WebKit image into a GTK3 Cairo surface.
 /// SAFETY: image is null or a live WebKitImage.
 extern c fn ProxyView3Image(image *void) *void as fotone_proxy3_image_surface {
-    if isNull(image) { return image }
-    const bytes = proxyImageBytes(image)
-    if isNull(bytes) { return bytes }
-    const stride = i32.From(proxyImageStride(image)) else {
-        // SAFETY: unusual strides cannot be represented in a Cairo surface.
-        unsafe { return null<*void>() }
+    // SAFETY: image is null or a live WebKitImage.
+    unsafe {
+        if isNull(image) { return image }
+        const bytes = proxyImageBytes(image)
+        if isNull(bytes) { return bytes }
+        const stride = i32.From(proxyImageStride(image)) else {
+            // SAFETY: unusual strides cannot be represented in a Cairo surface.
+            unsafe { return null<*void>() }
+        }
+        return surfaceWithBytes(proxyBytesRef(bytes), imageWidth(image),
+            proxyImageHeight(image), stride)
     }
-    surfaceWithBytes(proxyBytesRef(bytes), imageWidth(image),
-        proxyImageHeight(image), stride)
 }
 
 fn replaceView3Surface(&data ProxyView3Data, next *void) void {
-    if !isNull(data.Surface) { proxyCairoFree(data.Surface) }
-    data.Surface = next
-    data.Fresh = 1
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        if !isNull(data.Surface) { proxyCairoFree(data.Surface) }
+        data.Surface = next
+        data.Fresh = 1
+    }
 }
 
 /// Store the latest GTK3 frame and request a repaint.
@@ -161,9 +167,12 @@ extern c fn ProxyView3AfterPaint(clock *void, object *void) void
 }
 
 fn normalizedScale(widget *void) f64 {
-    const scale = proxyWidgetScale(widget)
-    if scale < 1 { return 1.0 }
-    f64.From(scale)
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        const scale = proxyWidgetScale(widget)
+        if scale < 1 { return 1.0 }
+        return f64.From(scale)
+    }
 }
 
 /// Paint the latest WPE frame in the GTK3 window.

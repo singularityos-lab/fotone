@@ -65,9 +65,12 @@ extern c fn SetPrintSetup(operation *void, setup *void) void
 }
 
 fn markPrintWaited(&pending ProxyPrintWait, ok i32) void {
-    pending.OK = ok
-    pending.Done = true
-    proxyLoopQuit(pending.Loop)
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        pending.OK = ok
+        pending.Done = true
+        proxyLoopQuit(pending.Loop)
+    }
 }
 
 extern c fn extraPrintWaited(raw *void, ok i32) void
@@ -108,8 +111,11 @@ extern c fn RunPrintDialog(operation *void, parent *void) i32
 
 extern c fn extraPrintDone(operation *void, ok i32) void
     as fotone_proxy_print_finished {
-    extraFinish(operation, PrintOperationType())
-    engineUnref(operation)
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        extraFinish(operation, PrintOperationType())
+        engineUnref(operation)
+    }
 }
 
 /// Start printing with the supplied settings without opening the dialog.
@@ -130,21 +136,32 @@ extern c fn RunPrint(operation *void) void as webkit_print_operation_print {
 /// SAFETY: chooser and the writable GdkRGBA destination are live.
 extern c fn ChooserColor(chooser *void, color *void) void
     as webkit_color_chooser_request_get_rgba {
-    discard proxyCopy(color, extraColor(extraData(chooser)), extraColorSize())
+    // SAFETY: chooser and the writable GdkRGBA destination are live.
+    unsafe {
+        discard proxyCopy(
+            color, extraColor(extraData(chooser)), extraColorSize())
+    }
 }
 
 /// Replace the chooser's native color value.
 /// SAFETY: chooser is live and color points to a GdkRGBA.
 extern c fn SetChooserColor(chooser *void, color *const void) void
     as webkit_color_chooser_request_set_rgba {
-    discard proxyCopy(extraColor(extraData(chooser)), color, extraColorSize())
+    // SAFETY: chooser is live and color points to a GdkRGBA.
+    unsafe {
+        discard proxyCopy(
+            extraColor(extraData(chooser)), color, extraColorSize())
+    }
 }
 
 /// Report an empty rectangle for the native color chooser.
 /// SAFETY: rectangle points to a writable GdkRectangle.
 extern c fn ChooserRectangle(chooser *void, rectangle *void) void
     as webkit_color_chooser_request_get_element_rectangle {
-    discard proxyFill(rectangle, 0, 16)
+    // SAFETY: rectangle points to a writable GdkRectangle.
+    unsafe {
+        discard proxyFill(rectangle, 0, 16)
+    }
 }
 
 /// Send the chooser's finished signal.

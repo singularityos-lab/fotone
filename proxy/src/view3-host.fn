@@ -130,8 +130,9 @@ fn proxy3PrintHook(object *void, web *void) void {
             view3PrintRequested
         discard relayConnectNotify(manager,
             cString("script-message-received::fotonePrint"),
-            pointerCast<extern c fn(*void, *const ParamSpec, *void) void>(
-                handler), object, none, 0)
+            pointerFromAddress<extern c fn(
+                *void, *const ParamSpec, *void
+            ) void>(pointerAddress(handler)), object, none, 0)
     }
 }
 
@@ -149,15 +150,18 @@ fn emitView3Print(object *void, operation *void) bool {
 
 extern c fn view3PrintRequested(manager *void, payload *void, object *void)
 void as fotone_proxy3_print_requested {
-    const operation = NewPrintOperation(object)
-    if isNull(operation) { return }
-    // SAFETY: GTK borrows the operation until the signal and dialog return.
+    // SAFETY: the GTK operation retains these native arguments.
     unsafe {
-        if !emitView3Print(object, operation) {
-            discard RunPrintDialog(operation, null<*void>())
+        const operation = NewPrintOperation(object)
+        if isNull(operation) { return }
+        // SAFETY: GTK borrows the operation until the signal and dialog return.
+        unsafe {
+            if !emitView3Print(object, operation) {
+                discard RunPrintDialog(operation, null<*void>())
+            }
         }
+        engineUnref(operation)
     }
-    engineUnref(operation)
 }
 
 fn gtk3ToplevelObject(object *void) *void {
@@ -222,12 +226,16 @@ fn proxy3EngineView(web *void) *void {
 
 fn connectView3Presentation(&data ProxyView3Data, display *void, object *void)
 void {
-    data.Top = proxyCreateToplevel(display, 1)
-    data.View = proxy3EngineView(data.Web)
-    // SAFETY: the view is retained by the engine object in data.Web.
+    // SAFETY: the GTK operation retains these native arguments.
     unsafe {
-        if !isNull(data.View) {
-            proxyFrameFunc(data.View, ProxyView3Frame, object, null<*void>())
+        data.Top = proxyCreateToplevel(display, 1)
+        data.View = proxy3EngineView(data.Web)
+        // SAFETY: the view is retained by the engine object in data.Web.
+        unsafe {
+            if !isNull(data.View) {
+                proxyFrameFunc(
+                    data.View, ProxyView3Frame, object, null<*void>())
+            }
         }
     }
 }

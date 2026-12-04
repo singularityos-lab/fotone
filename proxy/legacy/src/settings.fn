@@ -23,21 +23,30 @@ extern c fn legacyNativeSetProxyPolicy(
 /// SAFETY: the manager is null or live and native settings stay borrowed.
 extern c fn LegacyGetCookies(manager *void) *void
     as webkit_website_data_manager_get_cookie_manager {
-    legacySessionCookies(legacyManagerSession(manager))
+    // SAFETY: the manager is null or live and native settings stay borrowed.
+    unsafe {
+        return legacySessionCookies(legacyManagerSession(manager))
+    }
 }
 
 /// Apply the legacy get itp enabled request to its WPE session.
 /// SAFETY: the manager is null or live and native settings stay borrowed.
 extern c fn LegacyGetITP(manager *void) i32
     as webkit_website_data_manager_get_itp_enabled {
-    legacyNativeGetITP(legacyManagerSession(manager))
+    // SAFETY: the manager is null or live and native settings stay borrowed.
+    unsafe {
+        return legacyNativeGetITP(legacyManagerSession(manager))
+    }
 }
 
 /// Apply the legacy set itp enabled request to its WPE session.
 /// SAFETY: the manager is null or live and native settings stay borrowed.
 extern c fn LegacySetITP(manager *void, enabled i32) void
     as webkit_website_data_manager_set_itp_enabled {
-    legacyNativeSetITP(legacyManagerSession(manager), enabled)
+    // SAFETY: the manager is null or live and native settings stay borrowed.
+    unsafe {
+        legacyNativeSetITP(legacyManagerSession(manager), enabled)
+    }
 }
 
 /// Apply the legacy get persistent credential storage enabled request to its
@@ -45,7 +54,10 @@ extern c fn LegacySetITP(manager *void, enabled i32) void
 /// SAFETY: the manager is null or live and native settings stay borrowed.
 extern c fn LegacyGetCredentialStorage(manager *void) i32
     as webkit_website_data_manager_get_persistent_credential_storage_enabled {
-    legacyNativeGetCredentialStorage(legacyManagerSession(manager))
+    // SAFETY: the manager is null or live and native settings stay borrowed.
+    unsafe {
+        return legacyNativeGetCredentialStorage(legacyManagerSession(manager))
+    }
 }
 
 /// Apply the legacy set persistent credential storage enabled request to its
@@ -53,42 +65,61 @@ extern c fn LegacyGetCredentialStorage(manager *void) i32
 /// SAFETY: the manager is null or live and native settings stay borrowed.
 extern c fn LegacySetCredentialStorage(manager *void, enabled i32) void
     as webkit_website_data_manager_set_persistent_credential_storage_enabled {
-    legacyNativeSetCredentialStorage(legacyManagerSession(manager), enabled)
+    // SAFETY: the manager is null or live and native settings stay borrowed.
+    unsafe {
+        legacyNativeSetCredentialStorage(legacyManagerSession(manager), enabled)
+    }
 }
 
 /// Apply the legacy get tls errors policy request to its WPE session.
 /// SAFETY: the manager is null or live and native settings stay borrowed.
 extern c fn LegacyGetTLSPolicy(manager *void) u32
     as webkit_website_data_manager_get_tls_errors_policy {
-    legacyNativeGetTLSPolicy(legacyManagerSession(manager))
+    // SAFETY: the manager is null or live and native settings stay borrowed.
+    unsafe {
+        return legacyNativeGetTLSPolicy(legacyManagerSession(manager))
+    }
 }
 
 /// Apply the legacy set tls errors policy request to its WPE session.
 /// SAFETY: the manager is null or live and native settings stay borrowed.
 extern c fn LegacySetTLSPolicy(manager *void, policy u32) void
     as webkit_website_data_manager_set_tls_errors_policy {
-    legacyNativeSetTLSPolicy(legacyManagerSession(manager), policy)
+    // SAFETY: the manager is null or live and native settings stay borrowed.
+    unsafe {
+        legacyNativeSetTLSPolicy(legacyManagerSession(manager), policy)
+    }
 }
 
 /// Apply the legacy set network proxy settings request to its WPE session.
 /// SAFETY: the manager is null or live and native settings stay borrowed.
 extern c fn LegacySetProxyPolicy(manager *void, mode u32, settings *void) void
     as webkit_website_data_manager_set_network_proxy_settings {
-    legacyNativeSetProxyPolicy(legacyManagerSession(manager), mode, settings)
+    // SAFETY: the manager is null or live and native settings stay borrowed.
+    unsafe {
+        legacyNativeSetProxyPolicy(
+            legacyManagerSession(manager), mode, settings)
+    }
 }
 
 /// Apply the legacy get tls errors policy request to its WPE session.
 /// SAFETY: the context is null or live and native settings stay borrowed.
 extern c fn LegacyContextGetTLSPolicy(context *void) u32
     as webkit_web_context_get_tls_errors_policy {
-    legacyNativeGetTLSPolicy(legacyContextSession(context))
+    // SAFETY: the context is null or live and native settings stay borrowed.
+    unsafe {
+        return legacyNativeGetTLSPolicy(legacyContextSession(context))
+    }
 }
 
 /// Apply the legacy set tls errors policy request to its WPE session.
 /// SAFETY: the context is null or live and native settings stay borrowed.
 extern c fn LegacyContextSetTLSPolicy(context *void, policy u32) void
     as webkit_web_context_set_tls_errors_policy {
-    legacyNativeSetTLSPolicy(legacyContextSession(context), policy)
+    // SAFETY: the context is null or live and native settings stay borrowed.
+    unsafe {
+        legacyNativeSetTLSPolicy(legacyContextSession(context), policy)
+    }
 }
 
 /// Apply the legacy set network proxy settings request to its WPE session.
@@ -99,7 +130,11 @@ extern c fn LegacyContextSetProxyPolicy(
     settings *void
 ) void
     as webkit_web_context_set_network_proxy_settings {
-    legacyNativeSetProxyPolicy(legacyContextSession(context), mode, settings)
+    // SAFETY: the context is null or live and native settings stay borrowed.
+    unsafe {
+        legacyNativeSetProxyPolicy(
+            legacyContextSession(context), mode, settings)
+    }
 }
 
 extern c fn legacySetMemoryPressure(settings *void)
@@ -109,5 +144,8 @@ void as webkit_network_session_set_memory_pressure_settings
 /// SAFETY: settings is a live WebKitMemoryPressureSettings object.
 extern c fn LegacyMemoryPressure(settings *void) void
     as webkit_website_data_manager_set_memory_pressure_settings {
-    legacySetMemoryPressure(settings)
+    // SAFETY: settings is a live WebKitMemoryPressureSettings object.
+    unsafe {
+        legacySetMemoryPressure(settings)
+    }
 }

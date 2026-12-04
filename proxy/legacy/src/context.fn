@@ -85,19 +85,25 @@ fn contextFlags(context *void) *ProxyContextFlags {
 }
 
 fn legacyContextSession(context *void) *void {
-    if isNull(context) { return legacySessionDefault() }
-    // SAFETY: the context holds a reference to its selected network session.
+    // SAFETY: the GTK operation retains these native arguments.
     unsafe {
-        const connection = legacyDataGet(context,
-            cString("fotone-network-session"))
-        if !isNull(connection) { return connection }
-        return legacySessionDefault()
+        if isNull(context) { return legacySessionDefault() }
+        // SAFETY: the context retains its selected network session.
+        unsafe {
+            const connection = legacyDataGet(context,
+                cString("fotone-network-session"))
+            if !isNull(connection) { return connection }
+            return legacySessionDefault()
+        }
     }
 }
 
 extern c fn legacyContextGone(array *void, object *void) void
     as fotone_proxy_legacy_context_gone {
-    discard legacyArrayRemove(array, object)
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        discard legacyArrayRemove(array, object)
+    }
 }
 
 fn noDestroy(object *void) void {
@@ -168,30 +174,39 @@ extern c fn LegacyContextFor(connection *void) *void
 /// Create a legacy context owning a temporary network session.
 /// SAFETY: caller runs on the browser toolkit thread.
 extern c fn LegacyContextEphemeral() *void as webkit_web_context_new_ephemeral {
-    const context = legacyContextNew()
-    if isNull(context) { return context }
-    const connection = legacySessionTemporary()
-    if !isNull(connection) {
-        bindLegacySession(context, connection)
-        release(connection)
+    // SAFETY: caller runs on the browser toolkit thread.
+    unsafe {
+        const context = legacyContextNew()
+        if isNull(context) { return context }
+        const connection = legacySessionTemporary()
+        if !isNull(connection) {
+            bindLegacySession(context, connection)
+            release(connection)
+        }
+        return context
     }
-    context
 }
 
 /// Create a legacy context bound to the manager's network session.
 /// SAFETY: manager is null or a valid native data manager.
 extern c fn LegacyContextWithManager(manager *void) *void
     as webkit_web_context_new_with_website_data_manager {
-    const context = legacyContextNew()
-    LegacyBindManager(context, manager)
-    context
+    // SAFETY: manager is null or a valid native data manager.
+    unsafe {
+        const context = legacyContextNew()
+        LegacyBindManager(context, manager)
+        return context
+    }
 }
 
 /// Borrow the data manager used by a legacy context.
 /// SAFETY: context is null or a valid native web context.
 extern c fn LegacyContextManager(context *void) *void
     as webkit_web_context_get_website_data_manager {
-    legacySessionData(legacyContextSession(context))
+    // SAFETY: context is null or a valid native web context.
+    unsafe {
+        return legacySessionData(legacyContextSession(context))
+    }
 }
 
 /// Borrow the data manager used by a GTK3 web view.
@@ -213,14 +228,20 @@ extern c fn LegacyViewManager(object *void) *void
 /// SAFETY: context is null or a valid native web context.
 extern c fn LegacyContextIsTemporary(context *void) i32
     as webkit_web_context_is_ephemeral {
-    legacySessionIsEphemeral(legacyContextSession(context))
+    // SAFETY: context is null or a valid native web context.
+    unsafe {
+        return legacySessionIsEphemeral(legacyContextSession(context))
+    }
 }
 
 /// Borrow the legacy context's cookie manager.
 /// SAFETY: context is null or valid.
 extern c fn LegacyContextCookies(context *void) *void
     as webkit_web_context_get_cookie_manager {
-    legacySessionCookies(legacyContextSession(context))
+    // SAFETY: context is null or valid.
+    unsafe {
+        return legacySessionCookies(legacyContextSession(context))
+    }
 }
 
 /// Clear memory and disk cache in the legacy context.
@@ -240,21 +261,30 @@ extern c fn LegacyClearCache(context *void) void
 /// SAFETY: context is null or valid and the URL is NUL-terminated.
 extern c fn LegacyDownload(context *void, address *const u8) *void
     as webkit_web_context_download_uri {
-    legacySessionDownload(legacyContextSession(context), address)
+    // SAFETY: context is null or valid and the URL is NUL-terminated.
+    unsafe {
+        return legacySessionDownload(legacyContextSession(context), address)
+    }
 }
 
 /// Resolve the host using the legacy context's session.
 /// SAFETY: context is null or valid and the host is NUL-terminated.
 extern c fn LegacyDNS(context *void, host *const u8) void
     as webkit_web_context_prefetch_dns {
-    legacySessionDNS(legacyContextSession(context), host)
+    // SAFETY: context is null or valid and the host is NUL-terminated.
+    unsafe {
+        legacySessionDNS(legacyContextSession(context), host)
+    }
 }
 
 /// Allow a TLS certificate for the named host.
 /// SAFETY: context, certificate and host follow the WebKit API.
 extern c fn LegacyTLS(context *void, certificate *void, host *const u8)
 void as webkit_web_context_allow_tls_certificate_for_host {
-    legacySessionAllowTLS(legacyContextSession(context), certificate, host)
+    // SAFETY: context, certificate and host follow the WebKit API.
+    unsafe {
+        legacySessionAllowTLS(legacyContextSession(context), certificate, host)
+    }
 }
 
 /// The engine manages its own cache paths.
@@ -292,14 +322,20 @@ extern c fn LegacyFaviconDir(context *void) *const u8
 /// SAFETY: context is live and path is a NUL-terminated native string.
 extern c fn LegacyExtensionDir(context *void, path *const u8) void
     as webkit_web_context_set_web_extensions_directory {
-    legacyExtensionsDirectory(context, path)
+    // SAFETY: context is live and path is a NUL-terminated native string.
+    unsafe {
+        legacyExtensionsDirectory(context, path)
+    }
 }
 
 /// Set the native web process extension initialization value.
 /// SAFETY: context and data follow the WebKit public API.
 extern c fn LegacyExtensionData(context *void, data *void) void
     as webkit_web_context_set_web_extensions_initialization_user_data {
-    legacyExtensionsData(context, data)
+    // SAFETY: context and data follow the WebKit public API.
+    unsafe {
+        legacyExtensionsData(context, data)
+    }
 }
 
 /// Read the context's legacy sandbox enabled value.

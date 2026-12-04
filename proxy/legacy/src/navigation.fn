@@ -10,7 +10,10 @@ as webkit_navigation_action_get_frame_name
 /// SAFETY: arguments follow the public GTK3 ABI.
 extern c fn LegacyNavigationPolicyDecisionGetFrameName(decision *void) *const u8
     as webkit_navigation_policy_decision_get_frame_name {
-    legacyActionFrameName(legacyDecisionAction(decision))
+    // SAFETY: arguments follow the public GTK3 ABI.
+    unsafe {
+        return legacyActionFrameName(legacyDecisionAction(decision))
+    }
 }
 
 extern c fn legacyActionModifiers(actionObject *void) u32
@@ -20,7 +23,11 @@ as webkit_navigation_action_get_modifiers
 /// SAFETY: arguments follow the public GTK3 ABI.
 extern c fn LegacyNavigationPolicyDecisionGetModifiers(decision *void) u32
     as webkit_navigation_policy_decision_get_modifiers {
-    legacyModifiers(legacyActionModifiers(legacyDecisionAction(decision)))
+    // SAFETY: arguments follow the public GTK3 ABI.
+    unsafe {
+        const request = legacyDecisionAction(decision)
+        return legacyModifiers(legacyActionModifiers(request))
+    }
 }
 
 extern c fn legacyActionMouseButton(actionObject *void) u32
@@ -30,7 +37,10 @@ as webkit_navigation_action_get_mouse_button
 /// SAFETY: arguments follow the public GTK3 ABI.
 extern c fn LegacyNavigationPolicyDecisionGetMouseButton(decision *void) u32
     as webkit_navigation_policy_decision_get_mouse_button {
-    legacyActionMouseButton(legacyDecisionAction(decision))
+    // SAFETY: arguments follow the public GTK3 ABI.
+    unsafe {
+        return legacyActionMouseButton(legacyDecisionAction(decision))
+    }
 }
 
 extern c fn legacyActionNavigationType(actionObject *void) u32
@@ -40,7 +50,10 @@ as webkit_navigation_action_get_navigation_type
 /// SAFETY: arguments follow the public GTK3 ABI.
 extern c fn LegacyNavigationPolicyDecisionGetNavigationType(decision *void) u32
     as webkit_navigation_policy_decision_get_navigation_type {
-    legacyActionNavigationType(legacyDecisionAction(decision))
+    // SAFETY: arguments follow the public GTK3 ABI.
+    unsafe {
+        return legacyActionNavigationType(legacyDecisionAction(decision))
+    }
 }
 
 extern c fn legacyActionRequest(actionObject *void) *void
@@ -50,7 +63,10 @@ as webkit_navigation_action_get_request
 /// SAFETY: arguments follow the public GTK3 ABI.
 extern c fn LegacyNavigationPolicyDecisionGetRequest(decision *void) *void
     as webkit_navigation_policy_decision_get_request {
-    legacyActionRequest(legacyDecisionAction(decision))
+    // SAFETY: arguments follow the public GTK3 ABI.
+    unsafe {
+        return legacyActionRequest(legacyDecisionAction(decision))
+    }
 }
 
 fn legacyRegisterScript(manager *void, channel *const u8, world *const u8) i32 {

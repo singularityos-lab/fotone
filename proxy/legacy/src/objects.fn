@@ -24,14 +24,20 @@ extern c fn legacyInspector(object *void) *void as fotone_proxy_inspector
 /// SAFETY: context is a valid native web context or null.
 extern c fn LegacyFavicons(context *void) *void
 as webkit_web_context_get_favicon_database {
-    legacyManagerFavicons(LegacyContextManager(context))
+    // SAFETY: context is a valid native web context or null.
+    unsafe {
+        return legacyManagerFavicons(LegacyContextManager(context))
+    }
 }
 
 /// Get the inspector associated with the GTK3 view.
 /// SAFETY: object follows the GTK3 WebKitWebView ABI.
 extern c fn LegacyInspector(object *void) *void
 as webkit_web_view_get_inspector {
-    legacyInspector(object)
+    // SAFETY: object follows the GTK3 WebKitWebView ABI.
+    unsafe {
+        return legacyInspector(object)
+    }
 }
 
 /// Return the unavailable plugin list through the caller's GAsync callback.
@@ -59,7 +65,10 @@ extern c fn LegacyContextPluginsFinish(
     result *void,
     errorOut *void
 ) *void as webkit_web_context_get_plugins_finish {
-    legacyTaskResult(result, errorOut)
+    // SAFETY: result and failure pointers follow the GLib async contract.
+    unsafe {
+        return legacyTaskResult(result, errorOut)
+    }
 }
 
 fn collectFormFields(table *void, rawNames *void, rawValues *void) void {
@@ -136,12 +145,18 @@ extern c fn activateGTK(
     gtkAction *void
 ) void
 as fotone_proxy_legacy_activate_gtk {
-    legacyActionActivate(gtkAction)
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        legacyActionActivate(gtkAction)
+    }
 }
 
 extern c fn freeGTKAction(actionObject *void, closure *void) void
 as fotone_proxy_legacy_free_gtk_action {
-    release(actionObject)
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        release(actionObject)
+    }
 }
 
 /// Construct a context menu item backed by a legacy GtkAction.

@@ -61,11 +61,14 @@ extern c fn ProxyView4Type() usize as fotone_proxy4_type {
 }
 
 extern c fn view4Init(object *void, data *void) void as fotone_proxy4_init {
-    // SAFETY: instance initialization owns the appended private pointer.
-    unsafe { *view4Slot(object) = engineAllocate(sizeOf<ProxyView4>()) }
-    proxyExpandX(object, 1)
-    proxyExpandY(object, 1)
-    proxyFocusable(object, 1)
+    // SAFETY: the GTK operation retains these native arguments.
+    unsafe {
+        // SAFETY: instance initialization owns the appended private pointer.
+        unsafe { *view4Slot(object) = engineAllocate(sizeOf<ProxyView4>()) }
+        proxyExpandX(object, 1)
+        proxyExpandY(object, 1)
+        proxyFocusable(object, 1)
+    }
 }
 
 fn view4PropertySpec(
