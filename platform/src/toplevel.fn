@@ -105,7 +105,10 @@ extern c fn toplevelResize(toplevel *void, width i32, height i32) i32
 
 extern c fn toplevelGetScreen(toplevel *void) *void
     as fotone_platform_toplevel_screen {
-    displayScreen(toplevelDisplay(toplevel))
+    // SAFETY: the caller retains the platform object and its native arguments.
+    unsafe {
+        return displayScreen(toplevelDisplay(toplevel))
+    }
 }
 
 extern c fn toplevelFullscreen(toplevel *void, on i32)
@@ -140,12 +143,15 @@ extern c fn ConfigureToplevel(
     height i32,
     scale f64
 ) void as fotone_toplevel_configure {
-    toplevelResized(toplevel, width, height)
-    if scale > 0.0 && scale != toplevelScale(toplevel) {
-        setToplevelScale(toplevel, scale)
+    // SAFETY: toplevel is a live WPE instance throughout the callbacks.
+    unsafe {
+        toplevelResized(toplevel, width, height)
+        if scale > 0.0 && scale != toplevelScale(toplevel) {
+            setToplevelScale(toplevel, scale)
+        }
+        var size = ViewSize { Width = width Height = height }
+        foreachView(toplevel, ResizeView, &size)
     }
-    var size = ViewSize { Width = width Height = height }
-    foreachView(toplevel, ResizeView, &size)
 }
 
 /// Resize one view and continue enumeration.
@@ -213,7 +219,10 @@ extern c fn SetHostHandler(
 /// SAFETY: toplevel is a live WPE instance on the UI thread.
 extern c fn SetFullscreened(toplevel *void, on i32) void
     as fotone_toplevel_set_fullscreened {
-    const state = toplevelState(toplevel)
-    const flags = if on != 0 { state | 1 } else { state & 4294967294 }
-    if flags != state { setToplevelState(toplevel, flags) }
+    // SAFETY: toplevel is a live WPE instance on the UI thread.
+    unsafe {
+        const state = toplevelState(toplevel)
+        const flags = if on != 0 { state | 1 } else { state & 4294967294 }
+        if flags != state { setToplevelState(toplevel, flags) }
+    }
 }

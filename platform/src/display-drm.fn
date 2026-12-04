@@ -55,12 +55,15 @@ extern c fn freeEncoder(encoder *DrmEncoder) void as drmModeFreeEncoder
 /// Open the primary node on first use and cache successful descriptors.
 extern c fn PrimaryFd(&display DisplayState) i32
     as fotone_platform_primary_fd {
-    if display.Card >= 0 { return display.Card }
-    if isNull(display.Drm) { return -1 }
-    const node = primaryNode(display.Drm)
-    if isNull(node) { return -1 }
-    display.Card = openDisplayNode(node)
-    display.Card
+    // SAFETY: the caller retains the platform object and its native arguments.
+    unsafe {
+        if display.Card >= 0 { return display.Card }
+        if isNull(display.Drm) { return -1 }
+        const node = primaryNode(display.Drm)
+        if isNull(node) { return -1 }
+        display.Card = openDisplayNode(node)
+        return display.Card
+    }
 }
 
 fn hasConnectorNumber(name *const u8, number u32, prefix usize) bool {
@@ -117,13 +120,16 @@ fn crtcIndex(resources *const DrmResources, id u32) i32 {
 }
 
 fn encoderCrtc(fd i32, resources *const DrmResources, id u32) i32 {
-    const encoder = getEncoder(fd, id)
-    if isNull(encoder) { return -1 }
-    // SAFETY: the encoder stays live until after the CRTC ID is read.
+    // SAFETY: the caller retains the platform object and its native arguments.
     unsafe {
-        const result = crtcIndex(resources, (*encoder).Crtc)
-        freeEncoder(encoder)
-        return result
+        const encoder = getEncoder(fd, id)
+        if isNull(encoder) { return -1 }
+        // SAFETY: the encoder stays live until after the CRTC ID is read.
+        unsafe {
+            const result = crtcIndex(resources, (*encoder).Crtc)
+            freeEncoder(encoder)
+            return result
+        }
     }
 }
 
@@ -165,9 +171,12 @@ fn findCrtc(fd i32, resources *const DrmResources, name *const u8) i32 {
 /// SAFETY: name is a borrowed native NUL-terminated connector name.
 extern c fn ConnectorCrtc(fd i32, name *const u8) i32
     as fotone_platform_connector_crtc {
-    const resources = getResources(fd)
-    if isNull(resources) { return -1 }
-    const result = findCrtc(fd, resources, name)
-    freeResources(resources)
-    result
+    // SAFETY: name is a borrowed native NUL-terminated connector name.
+    unsafe {
+        const resources = getResources(fd)
+        if isNull(resources) { return -1 }
+        const result = findCrtc(fd, resources, name)
+        freeResources(resources)
+        return result
+    }
 }

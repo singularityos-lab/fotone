@@ -29,21 +29,27 @@ extern c fn copyDamage(output *void, input *const void, size usize) *void
 /// SAFETY: target is a live WPE view during the UI notification.
 extern c fn ViewToplevelChanged(target *void) void
     as fotone_platform_view_toplevel_changed {
-    const toplevel = getToplevel(target)
-    if isNull(toplevel) {
-        unmapView(target)
-        return
+    // SAFETY: target is a live WPE view during the UI notification.
+    unsafe {
+        const toplevel = getToplevel(target)
+        if isNull(toplevel) {
+            unmapView(target)
+            return
+        }
+        var width i32 = 0
+        var height i32 = 0
+        getToplevelSize(toplevel, &width, &height)
+        if width > 0 && height > 0 { viewResized(target, width, height) }
+        mapView(target)
     }
-    var width i32 = 0
-    var height i32 = 0
-    getToplevelSize(toplevel, &width, &height)
-    if width > 0 && height > 0 { viewResized(target, width, height) }
-    mapView(target)
 }
 
 fn releaseBuffer(target *void, buffer *void) void {
-    bufferReleased(target, buffer)
-    unrefObject(buffer)
+    // SAFETY: the caller retains the platform object and its native arguments.
+    unsafe {
+        bufferReleased(target, buffer)
+        unrefObject(buffer)
+    }
 }
 
 /// Promote the pending buffer and release the frame it replaces.
@@ -68,28 +74,32 @@ extern c fn RenderFrame(
     rects *const void,
     count u32
 ) i32 as fotone_platform_render_frame {
-    state.DamageCount = if count > 16 || isNull(rects) { 0 } else { count }
-    if state.DamageCount != 0 {
-        discard copyDamage(damage, rects, usize.From(state.DamageCount) * 16)
-    }
-    if !isNull(state.Pending) {
-        state.DamageCount = 0
-        releaseBuffer(target, state.Pending)
-    }
-    state.Pending = retainObject(buffer)
-    bufferRendered(target, buffer)
-    if isNull(state.Handler.Callback) {
-        PresentFrame(&state, target)
-    } else {
-        // SAFETY: the host callback borrows the live WPE frame.
-        unsafe {
-            const callback = pointerCast<
-                extern c fn(*void, *void, *void) void
-            >(state.Handler.Callback)
-            callback(target, buffer, state.Handler.Data)
+    // SAFETY: damage holds 16 rectangles and rects borrows count rectangles.
+    unsafe {
+        state.DamageCount = if count > 16 || isNull(rects) { 0 } else { count }
+        if state.DamageCount != 0 {
+            const bytes = usize.From(state.DamageCount) * 16
+            discard copyDamage(damage, rects, bytes)
         }
+        if !isNull(state.Pending) {
+            state.DamageCount = 0
+            releaseBuffer(target, state.Pending)
+        }
+        state.Pending = retainObject(buffer)
+        bufferRendered(target, buffer)
+        if isNull(state.Handler.Callback) {
+            PresentFrame(&state, target)
+        } else {
+            // SAFETY: the host callback borrows the live WPE frame.
+            unsafe {
+                const callback = pointerCast<
+                    extern c fn(*void, *void, *void) void
+                >(state.Handler.Callback)
+                callback(target, buffer, state.Handler.Data)
+            }
+        }
+        return 1
     }
-    1
 }
 
 /// Drop frame references when the view is disposed.

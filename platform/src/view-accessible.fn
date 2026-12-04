@@ -138,13 +138,16 @@ extern c fn BindAccessible(
     target *void,
     plug *const u8
 ) void as fotone_platform_bind_accessible {
-    freeString(state.Plug)
-    state.Plug = duplicateString(plug)
-    notifyAccessible(&state, target)
+    // SAFETY: plug is a native NUL-terminated string borrowed for this call.
+    unsafe {
+        freeString(state.Plug)
+        state.Plug = duplicateString(plug)
+        notifyAccessible(&state, target)
+    }
 }
 
 /// Replace the host callback and deliver an already bound plug.
-/// SAFETY: callbacks have their native signatures and are live until cleared.
+/// SAFETY: native callbacks stay valid until cleared.
 extern c fn SetAccessible(
     &state AccessibleState,
     target *void,
@@ -152,8 +155,11 @@ extern c fn SetAccessible(
     data *void,
     destroy *const void
 ) void as fotone_platform_set_accessible {
-    SetHostHandler(&state.Handler, callback, data, destroy)
-    if !isNull(state.Plug) { notifyAccessible(&state, target) }
+    // SAFETY: native callbacks stay valid until cleared.
+    unsafe {
+        SetHostHandler(&state.Handler, callback, data, destroy)
+        if !isNull(state.Plug) { notifyAccessible(&state, target) }
+    }
 }
 
 /// Detach the object and release the owned plug and host callback.

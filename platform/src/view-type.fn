@@ -136,7 +136,10 @@ extern c fn viewConstructed(target *void) void
 
 extern c fn viewToplevelNotify(target *void, property *void, data *void)
 void as fotone_platform_view_toplevel_notify {
-    ViewToplevelChanged(target)
+    // SAFETY: the caller retains the platform object and its native arguments.
+    unsafe {
+        ViewToplevelChanged(target)
+    }
 }
 
 extern c fn viewDispose(target *void) void as fotone_platform_view_dispose {

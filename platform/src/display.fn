@@ -66,46 +66,58 @@ extern c fn setScreenScale(s *void, scale f64) void as wpe_screen_set_scale
 /// Initialize the screen and empty format list for a new display.
 extern c fn InitDisplay(&display DisplayState) void
     as fotone_platform_display_init {
-    display.Fd = -1
-    display.Card = -1
-    display.Formats = createFormatArray(0, 0, 16)
-    display.Screen = NewScreen(1)
+    // SAFETY: the caller retains the platform object and its native arguments.
+    unsafe {
+        display.Fd = -1
+        display.Card = -1
+        display.Formats = createFormatArray(0, 0, 16)
+        display.Screen = NewScreen(1)
+    }
 }
 
 /// Release display resources in dependency order.
 extern c fn ReleaseDisplay(&display DisplayState) void
     as fotone_platform_display_release {
-    if !isNull(display.Gbm) { destroyGbm(display.Gbm) }
-    if display.Fd >= 0 { discard closeDisplayFd(display.Fd) }
-    if !isNull(display.Screen) {
-        SetScreenVBlank(display.Screen, -1, -1)
-    }
-    if display.Card >= 0 { discard closeDisplayFd(display.Card) }
-    if !isNull(display.Drm) { unrefDrm(display.Drm) }
-    // SAFETY: the display owns the two references until they are cleared.
+    // SAFETY: the caller retains the platform object and its native arguments.
     unsafe {
-        if !isNull(display.Keymap) { unrefObject(display.Keymap) }
-        display.Keymap = null<*void>()
-        if !isNull(display.Screen) { unrefObject(display.Screen) }
-        display.Screen = null<*void>()
+        if !isNull(display.Gbm) { destroyGbm(display.Gbm) }
+        if display.Fd >= 0 { discard closeDisplayFd(display.Fd) }
+        if !isNull(display.Screen) {
+            SetScreenVBlank(display.Screen, -1, -1)
+        }
+        if display.Card >= 0 { discard closeDisplayFd(display.Card) }
+        if !isNull(display.Drm) { unrefDrm(display.Drm) }
+        // SAFETY: the display owns the two references until they are cleared.
+        unsafe {
+            if !isNull(display.Keymap) { unrefObject(display.Keymap) }
+            display.Keymap = null<*void>()
+            if !isNull(display.Screen) { unrefObject(display.Screen) }
+            display.Screen = null<*void>()
+        }
+        freeString(display.Node)
+        discard destroyFormatArray(display.Formats, 1)
     }
-    freeString(display.Node)
-    discard destroyFormatArray(display.Formats, 1)
 }
 
 /// Copy the render-node path for a newly constructed display.
 /// SAFETY: node is null or a borrowed native NUL-terminated string.
 extern c fn SetDisplayNode(&display DisplayState, node *const u8) void
     as fotone_platform_display_set_node {
-    display.Node = duplicateString(node)
+    // SAFETY: node is null or a borrowed native NUL-terminated string.
+    unsafe {
+        display.Node = duplicateString(node)
+    }
 }
 
 /// Return the display's lazily created XKB keymap.
 /// SAFETY: the returned keymap is borrowed from the live display.
 extern c fn GetDisplayKeymap(&display DisplayState) *void
     as fotone_platform_display_keymap {
-    if isNull(display.Keymap) { display.Keymap = createKeymap() }
-    display.Keymap
+    // SAFETY: the returned keymap is borrowed from the live display.
+    unsafe {
+        if isNull(display.Keymap) { display.Keymap = createKeymap() }
+        return display.Keymap
+    }
 }
 
 /// Store a render format advertised by the host.
@@ -114,8 +126,11 @@ extern c fn AddDisplayFormat(
     fourcc u32,
     modifier u64
 ) void as fotone_platform_display_add_format {
-    var format = DisplayFormat { Fourcc = fourcc Modifier = modifier }
-    discard appendFormat(display.Formats, &format, 1)
+    // SAFETY: the caller retains the platform object and its native arguments.
+    unsafe {
+        var format = DisplayFormat { Fourcc = fourcc Modifier = modifier }
+        discard appendFormat(display.Formats, &format, 1)
+    }
 }
 
 /// Build the preferred WPE formats in registration order.
@@ -148,10 +163,13 @@ extern c fn SetDisplayScreen(
     height i32,
     scale f64
 ) void as fotone_platform_display_set_screen {
-    const s = display.Screen
-    if isNull(s) { return }
-    if width > 0 && height > 0 { setScreenSize(s, width, height) }
-    if scale > 0.0 { setScreenScale(s, scale) }
+    // SAFETY: the caller retains the platform object and its native arguments.
+    unsafe {
+        const s = display.Screen
+        if isNull(s) { return }
+        if width > 0 && height > 0 { setScreenSize(s, width, height) }
+        if scale > 0.0 { setScreenScale(s, scale) }
+    }
 }
 
 /// Apply output timing and connect the screen to its DRM vblank source.
@@ -161,13 +179,16 @@ extern c fn SetDisplayOutput(
     connector *const u8,
     refresh i32
 ) void as fotone_platform_display_set_output {
-    const s = display.Screen
-    if isNull(s) { return }
-    SetScreenRate(s, refresh)
-    if isNull(connector) { return }
-    const fd = PrimaryFd(&display)
-    if fd < 0 { return }
-    SetScreenVBlank(s, fd, ConnectorCrtc(fd, connector))
+    // SAFETY: connector is null or a borrowed native NUL-terminated string.
+    unsafe {
+        const s = display.Screen
+        if isNull(s) { return }
+        SetScreenRate(s, refresh)
+        if isNull(connector) { return }
+        const fd = PrimaryFd(&display)
+        if fd < 0 { return }
+        SetScreenVBlank(s, fd, ConnectorCrtc(fd, connector))
+    }
 }
 
 /// Ask the host for the view's input method context.

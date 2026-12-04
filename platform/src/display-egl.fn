@@ -87,17 +87,20 @@ extern c fn ConnectDisplay(&display DisplayState) i32
 }
 
 fn startGbm(&display DisplayState) bool {
-    if !isNull(display.Gbm) { return true }
-    const fd = openDisplayNode(display.Node)
-    if fd < 0 { return false }
-    const device = newGbmDevice(fd)
-    if isNull(device) {
-        discard closeDisplayFd(fd)
-        return false
+    // SAFETY: the caller retains the platform object and its native arguments.
+    unsafe {
+        if !isNull(display.Gbm) { return true }
+        const fd = openDisplayNode(display.Node)
+        if fd < 0 { return false }
+        const device = newGbmDevice(fd)
+        if isNull(device) {
+            discard closeDisplayFd(fd)
+            return false
+        }
+        display.Fd = fd
+        display.Gbm = device
+        return true
     }
-    display.Fd = fd
-    display.Gbm = device
-    true
 }
 
 fn eglGbm(&display DisplayState) *void {

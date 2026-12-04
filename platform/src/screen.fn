@@ -87,25 +87,29 @@ extern c fn detachWorker(thread usize) i32 as pthread_detach
 /// Start a display sync worker for the new observer generation.
 /// SAFETY: observer is live while its new reference is acquired.
 extern c fn StartObserver(observer *void) void as fotone_screen_start {
-    const generation = beginGeneration(observer)
-    const memory = allocateJob(sizeOf<ObserverJob>())
-    if isNull(memory) { return }
-    // SAFETY: malloc allocated aligned storage for the worker arguments.
+    // SAFETY: observer is live while its new reference is acquired.
     unsafe {
-        const job = pointerCast<*ObserverJob>(memory)
-        *job = ObserverJob { Observer = observer Generation = generation }
-    }
-    discard retainObject(observer)
-    var thread usize = 0
-    // SAFETY: default attributes; pthread owns the job only on success.
-    unsafe {
-        if createWorker(&thread, null<*void>(), ObserverWorker, memory) != 0 {
-            unrefObject(observer)
-            freeJob(memory)
-            return
+        const generation = beginGeneration(observer)
+        const memory = allocateJob(sizeOf<ObserverJob>())
+        if isNull(memory) { return }
+        // SAFETY: malloc allocated aligned storage for the worker arguments.
+        unsafe {
+            const job = pointerCast<*ObserverJob>(memory)
+            *job = ObserverJob { Observer = observer Generation = generation }
         }
+        discard retainObject(observer)
+        var thread usize = 0
+        // SAFETY: default attributes; pthread owns the job only on success.
+        unsafe {
+            if createWorker(&thread, null<*void>(), ObserverWorker,
+                memory) != 0 {
+                unrefObject(observer)
+                freeJob(memory)
+                return
+            }
+        }
+        discard detachWorker(thread)
     }
-    discard detachWorker(thread)
 }
 
 /// Run and release the worker's retained observer reference.
@@ -156,35 +160,47 @@ extern c fn GetScreenObserver(&state ScreenObservers) *void
 /// Stop the cached observer before releasing the screen reference.
 extern c fn ReleaseScreenObserver(&state ScreenObservers) void
     as fotone_screen_release_observer {
-    if !isNull(state.Cached) {
-        stopObserver(state.Cached)
-        unrefObject(state.Cached)
+    // SAFETY: the caller retains the platform object and its native arguments.
+    unsafe {
+        if !isNull(state.Cached) {
+            stopObserver(state.Cached)
+            unrefObject(state.Cached)
+        }
+        // SAFETY: the screen no longer owns an observer reference.
+        unsafe { state.Cached = null<*void>() }
     }
-    // SAFETY: the screen no longer owns an observer reference.
-    unsafe { state.Cached = null<*void>() }
 }
 
 /// Apply the refresh rate and scale defaults for a new WPE screen.
 /// SAFETY: target is the live WPE screen being initialized.
 extern c fn InitScreen(target *void) void as fotone_screen_init {
-    updateRefresh(target, 60000)
-    setScreenScale(target, 1.0)
+    // SAFETY: target is the live WPE screen being initialized.
+    unsafe {
+        updateRefresh(target, 60000)
+        setScreenScale(target, 1.0)
+    }
 }
 
 /// Update both the WPE refresh rate and the observer interval.
 /// SAFETY: target owns the observer state throughout the update.
 extern c fn SetScreenRate(target *void, refresh i32)
     void as fotone_platform_screen_rate {
-    if refresh <= 0 { return }
-    updateRefresh(target, refresh)
-    writePeriod(screenSyncObserver(target), ScreenPeriod(refresh))
+    // SAFETY: target owns the observer state throughout the update.
+    unsafe {
+        if refresh <= 0 { return }
+        updateRefresh(target, refresh)
+        writePeriod(screenSyncObserver(target), ScreenPeriod(refresh))
+    }
 }
 
 /// Associate the observer with a new DRM vblank source.
 /// SAFETY: target owns the observer, and the descriptor is borrowed.
 extern c fn SetScreenVBlank(target *void, fd i32, crtc i32) void
     as fotone_platform_screen_vblank {
-    writeVBlank(screenSyncObserver(target), fd, crtc)
+    // SAFETY: target owns the observer, and the descriptor is borrowed.
+    unsafe {
+        writeVBlank(screenSyncObserver(target), fd, crtc)
+    }
 }
 
 /// Wait for the next relative vblank on an available DRM CRTC.
