@@ -91,19 +91,28 @@ extern c fn FormFinish(form *Form, accept bool) void as fotone_form_finish {
 /// SAFETY: GTK supplies the live form as the signal context.
 extern c fn FormAccepted(button *void, form *Form)
 void as fotone_form_accepted {
-    FormFinish(form, true)
+    // SAFETY: The signal delivers its live pending form.
+    unsafe {
+        FormFinish(form, true)
+    }
 }
 
 /// SAFETY: GTK supplies the live form as the signal context.
 extern c fn FormCancelled(button *void, form *Form)
 void as fotone_form_cancelled {
-    FormFinish(form, false)
+    // SAFETY: The signal delivers its live pending form.
+    unsafe {
+        FormFinish(form, false)
+    }
 }
 
 /// SAFETY: GTK supplies the live form for the window's close request.
 extern c fn FormClosed(window *void, form *Form) i32 as fotone_form_closed {
-    FormFinish(form, false)
-    1
+    // SAFETY: The signal delivers its live pending form.
+    unsafe {
+        FormFinish(form, false)
+        return 1
+    }
 }
 
 /// Create the modal form and retain the caller's completion context.
@@ -140,7 +149,8 @@ extern c fn FormNew(
             Done = done Data = data Answered = false }
         const closed extern c fn(*void, *Form) i32 = FormClosed
         discard formSignal(window, cString("close-request"),
-            pointerCast<extern c fn() void>(closed), form, none, 0)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(closed)), form, none, 0)
         return form
     }
 }
@@ -183,14 +193,16 @@ extern c fn FormShow(form *Form, accept *const u8) void as fotone_form_show {
         const none = null<*void>()
         const cancelled extern c fn(*void, *Form) void = FormCancelled
         discard formSignal(cancel, cString("clicked"),
-            pointerCast<extern c fn() void>(cancelled), form, none, 0)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(cancelled)), form, none, 0)
         formAppend(row, cancel)
         if !isNull(accept) {
             const ok = formButton(accept)
             optionClass(ok, cString("suggested-action"))
             const accepted extern c fn(*void, *Form) void = FormAccepted
             discard formSignal(ok, cString("clicked"),
-                pointerCast<extern c fn() void>(accepted), form, none, 0)
+                pointerFromAddress<extern c fn() void>(
+                    pointerAddress(accepted)), form, none, 0)
             formAppend(row, ok)
             formDefaultWidget((*form).Window, ok)
         }

@@ -68,21 +68,27 @@ extern c fn extensionDispatchFinish(
 ) *void as webkit_web_view_call_async_javascript_function_finish
 
 fn extensionAnswer(reply *void, context *void, contents *const u8) void {
-    const value = extensionNewString(context, contents)
-    extensionReturn(reply, value)
-    nativeUnref(value)
+    // SAFETY: The live reply and JavaScript context retain the response value.
+    unsafe {
+        const value = extensionNewString(context, contents)
+        extensionReturn(reply, value)
+        nativeUnref(value)
+    }
 }
 
 fn extensionFail(reply *void, context *void, message *const u8) void {
-    const out = newRuleBuffer()
-    // SAFETY: the error message is NUL-terminated and lives through copying.
+    // SAFETY: The reply consumes the message while its output buffer is live.
     unsafe {
-        ruleRaw(out, cString("{\"error\":"))
-        ruleText(out, copyNativeText(message, devtoolsLength(message)))
-        ruleByte(out, 125)
+        const out = newRuleBuffer()
+        // SAFETY: the live message is NUL-terminated before copying.
+        unsafe {
+            ruleRaw(out, cString("{\"error\":"))
+            ruleText(out, copyNativeText(message, devtoolsLength(message)))
+            ruleByte(out, 125)
+        }
+        extensionAnswer(reply, context, storageData(out))
+        ReleaseRuleBuffer(out)
     }
-    extensionAnswer(reply, context, storageData(out))
-    ReleaseRuleBuffer(out)
 }
 
 fn extensionNoReceiver(reply *void, context *void) void {
@@ -94,19 +100,22 @@ fn extensionNoReceiver(reply *void, context *void) void {
 }
 
 fn extensionReturnValue(reply *void, context *void, value *void) void {
-    const encoded = extensionToJSON(value, 0)
-    const out = newRuleBuffer()
-    // SAFETY: jsc_value_to_json either returns owned C text or NULL.
+    // SAFETY: The live script value is encoded before releasing its buffers.
     unsafe {
-        ruleRaw(out, cString("{\"response\":"))
-        if isNull(encoded) { ruleRaw(out, cString("null")) }
-        else { ruleRaw(out, encoded) }
+        const encoded = extensionToJSON(value, 0)
+        const out = newRuleBuffer()
+        // SAFETY: jsc_value_to_json either returns owned C text or NULL.
+        unsafe {
+            ruleRaw(out, cString("{\"response\":"))
+            if isNull(encoded) { ruleRaw(out, cString("null")) }
+            else { ruleRaw(out, encoded) }
+        }
+        ruleByte(out, 125)
+        extensionAnswer(reply, context, storageData(out))
+        ReleaseRuleBuffer(out)
+        // SAFETY: GLib frees either an owned buffer or NULL.
+        unsafe { nativeFree(pointerCast<*void>(encoded)) }
     }
-    ruleByte(out, 125)
-    extensionAnswer(reply, context, storageData(out))
-    ReleaseRuleBuffer(out)
-    // SAFETY: GLib frees either an owned buffer or NULL.
-    unsafe { nativeFree(pointerCast<*void>(encoded)) }
 }
 
 /// Complete a request when WebKit returns the background script result.

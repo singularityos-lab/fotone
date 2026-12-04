@@ -163,13 +163,16 @@ extern c fn DevtoolsListed(
     result *void,
     window *DevtoolsWindow
 ) void as fotone_devtools_listed {
-    // SAFETY: source and result form the completed native request.
+    // SAFETY: The callback holds the live DevTools window state.
     unsafe {
-        const bytes = devtoolsResponse(source, result, null<*void>())
-        if !(*window).Closed { acceptIndex(window, bytes) }
-        if !isNull(bytes) { devtoolsUnrefBytes(bytes) }
+        // SAFETY: source and result form the completed native request.
+        unsafe {
+            const bytes = devtoolsResponse(source, result, null<*void>())
+            if !(*window).Closed { acceptIndex(window, bytes) }
+            if !isNull(bytes) { devtoolsUnrefBytes(bytes) }
+        }
+        ReleaseDevtools(window)
     }
-    ReleaseDevtools(window)
 }
 
 /// Request the inspector index on the window's UI thread.
@@ -191,25 +194,31 @@ extern c fn StartDevtools(window *DevtoolsWindow) void
 /// SAFETY: the timer holds a window reference on the UI thread.
 extern c fn RetryDevtools(window *DevtoolsWindow) i32
     as fotone_devtools_retry {
-    // SAFETY: the timer and the request run on the same thread.
-    unsafe { (*window).Timer = 0 }
-    StartDevtools(window)
-    0
+    // SAFETY: The scheduled callback retains its DevTools window state.
+    unsafe {
+        // SAFETY: the timer and the request run on the same thread.
+        unsafe { (*window).Timer = 0 }
+        StartDevtools(window)
+        return 0
+    }
 }
 
 /// Stop timer and request when the native window is destroyed.
 /// SAFETY: the destroy signal consumes the window's initial reference once.
 extern c fn CloseDevtools(widget *void, window *DevtoolsWindow) void
     as fotone_devtools_close {
-    // SAFETY: the window's reference keeps this path live through callbacks.
+    // SAFETY: The close callback releases the live DevTools window state.
     unsafe {
-        (*window).Closed = true
-        const timer = (*window).Timer
-        if timer != 0 {
-            (*window).Timer = 0
-            discard devtoolsRemoveTimer(timer)
+        // SAFETY: the window retains this path through callbacks.
+        unsafe {
+            (*window).Closed = true
+            const timer = (*window).Timer
+            if timer != 0 {
+                (*window).Timer = 0
+                discard devtoolsRemoveTimer(timer)
+            }
+            devtoolsCancel((*window).Cancel)
         }
-        devtoolsCancel((*window).Cancel)
+        ReleaseDevtools(window)
     }
-    ReleaseDevtools(window)
 }

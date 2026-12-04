@@ -171,7 +171,8 @@ fn widgetBindWPE(target *void, widget *void, frames *WebFrames) void {
             u32, u32, *void) void = WebViewCursor
         widgetFrameCallback(target, WebViewFrame, frames, none)
         widgetPlugCallback(target, AccessiblePlugged, widget, none)
-        widgetCursorCallback(target, pointerCast<extern c fn() void>(cursor),
+        widgetCursorCallback(target, pointerFromAddress<extern c fn() void>(
+            pointerAddress(cursor)),
             frames)
     }
 }
@@ -191,7 +192,8 @@ fn widgetDetachView(target *void) void {
             extern c fn(*void, *const u8, *void) void>(none)
         widgetFrameCallback(target, frame, none, none)
         widgetPlugCallback(target, plug, none, none)
-        widgetCursorCallback(target, pointerCast<extern c fn() void>(none),
+        widgetCursorCallback(target, pointerFromAddress<extern c fn() void>(
+            pointerAddress(none)),
             none)
         outputSetToplevel(target, none)
     }
@@ -264,20 +266,27 @@ fn connectPage(
             = NavigationSubmit
         widgetSignal(page, cString("load-changed"), load, widget, 0)
         widgetSignal(page, cString("script-dialog"),
-            pointerCast<extern c fn() void>(dialog), widget, 1)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(dialog)), widget, 1)
         widgetSignal(page, cString("run-file-chooser"),
-            pointerCast<extern c fn() void>(files), widget, 1)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(files)), widget, 1)
         widgetSignal(page, cString("authenticate"),
-            pointerCast<extern c fn() void>(auth), widget, 1)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(auth)), widget, 1)
         widgetSignal(page, cString("show-option-menu"),
-            pointerCast<extern c fn() void>(options), widget, 1)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(options)), widget, 1)
         widgetSignal(page, cString("context-menu"), menu, widget, 1)
         widgetSignal(page, cString("show-notification"),
-            pointerCast<extern c fn() void>(note), widget, 1)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(note)), widget, 1)
         widgetSignal(page, cString("permission-request"),
-            pointerCast<extern c fn() void>(permit), widget, 0)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(permit)), widget, 0)
         widgetSignal(page, cString("submit-form"),
-            pointerCast<extern c fn() void>(submit), widget, 1)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(submit)), widget, 1)
     }
 }
 

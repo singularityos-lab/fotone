@@ -413,15 +413,16 @@ void as fotone_display_map {
         const clock = outputClock(widget)
         const afterPaint extern c fn(*void, *void) void = AfterFramePaint
         const paint = connectOutput(clock, cString("after-paint"),
-            pointerCast<extern c fn() void>(afterPaint), frames)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(afterPaint)), frames)
         const surface = widgetSurface(widget)
         followMonitor((*state).Display, surface)
         const scale extern c fn(*void, *void, *void) void = DisplayScaleChanged
         const mode extern c fn(*void, *void, *void) void = DisplayStateChanged
         const rescale = connectOutput(surface, cString("notify::scale"),
-            pointerCast<extern c fn() void>(scale), data)
+            pointerFromAddress<extern c fn() void>(pointerAddress(scale)), data)
         const restate = connectOutput(surface, cString("notify::state"),
-            pointerCast<extern c fn() void>(mode), data)
+            pointerFromAddress<extern c fn() void>(pointerAddress(mode)), data)
         *state = DisplayWindow { Widget = widget Display = (*state).Display
             Target = (*state).Target Toplevel = (*state).Toplevel
             Clock = clock Surface = surface Paint = paint

@@ -156,7 +156,7 @@ fn connectContextAction(
     // SAFETY: activate uses (GSimpleAction*, GVariant*, gpointer).
     unsafe {
         discard formSignal(act, cString("activate"),
-            pointerCast<extern c fn() void>(handler),
+            pointerFromAddress<extern c fn() void>(pointerAddress(handler)),
             pointerCast<*Form>(data), null<*void>(), 0)
     }
 }
@@ -281,7 +281,8 @@ fn showContext(widget *void, model *void, x i32, y i32) void {
         optionParent(popover, widget)
         const closed extern c fn(*void, *void) void = ContextClosed
         discard formSignal(popover, cString("closed"),
-            pointerCast<extern c fn() void>(closed), null<*Form>(),
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(closed)), null<*Form>(),
             null<*void>(), 1)
         optionPopup(popover)
     }

@@ -3,14 +3,20 @@ package fotone.webview
 import std.text as text
 
 fn ruleRaw(out *void, bytes *const u8) void {
-    discard devtoolsAppendBytes(out, bytes, -1)
+    // SAFETY: The live string buffer copies the terminated native input.
+    unsafe {
+        discard devtoolsAppendBytes(out, bytes, -1)
+    }
 }
 
 fn ruleByte(out *void, byte u64) void {
-    const wide = i16.From(byte) else { return }
-    const signed = wide if wide < 128 else wide - 256
-    const narrow = i8.From(signed) else { return }
-    discard devtoolsAppendChar(out, narrow)
+    // SAFETY: The live string buffer consumes one byte.
+    unsafe {
+        const wide = i16.From(byte) else { return }
+        const signed = wide if wide < 128 else wide - 256
+        const narrow = i8.From(signed) else { return }
+        discard devtoolsAppendChar(out, narrow)
+    }
 }
 
 fn ruleHex(out *void, digit u64) void {

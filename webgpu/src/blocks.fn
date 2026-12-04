@@ -201,10 +201,13 @@ extern c fn BlockObjectAssign(&dst BlockCapture, object *void, flags i32)
         return
     }
     const kind = flags & 143
-    dst.Value = if kind == 7 {
-        BlockCopy(object)
-    } else {
-        if kind == 8 { byrefCopy(object) } else { object }
+    // SAFETY: the capture flags identify the retained object's native type.
+    unsafe {
+        dst.Value = if kind == 7 {
+            BlockCopy(object)
+        } else {
+            if kind == 8 { byrefCopy(object) } else { object }
+        }
     }
 }
 
@@ -214,6 +217,9 @@ extern c fn BlockObjectDispose(object *void, flags i32) void
     as fotone_webgpu_block_object_dispose {
     if isNull(object) { return }
     const kind = flags & 143
-    if kind == 7 { BlockRelease(object) }
+    // SAFETY: the capture flags identify the retained block.
+    unsafe {
+        if kind == 7 { BlockRelease(object) }
+    }
     if kind == 8 { byrefRelease(object) }
 }

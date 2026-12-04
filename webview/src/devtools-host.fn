@@ -103,9 +103,11 @@ fn devtoolsConnect(manager *void, window *void, state *DevtoolsWindow) void {
         const close extern c fn(*void, *DevtoolsWindow) void = CloseDevtools
         discard optionConnectObject(manager,
             cString("script-message-received::singularityDevtools"),
-            pointerCast<extern c fn() void>(message), window, 0)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(message)), window, 0)
         discard formSignal(window, cString("destroy"),
-            pointerCast<extern c fn() void>(close), state,
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(close)), state,
             null<*void>(), 0)
     }
 }

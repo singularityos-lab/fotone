@@ -84,8 +84,11 @@ extern c fn DevtoolsPrepare(&invalid bool) *u8 as fotone_devtools_prepare {
 /// Enable WebKit developer extras for an inspected view.
 /// SAFETY: web is a live WebKit view on its owning thread.
 extern c fn DevtoolsApply(web *void) void as fotone_devtools_apply {
-    const settings = devtoolsSettings(web)
-    if !isNull(settings) { devtoolsExtras(settings, 1) }
+    // SAFETY: The live view keeps its settings during the option update.
+    unsafe {
+        const settings = devtoolsSettings(web)
+        if !isNull(settings) { devtoolsExtras(settings, 1) }
+    }
 }
 
 fn assetFilename(dir *const u8, name *const u8) *u8 {
@@ -108,17 +111,20 @@ fn hasFrontend(dir *const u8) bool {
 }
 
 fn findFrontend(base *const u8, relative *const u8) *u8 {
-    const dir = assetFilename(base, relative)
-    if hasFrontend(dir) { return dir }
-    nativeFree(dir)
-    // SAFETY: null indicates no frontend was found.
-    unsafe { return null<*u8>() }
+    // SAFETY: This search owns the temporary directory string.
+    unsafe {
+        const dir = assetFilename(base, relative)
+        if hasFrontend(dir) { return dir }
+        nativeFree(dir)
+        // SAFETY: null indicates no frontend was found.
+        unsafe { return null<*u8>() }
+    }
 }
 
 fn systemFrontend() *u8 {
-    var dirs = devtoolsSystemData()
-    // SAFETY: GLib supplies a null-terminated vector of stable strings.
+    // SAFETY: GLib supplies a process-lifetime terminated directory array.
     unsafe {
+        var dirs = devtoolsSystemData()
         while !isNull((*dirs).Path) {
             const base = (*dirs).Path
             const fotone = findFrontend(base, cString("fotone/devtools"))
@@ -128,9 +134,9 @@ fn systemFrontend() *u8 {
             if !isNull(other) { return other }
             dirs += 1
         }
+        // SAFETY: null indicates no frontend was found.
+        unsafe { return null<*u8>() }
     }
-    // SAFETY: null indicates no frontend was found.
-    unsafe { return null<*u8>() }
 }
 
 /// Find the installed frontend; a configured override takes precedence.
@@ -177,18 +183,21 @@ fn sendAsset(request *void, file *void, path *const u8, size usize) void {
 /// SAFETY: request is live on the owning WebKit thread.
 extern c fn DevtoolsServe(request *void, data *void) void
     as fotone_devtools_serve {
-    const path = devtoolsAssetPath(request)
-    const size = devtoolsLength(path)
-    const root = DevtoolsFrontend()
-    if isNull(root) || !validAssetPath(path, size) {
+    // SAFETY: WebKit retains its request while the asset file is opened.
+    unsafe {
+        const path = devtoolsAssetPath(request)
+        const size = devtoolsLength(path)
+        const root = DevtoolsFrontend()
+        if isNull(root) || !validAssetPath(path, size) {
+            nativeFree(root)
+            devtoolsNotFound(request)
+            return
+        }
+        const filename = assetFilename(root, path)
         nativeFree(root)
-        devtoolsNotFound(request)
-        return
+        const file = devtoolsFile(filename)
+        nativeFree(filename)
+        sendAsset(request, file, path, size)
+        nativeUnref(file)
     }
-    const filename = assetFilename(root, path)
-    nativeFree(root)
-    const file = devtoolsFile(filename)
-    nativeFree(filename)
-    sendAsset(request, file, path, size)
-    nativeUnref(file)
 }

@@ -103,9 +103,12 @@ fn widevineEntryMatches(
     length usize,
     name *const u8
 ) bool {
-    if devtoolsLength(name) != length return false
-    const entry = widevineSlice(data, offset + 46, length)
-    compareBytes(entry.Data, name, length) == 0
+    // SAFETY: The caller holds both validated byte ranges through comparison.
+    unsafe {
+        if devtoolsLength(name) != length return false
+        const entry = widevineSlice(data, offset + 46, length)
+        return compareBytes(entry.Data, name, length) == 0
+    }
 }
 
 fn widevineFindEntry(
@@ -213,20 +216,26 @@ fn widevineEntryBytes(
     packed WidevineBytes,
     entry WidevineZipEntry
 ) Result<*void, i32> {
-    if entry.Method == 0 {
-        if packed.Length != entry.Size return .Err(1)
-        return .Ok(frameBytes(packed.Data, packed.Length))
+    // SAFETY: The retained archive spans the matched entry's encoded bytes.
+    unsafe {
+        if entry.Method == 0 {
+            if packed.Length != entry.Size return .Err(1)
+            return .Ok(frameBytes(packed.Data, packed.Length))
+        }
+        if entry.Method != 8 return .Err(3)
+        const bytes = widevineInflate(packed, entry.Size)
+        if isNull(bytes) return .Err(1)
+        return .Ok(bytes)
     }
-    if entry.Method != 8 return .Err(3)
-    const bytes = widevineInflate(packed, entry.Size)
-    if isNull(bytes) return .Err(1)
-    .Ok(bytes)
 }
 
 fn widevineBytesView(bytes *void) WidevineBytes {
-    var length usize = 0
-    const data = devtoolsBytes(bytes, &length)
-    WidevineBytes { Data = data Length = length }
+    // SAFETY: The owning GBytes retains the borrowed data range.
+    unsafe {
+        var length usize = 0
+        const data = devtoolsBytes(bytes, &length)
+        return WidevineBytes { Data = data Length = length }
+    }
 }
 
 /// Extract one named ZIP entry and check its CRC before returning a GBytes.
@@ -248,20 +257,23 @@ extern c fn ExtractWidevineZip(
 }
 
 fn widevineUnzip(input WidevineBytes, name *const u8) Result<*void, i32> {
-    const entry = widevineFindEntry(input, name) else error {
-        return .Err(error)
+    // SAFETY: The decode path owns its temporary GBytes allocation.
+    unsafe {
+        const entry = widevineFindEntry(input, name) else error {
+            return .Err(error)
+        }
+        const packed = widevinePacked(input, entry) else error {
+            return .Err(error)
+        }
+        const bytes = widevineEntryBytes(packed, entry) else error {
+            return .Err(error)
+        }
+        if widevineCRC(widevineBytesView(bytes)) != entry.CRC {
+            devtoolsUnrefBytes(bytes)
+            return .Err(4)
+        }
+        return .Ok(bytes)
     }
-    const packed = widevinePacked(input, entry) else error {
-        return .Err(error)
-    }
-    const bytes = widevineEntryBytes(packed, entry) else error {
-        return .Err(error)
-    }
-    if widevineCRC(widevineBytesView(bytes)) != entry.CRC {
-        devtoolsUnrefBytes(bytes)
-        return .Err(4)
-    }
-    .Ok(bytes)
 }
 
 /// Point to the ZIP data following a valid CRX3 container header.

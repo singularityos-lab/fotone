@@ -105,7 +105,7 @@ void {
         windowWeakRef(window, WindowGone, data)
         const changed extern c fn(*void, *void, *void) void = FullscreenChanged
         const handler = formSignal(window, cString("notify::fullscreened"),
-            pointerCast<extern c fn() void>(changed),
+            pointerFromAddress<extern c fn() void>(pointerAddress(changed)),
             pointerCast<*Form>(data), null<*void>(), 0)
         *binding = FullscreenBinding {
             Window = window Toplevel = toplevel Handler = handler
@@ -135,15 +135,18 @@ fn fullscreenBinding(widget *void) *FullscreenBinding {
 /// SAFETY: WPE supplies the live toplevel and its owning widget.
 extern c fn FullscreenRequest(toplevel *void, on i32, widget *void)
 i32 as fotone_fullscreen_request {
-    const window = FormParent(widget)
-    if isNull(window) return 0
-    bindWindow(fullscreenBinding(widget), window, toplevel)
-    // SAFETY: the widget's root is a live GtkWindow.
+    // SAFETY: The live widget retains its native root window.
     unsafe {
-        if on != 0 { windowFullscreen(window) }
-        else { windowUnfullscreen(window) }
+        const window = FormParent(widget)
+        if isNull(window) return 0
+        bindWindow(fullscreenBinding(widget), window, toplevel)
+        // SAFETY: the widget's root is a live GtkWindow.
+        unsafe {
+            if on != 0 { windowFullscreen(window) }
+            else { windowUnfullscreen(window) }
+        }
+        return 1
     }
-    1
 }
 
 /// Disconnect GTK notifications before the widget drops its WPE toplevel.

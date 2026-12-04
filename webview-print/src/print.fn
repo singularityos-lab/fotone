@@ -52,30 +52,30 @@ extern c fn Pages(width i32, height i32, pageW f64, pageH f64) i32
 
 fn copyImage(image *void, bytes *void, surface *void, width i32, height i32)
     bool {
-    flushSurface(surface)
-    var available usize = 0
-    const input = bytesData(bytes, &available)
-    const output = surfaceData(surface)
-    if isNull(input) || isNull(output) { return false }
-    const w = usize.From(width) else { return false }
-    const h = usize.From(height) else { return false }
-    const inputStride = usize.From(imageStride(image))
-    const outputStride = usize.From(surfaceStride(surface))
-        else { return false }
-    const row = w * 4
-    if inputStride < row || outputStride < row { return false }
-    if available < (h - 1) * inputStride + row { return false }
-    // SAFETY: the source size and strides cover every row; Cairo owns output.
+    // SAFETY: both owners stay live; sizes and strides bound every copy.
     unsafe {
+        flushSurface(surface)
+        var available usize = 0
+        const input = bytesData(bytes, &available)
+        const output = surfaceData(surface)
+        if isNull(input) || isNull(output) { return false }
+        const w = usize.From(width) else { return false }
+        const h = usize.From(height) else { return false }
+        const inputStride = usize.From(imageStride(image))
+        const outputStride = usize.From(surfaceStride(surface))
+            else { return false }
+        const row = w * 4
+        if inputStride < row || outputStride < row { return false }
+        if available < (h - 1) * inputStride + row { return false }
         var index usize = 0
         while index < h {
             discard copyRow(output + index * outputStride,
                 input + index * inputStride, row)
             index += 1
         }
+        dirtySurface(surface)
+        return true
     }
-    dirtySurface(surface)
-    true
 }
 
 /// Copy the WebKit snapshot into a Cairo surface owned by the caller.
@@ -103,23 +103,29 @@ extern c fn SurfaceFromImage(image *void) *void
 /// SAFETY: GTK and the print job hold all three native pointers.
 extern c fn BeginPrint(operation *void, context *void, surface *void) void
     as fotone_print_begin {
-    const pages = Pages(surfaceWidth(surface), surfaceHeight(surface),
-        printWidth(context), printHeight(context))
-    setPages(operation, pages)
+    // SAFETY: GTK retains the operation, source surface, and context.
+    unsafe {
+        const pages = Pages(surfaceWidth(surface), surfaceHeight(surface),
+            printWidth(context), printHeight(context))
+        setPages(operation, pages)
+    }
 }
 
 /// Paint the selected page of the snapshot at the paper's width.
 /// SAFETY: GTK owns the Cairo context and the job holds the source surface.
 extern c fn DrawPrintPage(context *void, surface *void, page i32) void
     as fotone_print_draw {
-    const width = printWidth(context)
-    const height = printHeight(context)
-    const cr = cairoContext(context)
-    const zoom = width / f64.From(surfaceWidth(surface))
-    const pageHeight = height / zoom
-    rectangle(cr, 0.0, 0.0, width, height)
-    clip(cr)
-    scaleContext(cr, zoom, zoom)
-    setSurface(cr, surface, 0.0, 0.0 - pageHeight * f64.From(page))
-    paint(cr)
+    // SAFETY: GTK retains the Cairo context and the job owns the source.
+    unsafe {
+        const width = printWidth(context)
+        const height = printHeight(context)
+        const cr = cairoContext(context)
+        const zoom = width / f64.From(surfaceWidth(surface))
+        const pageHeight = height / zoom
+        rectangle(cr, 0.0, 0.0, width, height)
+        clip(cr)
+        scaleContext(cr, zoom, zoom)
+        setSurface(cr, surface, 0.0, 0.0 - pageHeight * f64.From(page))
+        paint(cr)
+    }
 }

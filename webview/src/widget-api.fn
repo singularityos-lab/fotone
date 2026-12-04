@@ -119,15 +119,19 @@ extern c fn WidgetPrint(
     done extern c fn(*void, i32) void,
     data *void
 ) void as fotone_widget_print {
-    if isNull(web) {
-        if !isNull(done) { done(data, 0) }
-        return
-    }
-    // SAFETY: the fallback root is borrowed from the live widget.
+    // SAFETY: The supplied callback and context stay live through failure.
     unsafe {
-        const window = if isNull(parent) { FormParent(widget) } else { parent }
-        eventPrint(widget, web, window, settings, setup, dialog != 0, done,
-            data)
+        if isNull(web) {
+            if !isNull(done) { done(data, 0) }
+            return
+        }
+        // SAFETY: the fallback root is borrowed from the live widget.
+        unsafe {
+            const window = if isNull(parent) { FormParent(widget)
+                } else { parent }
+            eventPrint(widget, web, window, settings, setup, dialog != 0, done,
+                data)
+        }
     }
 }
 

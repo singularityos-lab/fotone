@@ -137,15 +137,18 @@ fn publishAudio(
     separator *const u8,
     suffix *const u8
 ) void {
-    const out = newRuleBuffer()
-    ruleRaw(out, prefix)
-    appendAudioName(out, name)
-    ruleRaw(out, separator)
-    appendAudioName(out, id)
-    ruleRaw(out, suffix)
-    // SAFETY: g_setenv copies the GString value before the buffer is freed.
-    unsafe { discard devtoolsSetEnvironment(key, storageData(out), 0) }
-    ReleaseRuleBuffer(out)
+    // SAFETY: The audio publisher owns its output buffer until release.
+    unsafe {
+        const out = newRuleBuffer()
+        ruleRaw(out, prefix)
+        appendAudioName(out, name)
+        ruleRaw(out, separator)
+        appendAudioName(out, id)
+        ruleRaw(out, suffix)
+        // SAFETY: g_setenv copies the GString value before the buffer is freed.
+        unsafe { discard devtoolsSetEnvironment(key, storageData(out), 0) }
+        ReleaseRuleBuffer(out)
+    }
 }
 
 /// Set the PipeWire and PulseAudio names for this application.

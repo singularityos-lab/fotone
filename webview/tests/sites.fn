@@ -40,16 +40,17 @@ test "autoplay names map to website policies" {
 }
 
 test "a site entry compiles agent, autoplay and typed settings in place" {
-    const rules = ruleArray(ReleaseSiteRule)
-    const source = "{\"sites\":[12,{\"domains\":[\"teams.microsoft.com\"]," +
-        "\"user-agent\":\"chrome\"," +
-        "\"autoplay\":\"muted\",\"settings\":{\"enable-webgl\":false," +
-        "\"default-font-size\":18," +
-        "\"default-font-family\":\"Serif\",\"ignored\":[1]}}]}"
-    expect(loadSiteTable(rules, source, 1, "x86_64"))
-    expect(ptrArrayLength(rules) == 1)
-    // SAFETY: the lookup returns a record owned by the live rule array.
+    // SAFETY: The fixture owns the native rules until after all assertions.
     unsafe {
+        const rules = ruleArray(ReleaseSiteRule)
+        const source =
+            "{\"sites\":[12,{\"domains\":[\"teams.microsoft.com\"]," +
+            "\"user-agent\":\"chrome\"," +
+            "\"autoplay\":\"muted\",\"settings\":{\"enable-webgl\":false," +
+            "\"default-font-size\":18," +
+            "\"default-font-family\":\"Serif\",\"ignored\":[1]}}]}"
+        expect(loadSiteTable(rules, source, 1, "x86_64"))
+        expect(ptrArrayLength(rules) == 1)
         const site = lookupSite(rules, cString("teams.microsoft.com"), 19)
         expect(siteID(site) == 1048578)
         expect(siteID(lookupSite(rules, cString("example.org"), 11)) == 0)
@@ -79,6 +80,6 @@ test "a site entry compiles agent, autoplay and typed settings in place" {
             }
             index += 1
         }
+        ruleArrayFree(rules)
     }
-    ruleArrayFree(rules)
 }

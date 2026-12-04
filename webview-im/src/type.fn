@@ -119,13 +119,16 @@ extern c fn CreateIM(owner *void) *void as fotone_im_create {
 /// Bind the client widget through GTK.
 /// SAFETY: context is null or live and widget is live on the GTK thread.
 extern c fn BindIM(context *void, widget *void) void as fotone_im_bind {
-    if !isNull(context) { Bind(imState(context), widget) }
+    if isNull(context) { return }
+    // SAFETY: the live context retains its state on the GTK thread.
+    unsafe { Bind(imState(context), widget) }
 }
 
 /// Offer a native GDK key event to the bound input method.
 /// SAFETY: context is null or live and the event is borrowed.
 extern c fn FilterIM(context *void, event *void) bool as fotone_im_filter {
-    !isNull(context) && Filter(imState(context), event)
+    // SAFETY: only a live context handles the borrowed event.
+    unsafe { return !isNull(context) && Filter(imState(context), event) }
 }
 
 /// SAFETY: GLib supplies a new instance before any properties or signals.
@@ -161,9 +164,9 @@ void as fotone_im_class_init {
 
 /// SAFETY: GLib owns the context and its parent class through this call.
 extern c fn DisposeIM(context *void) void as fotone_im_dispose_instance {
-    Dispose(context, imState(context))
-    // SAFETY: the registered subclass retains its parent class.
+    // SAFETY: the instance and its parent class stay live during disposal.
     unsafe {
+        Dispose(context, imState(context))
         const parent = pointerCast<*ImObjectClass>(classPeek(parentType()))
         const dispose = (*parent).Dispose
         dispose(context)
@@ -172,9 +175,9 @@ extern c fn DisposeIM(context *void) void as fotone_im_dispose_instance {
 
 /// SAFETY: GLib calls finalize once before releasing instance data.
 extern c fn FinalizeIM(context *void) void as fotone_im_finalize_instance {
-    Finalize(imState(context))
-    // SAFETY: the registered subclass retains its parent class.
+    // SAFETY: the instance and its parent class stay live during finalization.
     unsafe {
+        Finalize(imState(context))
         const parent = pointerCast<*ImObjectClass>(classPeek(parentType()))
         const finalize = (*parent).Finalize
         finalize(context)

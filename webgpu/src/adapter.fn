@@ -256,7 +256,7 @@ extern c fn InstanceRequestAdapter(
         }
         const name = cString("wgpuInstanceRequestAdapter")
         nativeRequestAdapter(requiredBufferSymbol(name), InstanceRaw(instance),
-            pointerCast<*DawnRequestAdapterOptions>(&native), request)
+            pointerCast<*DawnRequestAdapterOptions>(addressOf(native)), request)
     }
 }
 

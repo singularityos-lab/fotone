@@ -21,7 +21,10 @@ extern c fn renderNativeAsync(
 
 fn arenaEntries(arena *void, count usize, width usize) *void {
     const storage = allocateBindingEntries(count, width)
-    if !isNull(storage) { pipelineArenaKeep(arena, storage) }
+    // SAFETY: the arena owns the newly allocated entries until completion.
+    unsafe {
+        if !isNull(storage) { pipelineArenaKeep(arena, storage) }
+    }
     storage
 }
 
@@ -446,7 +449,7 @@ extern c fn DeviceCreateComputePipelineAsync(
         const name = cString("wgpuDeviceCreateComputePipelineAsync")
         computeNativeAsync(
             requiredBufferSymbol(name), bufferNativeDevice(device),
-            pointerCast<*void>(&native), request)
+            pointerCast<*void>(addressOf(native)), request)
         pipelineArenaRelease(arena)
     }
 }
@@ -469,7 +472,7 @@ extern c fn DeviceCreateRenderPipelineAsync(
         const name = cString("wgpuDeviceCreateRenderPipelineAsync")
         renderNativeAsync(
             requiredBufferSymbol(name), bufferNativeDevice(device),
-            pointerCast<*void>(&native), request)
+            pointerCast<*void>(addressOf(native)), request)
         pipelineArenaRelease(arena)
     }
 }

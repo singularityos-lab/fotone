@@ -28,7 +28,10 @@ extern c fn SitNewWithPage(web *void) *void as sit_web_view_new_with_web_view {
 /// Return the shared WPE display on the GTK thread.
 /// SAFETY: the process owns the returned display.
 extern c fn SitDisplay() *void as sit_web_view_get_display {
-    WidgetDisplay(sitDisplayState())
+    // SAFETY: The display singleton retains its current native state.
+    unsafe {
+        return WidgetDisplay(sitDisplayState())
+    }
 }
 
 /// Borrow the WebKit page while the widget remains live.
@@ -42,8 +45,11 @@ extern c fn SitPage(widget *void) *void as sit_web_view_get_web_view {
 /// SAFETY: widget is a live SitWebView.
 extern c fn SitSetTransparent(widget *void, enabled i32)
 void as sit_web_view_set_transparent {
-    SetWidgetTransparent(widget, SitPage(widget),
-        sitParts(widget).Transparent, enabled)
+    // SAFETY: The caller holds the widget and its borrowed page.
+    unsafe {
+        SetWidgetTransparent(widget, SitPage(widget),
+            sitParts(widget).Transparent, enabled)
+    }
 }
 
 /// Read the transparent property.
@@ -64,7 +70,10 @@ extern c fn SitFrame(widget *void) *void as sit_web_view_get_frame {
 /// SAFETY: widget is a live SitWebView.
 extern c fn SitSetPasswords(widget *void, enabled i32)
 void as sit_web_view_set_passwords {
-    SetWidgetPasswords(widget, sitParts(widget).Passwords, enabled)
+    // SAFETY: The live widget owns its password state record.
+    unsafe {
+        SetWidgetPasswords(widget, sitParts(widget).Passwords, enabled)
+    }
 }
 
 /// Read the password preference.
@@ -100,14 +109,21 @@ extern c fn SitPrint(
     done extern c fn(*void, i32) void,
     data *void
 ) void as sit_web_view_print {
-    WidgetPrint(widget, SitPage(widget), parent, settings, setup, dialog,
-        done, data)
+    // SAFETY: The caller holds the widget and the job retains its inputs.
+    unsafe {
+        WidgetPrint(widget, SitPage(widget), parent, settings, setup, dialog,
+            done, data)
+    }
 }
 
 /// Open an inspector for the current page when available.
 /// SAFETY: widget is a live SitWebView on the GTK thread.
 extern c fn SitShowDevtools(widget *void) i32 as sit_web_view_show_devtools {
-    WidgetDevtools(widget, SitPage(widget), sitDisplayState(), SitNewWithPage)
+    // SAFETY: The live widget owns its page and display references.
+    unsafe {
+        return WidgetDevtools(widget, SitPage(widget), sitDisplayState(),
+            SitNewWithPage)
+    }
 }
 
 /// Install an extension for the shared WPE display.
@@ -125,7 +141,10 @@ extern c fn SitInstallExtension(path *const u8, errorOut *void)
 /// SAFETY: id is a terminated extension identifier.
 extern c fn SitRemoveExtension(id *const u8)
 void as sit_web_view_remove_extension {
-    RemoveInstalledExtension(id)
+    // SAFETY: The caller supplies a live terminated extension identifier.
+    unsafe {
+        RemoveInstalledExtension(id)
+    }
 }
 
 /// Validate and install a declarative rule set.
@@ -137,26 +156,38 @@ extern c fn SitInstallRules(
     data *void,
     errorOut *void
 ) i32 as sit_web_view_install_rule_set {
-    WidgetInstallRules(id, rules, done, data, errorOut)
+    // SAFETY: The native inputs and completion callback follow the host ABI.
+    unsafe {
+        return WidgetInstallRules(id, rules, done, data, errorOut)
+    }
 }
 
 /// Remove a declarative rule set by identifier.
 /// SAFETY: id is a terminated string.
 extern c fn SitRemoveRules(id *const u8) void as sit_web_view_remove_rule_set {
-    WidgetRemoveRules(id)
+    // SAFETY: The caller supplies a live terminated rule identifier.
+    unsafe {
+        WidgetRemoveRules(id)
+    }
 }
 
 /// Request translation for the current page.
 /// SAFETY: widget is a live SitWebView.
 extern c fn SitTranslate(widget *void) void as sit_web_view_translate {
-    WidgetTranslate(SitPage(widget))
+    // SAFETY: The live widget retains the target page.
+    unsafe {
+        WidgetTranslate(SitPage(widget))
+    }
 }
 
 /// Navigate the current page to the supplied URI.
 /// SAFETY: widget is live and uri is terminated.
 extern c fn SitLoadURI(widget *void, uri *const u8)
 void as sit_web_view_load_uri {
-    WidgetLoadURI(SitPage(widget), uri)
+    // SAFETY: The live view and terminated URI outlive the dispatch.
+    unsafe {
+        WidgetLoadURI(SitPage(widget), uri)
+    }
 }
 
 /// Open the security key presence prompt.
@@ -168,21 +199,30 @@ extern c fn SitAuthBegin(
     cancel extern c fn(*void) void,
     data *void
 ) void as fotone_authenticator_begin {
-    AuthnBegin(web, rp, registration, cancel, data)
+    // SAFETY: The caller holds the page, relying party and callback data.
+    unsafe {
+        AuthnBegin(web, rp, registration, cancel, data)
+    }
 }
 
 /// Update the active security key prompt.
 /// SAFETY: web is null or live on the GTK thread.
 extern c fn SitAuthUpdate(web *void, status i32)
 void as fotone_authenticator_update {
-    AuthnUpdate(web, status)
+    // SAFETY: The caller keeps the authentication page live.
+    unsafe {
+        AuthnUpdate(web, status)
+    }
 }
 
 /// End the active security key prompt.
 /// SAFETY: web is null or live on the GTK thread.
 extern c fn SitAuthEnd(web *void, status i32)
 void as fotone_authenticator_end {
-    AuthnEnd(web)
+    // SAFETY: The caller keeps the authentication page live.
+    unsafe {
+        AuthnEnd(web)
+    }
 }
 
 /// Request the security key PIN.
@@ -195,7 +235,10 @@ extern c fn SitAuthPin(
     done extern c fn(*void, *const u8) void,
     data *void
 ) void as fotone_authenticator_pin {
-    AuthnPinPrompt(web, retries, fresh, minimum, done, data)
+    // SAFETY: The caller keeps the page and native completion data valid.
+    unsafe {
+        AuthnPinPrompt(web, retries, fresh, minimum, done, data)
+    }
 }
 
 /// Request a security key account selection.
@@ -207,5 +250,8 @@ extern c fn SitAuthSelect(
     done extern c fn(*void, i32) void,
     data *void
 ) void as fotone_authenticator_select {
-    AuthnSelect(web, names, count, done, data)
+    // SAFETY: The caller keeps the page and offered name array live.
+    unsafe {
+        AuthnSelect(web, names, count, done, data)
+    }
 }

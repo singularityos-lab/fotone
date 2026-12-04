@@ -68,7 +68,8 @@ extern c fn runOperation(
 
 fn retainOptional(object *void) *void {
     if isNull(object) { return object }
-    retainObject(object)
+    // SAFETY: the non-null object is live when its reference is taken.
+    unsafe { return retainObject(object) }
 }
 
 fn finish(job *PrintJob, ok i32) void {
@@ -82,14 +83,15 @@ fn finish(job *PrintJob, ok i32) void {
         if !isNull((*job).Settings) { releaseObject((*job).Settings) }
         if !isNull((*job).Setup) { releaseObject((*job).Setup) }
         releaseObject((*job).Widget)
+        freeJob(job)
     }
-    freeJob(job)
 }
 
 fn completePrint(operation *void, result i32, job *PrintJob) void {
     const ok i32 = if result == 1 { 1 } else { 0 }
     finish(job, ok)
-    releaseObject(operation)
+    // SAFETY: this completion releases the operation's retained reference.
+    unsafe { releaseObject(operation) }
 }
 
 /// Set the page count when GTK starts drawing.
@@ -135,18 +137,21 @@ fn connectSignals(operation *void, job *PrintJob) void {
         const done extern c fn(*void, i32, *PrintJob) void = JobDone
         const none = null<*void>()
         discard printSignal(operation, cString("begin-print"),
-            pointerCast<extern c fn() void>(begin), job, none, 0)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(begin)), job, none, 0)
         discard printSignal(operation, cString("draw-page"),
-            pointerCast<extern c fn() void>(draw), job, none, 0)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(draw)), job, none, 0)
         discard printSignal(operation, cString("done"),
-            pointerCast<extern c fn() void>(done), job, none, 0)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(done)), job, none, 0)
     }
 }
 
 fn printSnapshot(job *PrintJob) void {
-    const operation = createOperation()
     // SAFETY: the live job owns settings and setup for the GTK operation.
     unsafe {
+        const operation = createOperation()
         if !isNull((*job).Settings) { setSettings(operation, (*job).Settings) }
         if !isNull((*job).Setup) { setSetup(operation, (*job).Setup) }
         allowAsync(operation, 1)
@@ -203,8 +208,11 @@ extern c fn StartPrint(
     done extern c fn(*void, i32) void,
     data *void
 ) void as fotone_print_start {
-    StartPrintWith(widget, web, parent, settings, setup, dialog, done, data,
-        takeSnapshot, finishSnapshot)
+    // SAFETY: the live native handles and callbacks follow the WPE ABI.
+    unsafe {
+        StartPrintWith(widget, web, parent, settings, setup, dialog, done,
+            data, takeSnapshot, finishSnapshot)
+    }
 }
 
 /// Print using the supplied WPE snapshot methods.
@@ -224,9 +232,9 @@ extern c fn StartPrintWith(
     ) void,
     finishNative extern c fn(*void, *void, *void) *void
 ) void as fotone_print_start_with {
-    const memory = allocateJob(sizeOf<PrintJob>())
     // SAFETY: g_malloc0 returns aligned storage or aborts on allocation error.
     unsafe {
+        const memory = allocateJob(sizeOf<PrintJob>())
         const job = pointerCast<*PrintJob>(memory)
         *job = PrintJob {
             Widget = retainObject(widget) Parent = parent

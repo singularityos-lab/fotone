@@ -191,7 +191,7 @@ void as fotone_print_hook {
         const callback extern c fn(*void, *void, *void) void = PrintRequested
         discard formSignal(manager,
             cString("script-message-received::fotonePrint"),
-            pointerCast<extern c fn() void>(callback),
+            pointerFromAddress<extern c fn() void>(pointerAddress(callback)),
             pointerCast<*Form>(widget), none, 0)
     }
 }

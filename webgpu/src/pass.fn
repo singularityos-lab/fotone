@@ -91,7 +91,7 @@ extern c fn EncoderBeginComputePass(
         const times = if isNull(source) {
             null<*const void>()
         } else {
-            pointerCast<*const void>(&writes)
+            pointerCast<*const void>(addressOf(writes))
         }
         var native = DawnComputePassDescriptor {
             NextInChain = null<*void>() Label = label TimestampWrites = times
@@ -139,16 +139,16 @@ extern c fn EncoderBeginRenderPass(
         const stencil = if isNull(value.DepthStencilAttachment) {
             null<*const void>()
         } else {
-            pointerCast<*const void>(&depth)
+            pointerCast<*const void>(addressOf(depth))
         }
         var writes = passTimestampWrites(value.TimestampWrites)
         const times = if isNull(value.TimestampWrites) {
             null<*const void>()
         } else {
-            pointerCast<*const void>(&writes)
+            pointerCast<*const void>(addressOf(writes))
         }
         var native = DawnRenderPassDescriptor {
-            NextInChain = pointerCast<*void>(&draws)
+            NextInChain = pointerCast<*void>(addressOf(draws))
             Label = dawnText(value.Label)
             ColorAttachmentCount = count ColorAttachments = storage
             DepthStencilAttachment = stencil

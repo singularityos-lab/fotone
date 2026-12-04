@@ -116,9 +116,12 @@ fn dawnText(value *const u8) DawnText {
 }
 
 fn requiredBufferSymbol(name *const u8) *void {
-    const symbol = DawnSymbol(name)
-    if isNull(symbol) { abortBlock() }
-    symbol
+    // SAFETY: name is a live terminated Dawn procedure name.
+    unsafe {
+        const symbol = DawnSymbol(name)
+        if isNull(symbol) { abortBlock() }
+        return symbol
+    }
 }
 
 fn nativeBufferRelease(raw *void) void {
@@ -346,7 +349,8 @@ extern c fn deliverBufferMap(raw *void) void as fotone_webgpu_buffer_map_done {
 }
 
 extern c fn disposeBufferMap(raw *void) void as fotone_webgpu_buffer_map_drop {
-    releaseBlock(raw)
+    // SAFETY: the mapping callback transfers the request allocation.
+    unsafe { releaseBlock(raw) }
 }
 
 fn postMapResult(instance *GPUInstance, request *MapRequest, status u32) void {

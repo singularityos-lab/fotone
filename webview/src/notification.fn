@@ -110,7 +110,8 @@ fn ensureNotificationAction(app *void) void {
         const clicked extern c fn(*void, *void, *void)
             void = NotificationClicked
         discard optionConnectObject(entry, cString("activate"),
-            pointerCast<extern c fn() void>(clicked), null<*void>(), 0)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(clicked)), null<*void>(), 0)
         notificationAddAction(app, entry)
         nativeUnref(entry)
     }
@@ -126,7 +127,8 @@ fn registerNotification(note *void, id u64) void {
             nativeRef(note))
         const closed extern c fn(*void, *void) void = NotificationClosed
         discard optionConnectObject(note, cString("closed"),
-            pointerCast<extern c fn() void>(closed), null<*void>(), 0)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(closed)), null<*void>(), 0)
     }
 }
 

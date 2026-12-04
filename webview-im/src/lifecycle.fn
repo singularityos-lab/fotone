@@ -96,8 +96,11 @@ extern c fn SyncPurpose(context *void, gtk *void) void
 /// Update purpose and hints before notifying GTK of focus.
 /// SAFETY: both objects are live on the owning thread.
 extern c fn Focus(context *void, gtk *void) void as fotone_im_focus {
-    SyncPurpose(context, gtk)
-    gtkFocusIn(gtk)
+    // SAFETY: the GTK context stays live while focus is delivered.
+    unsafe {
+        SyncPurpose(context, gtk)
+        gtkFocusIn(gtk)
+    }
 }
 
 /// Translate GTK's deletion request and send the WPE signal.

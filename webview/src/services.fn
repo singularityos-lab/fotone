@@ -116,9 +116,11 @@ fn findInDataDirectory(
 /// SAFETY: interfaceName is a terminated native D-Bus interface name.
 extern c fn FindProvider(interfaceName *const u8, &out Provider) bool
 as fotone_webview_find_provider {
-    if findInDataDirectory(nativeUserData(), interfaceName, &out) return true
-    // SAFETY: GLib returns a borrowed, null-terminated vector of paths.
+    // SAFETY: GLib retains the user data directory during provider lookup.
     unsafe {
+        if findInDataDirectory(nativeUserData(), interfaceName, &out) {
+            return true
+        }
         var path = devtoolsSystemData()
         while !isNull((*path).Path) {
             if findInDataDirectory((*path).Path, interfaceName, &out) {
@@ -126,13 +128,16 @@ as fotone_webview_find_provider {
             }
             path += 1
         }
+        return false
     }
-    false
 }
 
 fn freeProvider(&provider Provider) void {
-    nativeFree(provider.Bus)
-    nativeFree(provider.Path)
+    // SAFETY: The provider owns its allocated bus and path strings.
+    unsafe {
+        nativeFree(provider.Bus)
+        nativeFree(provider.Path)
+    }
 }
 
 fn serviceAvailable(interfaceName *const u8) bool {

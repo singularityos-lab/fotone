@@ -29,8 +29,8 @@ test "names are safe inside property lists" {
         const prefix = copyNativeText(raw, 13)
         expect(text.Equal(prefix, "My  App A B C"))
         expect(*(raw + 140) == 195)
+        ReleaseRuleBuffer(out)
     }
-    ReleaseRuleBuffer(out)
 }
 
 test "audio properties respect existing configuration" {

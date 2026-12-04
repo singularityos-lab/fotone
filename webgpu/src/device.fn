@@ -271,7 +271,7 @@ extern c fn AdapterRequestDevice(
         var native = prepareDevice(nativeAdapter, desc, device)
         const name = cString("wgpuAdapterRequestDevice")
         nativeRequestDevice(requiredBufferSymbol(name), nativeAdapter,
-            pointerCast<*DawnDeviceDescriptor>(&native), request)
+            pointerCast<*DawnDeviceDescriptor>(addressOf(native)), request)
         releaseBlock(pointerCast<*void>(native.RequiredFeatures))
         drop(native.RequiredLimits)
     }
@@ -320,7 +320,11 @@ extern c fn DeviceReady(
 /// Check whether the facade contains a native device.
 /// SAFETY: a non-null facade is live through the check.
 extern c fn DeviceValid(device *void) u32 as wgpuDeviceIsValid {
-    if isNull(device) || isNull(bufferNativeDevice(device)) { 0 } else { 1 }
+    // SAFETY: a non-null device holds its live Dawn handle.
+    unsafe {
+        if isNull(device) || isNull(bufferNativeDevice(device)) { return 0 }
+        return 1
+    }
 }
 
 /// Explicitly destroy the live native device.

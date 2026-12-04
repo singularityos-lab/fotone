@@ -83,7 +83,8 @@ fn extensionConnectReply(
         const receiver extern c fn(*void, *void, *void, *void) i32 =
             ReceiveExtensionMessage
         const signal = connectOutput(manager, (*extension).Signal,
-            pointerCast<extern c fn() void>(receiver), port)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(receiver)), port)
         if signal == 0 {
             extensionUnregisterReply(manager, (*extension).Handler, world)
             return false
@@ -107,7 +108,7 @@ fn extensionStartWorker(
         const ready extern c fn(*void, i32, *void) void =
             ExtensionBackgroundLoaded
         const handler = connectOutput(web, cString("load-changed"),
-            pointerCast<extern c fn() void>(ready),
+            pointerFromAddress<extern c fn() void>(pointerAddress(ready)),
             pointerCast<*void>(background))
         (*background).LoadHandler = handler
         const content = pointerCast<*ExtensionPort>((*extension).ContentPort)
@@ -141,21 +142,25 @@ fn extensionRunWorker(
     display *void,
     prelude *void
 ) bool {
-    const manager = devtoolsManager()
-    extensionAddWorkerScript(extension, manager, prelude)
-    // SAFETY: the URI and content manager survive until WebKit copies them.
+    // SAFETY: The new native content manager stays live during setup.
     unsafe {
-        const port = (*extension).BackgroundPort
-        const ready = extensionConnectReply(manager, extension, port,
-            null<*const u8>())
-        if ready {
-            const uri = extensionAffix(cString("fotone-extension://"),
-                (*extension).ID, cString("/_generated_background_page.html"))
-            extensionStartWorker(extension, manager, display, uri)
-            nativeFree(pointerCast<*void>(uri))
+        const manager = devtoolsManager()
+        extensionAddWorkerScript(extension, manager, prelude)
+        // SAFETY: the URI and content manager survive until WebKit copies them.
+        unsafe {
+            const port = (*extension).BackgroundPort
+            const ready = extensionConnectReply(manager, extension, port,
+                null<*const u8>())
+            if ready {
+                const uri = extensionAffix(cString("fotone-extension://"),
+                    (*extension).ID,
+                        cString("/_generated_background_page.html"))
+                extensionStartWorker(extension, manager, display, uri)
+                nativeFree(pointerCast<*void>(uri))
+            }
+            nativeUnref(manager)
+            return ready
         }
-        nativeUnref(manager)
-        return ready
     }
 }
 

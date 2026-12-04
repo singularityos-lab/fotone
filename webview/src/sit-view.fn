@@ -247,9 +247,9 @@ extern c fn SitInit(widget *void, nativeClass *void) void as fotone_sit_init {
         const enter extern c fn(*void, *void) void = SitFocusIn
         const leave extern c fn(*void, *void) void = SitFocusOut
         InitWidget(widget, sitParts(widget).Passwords,
-            pointerCast<extern c fn() void>(event),
-            pointerCast<extern c fn() void>(enter),
-            pointerCast<extern c fn() void>(leave))
+            pointerFromAddress<extern c fn() void>(pointerAddress(event)),
+            pointerFromAddress<extern c fn() void>(pointerAddress(enter)),
+            pointerFromAddress<extern c fn() void>(pointerAddress(leave)))
     }
 }
 
@@ -266,8 +266,9 @@ extern c fn SitConstruct(widget *void) void as fotone_sit_construct {
         AttachWidget(widget, display, state.Web, state.ViewTarget,
             state.Toplevel, state.Output, state.Frames, state.Life,
             *state.Transparent, !isNull((*shared).Inspector),
-            pointerCast<extern c fn() void>(load),
-            pointerCast<extern c fn() void>(menu), sitPrintAsset(),
+            pointerFromAddress<extern c fn() void>(pointerAddress(load)),
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(menu)), sitPrintAsset(),
             sitWidevine(), sitFiles())
     }
 }
@@ -279,9 +280,12 @@ extern c fn SitSetProperty(
     value *const void,
     spec *void
 ) void as fotone_sit_set_property {
-    const state = sitParts(widget)
-    SetWidgetProperty(widget, state.Web, state.Transparent, state.Passwords,
-        id, value)
+    // SAFETY: GObject retains the widget and property value for the callback.
+    unsafe {
+        const state = sitParts(widget)
+        SetWidgetProperty(widget, state.Web, state.Transparent, state.Passwords,
+            id, value)
+    }
 }
 
 /// SAFETY: GTK supplies an initialized value for the registered property.
@@ -297,36 +301,51 @@ void as fotone_sit_get_property {
 
 /// SAFETY: GTK has started disposal and still owns the instance.
 extern c fn SitDispose(widget *void) void as fotone_sit_dispose {
-    const state = sitParts(widget)
-    DisposeWidget(widget, state.Web, state.ViewTarget, state.Toplevel,
-        state.Frames, state.Life)
-    sitParentCall(widget, 40)
+    // SAFETY: The widget retains the native records throughout disposal.
+    unsafe {
+        const state = sitParts(widget)
+        DisposeWidget(widget, state.Web, state.ViewTarget, state.Toplevel,
+            state.Frames, state.Life)
+        sitParentCall(widget, 40)
+    }
 }
 
 /// SAFETY: GTK supplies the live snapshot and widget.
 extern c fn SitSnapshot(widget *void, snapshot *void)
 void as fotone_sit_snapshot {
-    SnapshotWidget(widget, snapshot, sitParts(widget).Frames)
+    // SAFETY: GTK retains the widget and snapshot for the drawing callback.
+    unsafe {
+        SnapshotWidget(widget, snapshot, sitParts(widget).Frames)
+    }
 }
 
 /// SAFETY: GTK supplies the live widget and allocated dimensions.
 extern c fn SitAllocate(widget *void, width i32, height i32, baseline i32)
 void as fotone_sit_allocate {
-    AllocateDisplay(sitParts(widget).Output, width, height)
+    // SAFETY: GTK retains the widget and its output during allocation.
+    unsafe {
+        AllocateDisplay(sitParts(widget).Output, width, height)
+    }
 }
 
 /// SAFETY: GTK owns the widget during the map transition.
 extern c fn SitMap(widget *void) void as fotone_sit_map {
-    sitParentCall(widget, 152)
-    const state = sitParts(widget)
-    MapWidget(state.Output, state.Frames, state.Life)
+    // SAFETY: The live widget owns its output, frames and lifecycle state.
+    unsafe {
+        sitParentCall(widget, 152)
+        const state = sitParts(widget)
+        MapWidget(state.Output, state.Frames, state.Life)
+    }
 }
 
 /// SAFETY: GTK owns the widget during the unmap transition.
 extern c fn SitUnmap(widget *void) void as fotone_sit_unmap {
-    const state = sitParts(widget)
-    UnmapWidget(state.Output, state.Life)
-    sitParentCall(widget, 160)
+    // SAFETY: The live widget owns its output and lifecycle state.
+    unsafe {
+        const state = sitParts(widget)
+        UnmapWidget(state.Output, state.Life)
+        sitParentCall(widget, 160)
+    }
 }
 
 /// SAFETY: WebKit supplies the live page and its widget.

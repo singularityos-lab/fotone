@@ -184,10 +184,10 @@ fn extensionResource(table *void, host *const u8) *ExtensionResource {
 }
 
 fn extensionServeURI(request *void, table *void, uri *void) void {
-    const host = permissionHost(uri)
-    const path = extensionURIPath(uri)
-    // SAFETY: the URI owns both borrowed strings through this call.
+    // SAFETY: The live request retains its parsed URI and borrowed fields.
     unsafe {
+        const host = permissionHost(uri)
+        const path = extensionURIPath(uri)
         if !isNull(host) && !isNull(path) {
             const resource = extensionResource(table, host)
             if !isNull(resource) {

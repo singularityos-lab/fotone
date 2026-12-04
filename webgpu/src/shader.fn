@@ -60,7 +60,7 @@ extern c fn DeviceCreateShader(
             Code = countedNativeLabel(value.WgslDescriptor, code)
         }
         var native = DawnShaderModuleDescriptor {
-            NextInChain = pointerCast<*void>(&source)
+            NextInChain = pointerCast<*void>(addressOf(source))
             Label = dawnText(value.Label)
         }
         const name = cString("wgpuDeviceCreateShaderModule")

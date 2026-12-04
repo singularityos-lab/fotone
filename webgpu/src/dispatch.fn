@@ -18,7 +18,8 @@ fn callDawnObject(handle *void, name *const u8) void {
 
 fn labelDawnObject(handle *void, name *const u8, value *const u8) void {
     const procedure = requiredBufferSymbol(name)
-    setDawnLabel(procedure, handle, value)
+    // SAFETY: the handle and label remain live through the native call.
+    unsafe { setDawnLabel(procedure, handle, value) }
 }
 
 /// Retain a live Dawn handle.

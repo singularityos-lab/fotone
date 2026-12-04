@@ -105,7 +105,8 @@ extern c fn runInstance(raw *void) *void as fotone_webgpu_instance_worker {
 fn initInstance(&instance GPUInstance, handle *void, schedule *void) void {
     instance.Refs = 1
     instance.Native = handle
-    instance.Schedule = BlockCopy(schedule)
+    // SAFETY: copy the caller's live schedule block before retaining it.
+    unsafe { instance.Schedule = BlockCopy(schedule) }
 }
 
 fn createInstance(handle *void, schedule *void) *GPUInstance {

@@ -3,21 +3,24 @@ package fotone.webview
 import std.text as text
 
 test "mirror files list live contacts by name" {
-    const cards = ruleArray(nativeFree)
-    loadContactMirror(cards, "{\"items\":[" +
-        "{\"data\":\"BEGIN:VCARD\\nFN:Zeno\\nEND:VCARD\"," +
-        "\"state\":\"synced\"}," +
-        "{\"data\":\"BEGIN:VCARD\\nFN:Gone\\nEND:VCARD\"," +
-        "\"state\":\"deleted\"}," +
-        "{\"data\":\"BEGIN:VCARD\\nFN:Bea\\nEND:VCARD\"}]}")
-    orderContacts(cards)
-    var valid = ptrArrayLength(cards) == 2
-    if valid {
-        const a = contactField(ptrArrayAt(cards, 0), 0)
-        const b = contactField(ptrArrayAt(cards, 1), 0)
-        valid = text.Equal(copyNativeText(a.Bytes, a.Count), "Bea") &&
-            text.Equal(copyNativeText(b.Bytes, b.Count), "Zeno")
+    // SAFETY: The fixture owns its contact array until after the assertions.
+    unsafe {
+        const cards = ruleArray(nativeFree)
+        loadContactMirror(cards, "{\"items\":[" +
+            "{\"data\":\"BEGIN:VCARD\\nFN:Zeno\\nEND:VCARD\"," +
+            "\"state\":\"synced\"}," +
+            "{\"data\":\"BEGIN:VCARD\\nFN:Gone\\nEND:VCARD\"," +
+            "\"state\":\"deleted\"}," +
+            "{\"data\":\"BEGIN:VCARD\\nFN:Bea\\nEND:VCARD\"}]}")
+        orderContacts(cards)
+        var valid = ptrArrayLength(cards) == 2
+        if valid {
+            const a = contactField(ptrArrayAt(cards, 0), 0)
+            const b = contactField(ptrArrayAt(cards, 1), 0)
+            valid = text.Equal(copyNativeText(a.Bytes, a.Count), "Bea") &&
+                text.Equal(copyNativeText(b.Bytes, b.Count), "Zeno")
+        }
+        ruleArrayFree(cards)
+        if !valid { fail("unexpected mirror contacts") }
     }
-    ruleArrayFree(cards)
-    if !valid { fail("unexpected mirror contacts") }
 }

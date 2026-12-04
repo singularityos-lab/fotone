@@ -28,7 +28,10 @@ extern c fn ruleArraySort(
 /// Free a GLib string when its array is released.
 /// SAFETY: buffer is an owned GString.
 extern c fn ReleaseRuleBuffer(buffer *void) void as fotone_release_rule_buffer {
-    discard devtoolsFreeString(buffer, 1)
+    // SAFETY: The caller transfers the owned native string buffer.
+    unsafe {
+        discard devtoolsFreeString(buffer, 1)
+    }
 }
 
 /// Free a rule and its JSON when its array is released.
@@ -105,18 +108,22 @@ fn addRuleFilter(
     allowAll bool,
     $entry json.Value
 ) bool {
-    const out = newRuleBuffer()
-    const valid = match entry {
-        Null: writeRuleURLFilter(out, pattern, allowAll, "", false)
-        Text(domain): writeRuleURLFilter(out, pattern, allowAll, domain, true)
-        _: false
+    // SAFETY: The filter list takes ownership of the new string buffer.
+    unsafe {
+        const out = newRuleBuffer()
+        const valid = match entry {
+            Null: writeRuleURLFilter(out, pattern, allowAll, "", false)
+            Text(domain): writeRuleURLFilter(out, pattern, allowAll, domain,
+                true)
+            _: false
+        }
+        if !valid {
+            discard devtoolsFreeString(out, 1)
+            return false
+        }
+        ptrArrayAdd(list, out)
+        return true
     }
-    if !valid {
-        discard devtoolsFreeString(out, 1)
-        return false
-    }
-    ptrArrayAdd(list, out)
-    true
 }
 
 fn readRuleFilters(
@@ -137,16 +144,19 @@ fn readRuleFilters(
 }
 
 fn addRuleMethod(list *PointerArray, $entry json.Value) bool {
-    match entry {
-        Null: ptrArrayAdd(list, newRuleBuffer())
-        Text(method): {
-            const out = newRuleBuffer()
-            writeRuleMethod(out, method)
-            ptrArrayAdd(list, out)
+    // SAFETY: The method list takes ownership of the new string buffer.
+    unsafe {
+        match entry {
+            Null: ptrArrayAdd(list, newRuleBuffer())
+            Text(method): {
+                const out = newRuleBuffer()
+                writeRuleMethod(out, method)
+                ptrArrayAdd(list, out)
+            }
+            _: { return false }
         }
-        _: { return false }
+        return true
     }
-    true
 }
 
 fn readRuleMethods(list *PointerArray, &methodList json.Array) bool {
@@ -215,84 +225,94 @@ fn emitExpandedRules(
     &condition json.Object,
     allowAll bool
 ) bool {
-    var domains = ruleDimension(&condition, "requestDomains")
-    var methodValues = ruleDimension(&condition, "requestMethods")
-    if domains.Len() == 0 || methodValues.Len() == 0 return true
-    if unsupportedRuleCondition(&condition) return false
-    const pattern = takeRulePattern(&condition) else { return false }
-    const filters = ruleArray(ReleaseRuleBuffer)
-    const methodList = ruleArray(ReleaseRuleBuffer)
-    const conditions = newRuleBuffer()
-    const valid = readRuleFilters(filters, &domains, pattern, allowAll) &&
-        readRuleMethods(methodList, &methodValues) &&
-        writeRuleConditions(conditions, &condition, allowAll)
-    if valid {
-        appendRuleCombinations(list, &key, filters, conditions, methodList)
+    // SAFETY: The rule expansion owns its temporary arrays and buffers.
+    unsafe {
+        var domains = ruleDimension(&condition, "requestDomains")
+        var methodValues = ruleDimension(&condition, "requestMethods")
+        if domains.Len() == 0 || methodValues.Len() == 0 return true
+        if unsupportedRuleCondition(&condition) return false
+        const pattern = takeRulePattern(&condition) else { return false }
+        const filters = ruleArray(ReleaseRuleBuffer)
+        const methodList = ruleArray(ReleaseRuleBuffer)
+        const conditions = newRuleBuffer()
+        const valid = readRuleFilters(filters, &domains, pattern, allowAll) &&
+            readRuleMethods(methodList, &methodValues) &&
+            writeRuleConditions(conditions, &condition, allowAll)
+        if valid {
+            appendRuleCombinations(list, &key, filters, conditions, methodList)
+        }
+        ReleaseRuleBuffer(conditions)
+        ruleArrayFree(methodList)
+        ruleArrayFree(filters)
+        return valid
     }
-    ReleaseRuleBuffer(conditions)
-    ruleArrayFree(methodList)
-    ruleArrayFree(filters)
-    valid
 }
 
 fn convertRuleEntry(list *PointerArray, $entry json.Value) bool {
-    var fields = match entry {
-        Object(fields): fields
-        _: { return false }
-    }
-    var details = match objectField(&fields, "action") {
-        Some(details): details
-        None: { return false }
-    }
-    const name = match stringField(&details, "type") {
-        Some(name): name
-        None: { return false }
-    }
-    const kind = match parseRuleKind(name) {
-        Some(kind): kind
-        None: { return false }
-    }
-    const priority = ruleInteger(&fields, "priority", 1)
-    const id = ruleInteger(&fields, "id", 0)
-    var condition = match objectField(&fields, "condition") {
-        Some(condition): condition
-        None: json.NewObject()
-    }
-    const body = newRuleBuffer()
-    if !writeRuleAction(body, &details, kind, priority) {
+    // SAFETY: This conversion owns the serialized rule body until release.
+    unsafe {
+        var fields = match entry {
+            Object(fields): fields
+            _: { return false }
+        }
+        var details = match objectField(&fields, "action") {
+            Some(details): details
+            None: { return false }
+        }
+        const name = match stringField(&details, "type") {
+            Some(name): name
+            None: { return false }
+        }
+        const kind = match parseRuleKind(name) {
+            Some(kind): kind
+            None: { return false }
+        }
+        const priority = ruleInteger(&fields, "priority", 1)
+        const id = ruleInteger(&fields, "id", 0)
+        var condition = match objectField(&fields, "condition") {
+            Some(condition): condition
+            None: json.NewObject()
+        }
+        const body = newRuleBuffer()
+        if !writeRuleAction(body, &details, kind, priority) {
+            ReleaseRuleBuffer(body)
+            const domains = ruleDimension(&condition, "requestDomains")
+            const methodList = ruleDimension(&condition, "requestMethods")
+            return domains.Len() == 0 || methodList.Len() == 0
+        }
+        const rank = ruleRank(kind)
+        var key = ExpandedRule {
+            Priority = priority
+            Rank = rank
+            ID = id
+            Body = body
+        }
+        const valid = emitExpandedRules(list, &key, &condition, rank == 4)
         ReleaseRuleBuffer(body)
-        const domains = ruleDimension(&condition, "requestDomains")
-        const methodList = ruleDimension(&condition, "requestMethods")
-        return domains.Len() == 0 || methodList.Len() == 0
+        return valid
     }
-    const rank = ruleRank(kind)
-    var key = ExpandedRule {
-        Priority = priority
-        Rank = rank
-        ID = id
-        Body = body
-    }
-    const valid = emitExpandedRules(list, &key, &condition, rank == 4)
-    ReleaseRuleBuffer(body)
-    valid
 }
 
 fn finishRuleArray(rules *PointerArray) *void {
-    ruleArraySort(rules, CompareExpandedRules)
-    const out = newRuleBuffer()
-    ruleByte(out, 91)
-    var index usize = 0
-    while index < ptrArrayLength(rules) {
-        if index != 0 { ruleByte(out, 44) }
-        // SAFETY: rules contains only live ExpandedRule pointers.
-        unsafe {
-            const item = pointerCast<*ExpandedRule>(ptrArrayAt(rules, index))
-            ruleCopy(out, (*item).Body)
+    // SAFETY: The live array and its comparison callback remain valid.
+    unsafe {
+        ruleArraySort(rules, CompareExpandedRules)
+        const out = newRuleBuffer()
+        ruleByte(out, 91)
+        var index usize = 0
+        while index < ptrArrayLength(rules) {
+            if index != 0 { ruleByte(out, 44) }
+            // SAFETY: rules contains only live ExpandedRule pointers.
+            unsafe {
+                const item = pointerCast<*ExpandedRule>(ptrArrayAt(rules,
+                    index))
+                ruleCopy(out, (*item).Body)
+            }
+            index += 1
         }
-        index += 1
+        ruleByte(out, 93)
+        return out
     }
-    ruleByte(out, 93)
-    out
 }
 
 /// Convert a DNR JSON document into a GString that the caller owns.
@@ -302,32 +322,35 @@ extern c fn ConvertRuleSet(
     &converted usize,
     &skipped usize
 ) *void as fotone_rule_convert {
-    const options = json.ParseOptions { MaxDepth = text.ByteLen(source) }
-    const parsed = json.ParseWithOptions(source, options) else {
-        // SAFETY: NULL reports an invalid JSON document to the caller.
-        unsafe { return null<*void>() }
-    }
-    var entries = match parsed {
-        Array(entries): entries
-        _: {
+    // SAFETY: The conversion keeps its owned rule array alive until emission.
+    unsafe {
+        const options = json.ParseOptions { MaxDepth = text.ByteLen(source) }
+        const parsed = json.ParseWithOptions(source, options) else {
             // SAFETY: NULL reports an invalid JSON document to the caller.
             unsafe { return null<*void>() }
         }
-    }
-    const rules = ruleArray(ReleaseExpandedRule)
-    skipped = 0
-    while entries.Len() > 0 {
-        match entries.PopFront() {
-            Some(entry): {
-                if !convertRuleEntry(rules, $entry) { skipped += 1 }
+        var entries = match parsed {
+            Array(entries): entries
+            _: {
+                // SAFETY: NULL reports an invalid JSON document to the caller.
+                unsafe { return null<*void>() }
             }
-            None: { break }
         }
+        const rules = ruleArray(ReleaseExpandedRule)
+        skipped = 0
+        while entries.Len() > 0 {
+            match entries.PopFront() {
+                Some(entry): {
+                    if !convertRuleEntry(rules, $entry) { skipped += 1 }
+                }
+                None: { break }
+            }
+        }
+        converted = ptrArrayLength(rules)
+        const out = finishRuleArray(rules)
+        ruleArrayFree(rules)
+        return out
     }
-    converted = ptrArrayLength(rules)
-    const out = finishRuleArray(rules)
-    ruleArrayFree(rules)
-    out
 }
 
 fn compileRuleSource(source String) *void {

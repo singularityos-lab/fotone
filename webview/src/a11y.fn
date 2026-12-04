@@ -110,12 +110,12 @@ fn implementAccessible(kind usize) void {
 /// SAFETY: WPE borrows the widget and the plug on its owning GTK thread.
 extern c fn AccessiblePlugged(target *void, plug *const u8, widget *void)
 void as fotone_gtk_accessible_plugged {
-    discard target
-    if isNull(plug) return
-    const path = AccessiblePath(plug, nativeStringLength(plug))
-    if path == 0 return
-    // SAFETY: path points inside plug, and the bus prefix is owned here.
+    // SAFETY: The live plug string stays valid through path extraction.
     unsafe {
+        discard target
+        if isNull(plug) return
+        const path = AccessiblePath(plug, nativeStringLength(plug))
+        if path == 0 return
         const bus = permissionPrefix(plug, path - 1)
         var problem = AccessibleError { Value = null<*void>() }
         const socket = accessibleSocket(bus, plug + path, &problem)

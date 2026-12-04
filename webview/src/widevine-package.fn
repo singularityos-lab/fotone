@@ -66,11 +66,14 @@ fn storeWidevinePackage(
 }
 
 fn widevineChecksumMatches(input WidevineBytes, expected *const u8) bool {
-    const hash = widevineFileDigest(2, input.Data, input.Length)
-    const valid = devtoolsCompare(hash, expected) == 0
-    // SAFETY: GLib returns one owned digest allocation.
-    unsafe { nativeFree(pointerCast<*void>(hash)) }
-    valid
+    // SAFETY: The live input and expected digest survive the comparison.
+    unsafe {
+        const hash = widevineFileDigest(2, input.Data, input.Length)
+        const valid = devtoolsCompare(hash, expected) == 0
+        // SAFETY: GLib returns one owned digest allocation.
+        unsafe { nativeFree(pointerCast<*void>(hash)) }
+        return valid
+    }
 }
 
 fn verifyWidevinePackage(
@@ -104,13 +107,16 @@ extern c fn InstallWidevinePackage(
     bytes *void,
     entry *const u8
 ) i32 as fotone_widevine_install_package {
-    const input = widevineBytesView(bytes)
-    const checked = verifyWidevinePackage(offer, input)
-    if checked != 0 return checked
-    const zip = widevineArchive(input) else { return 3 }
-    const moduleBytes = widevineUnzip(zip, entry) else { return 4 }
-    const saved = saveWidevineComponent(offer, moduleBytes)
-    devtoolsUnrefBytes(moduleBytes)
-    if !saved return 5
-    0
+    // SAFETY: The caller holds the package and this job owns extracted bytes.
+    unsafe {
+        const input = widevineBytesView(bytes)
+        const checked = verifyWidevinePackage(offer, input)
+        if checked != 0 return checked
+        const zip = widevineArchive(input) else { return 3 }
+        const moduleBytes = widevineUnzip(zip, entry) else { return 4 }
+        const saved = saveWidevineComponent(offer, moduleBytes)
+        devtoolsUnrefBytes(moduleBytes)
+        if !saved return 5
+        return 0
+    }
 }

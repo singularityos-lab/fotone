@@ -96,11 +96,11 @@ extern c fn DeleteRange(
     const position = if cursor < 0 { 0 } else { cursor }
     const byte = usize.From(position) else { panic("invalid input cursor") }
     const current = if byte > size { size } else { byte }
-    const start = CharsToBytes(data, size, current, offset)
     const chars = if count < 0 { 0 } else { count }
-    const end = CharsToBytes(data, size, start, chars)
-    // SAFETY: start and end are in the original UTF-8 range.
+    // SAFETY: the cursor and offsets stay in the borrowed UTF-8 range.
     unsafe {
+        const start = CharsToBytes(data, size, current, offset)
+        const end = CharsToBytes(data, size, start, chars)
         out = DeleteSpan {
             Offset = characterOffset(data, current, start)
             Length = UTF16Units(data + start, end - start)

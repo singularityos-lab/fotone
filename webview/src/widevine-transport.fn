@@ -155,24 +155,28 @@ void as fotone_widevine_checked {
 }
 
 fn startWidevineJob(web *void) void {
-    const session = devtoolsSoup()
-    // SAFETY: the job takes the WebView reference owned by the caller.
+    // SAFETY: The download job owns its newly created native HTTP session.
     unsafe {
-        const job = pointerCast<*WidevineJob>(
-            nativeAllocate(sizeOf<WidevineJob>()))
-        *job = WidevineJob { Web = web Session = session Offer = null<*void>() }
-        const endpoint = cString(
-            "https://update.googleapis.com/service/update2/json")
-        const message = widevineMessage(cString("POST"), endpoint)
-        if isNull(message) {
-            finishWidevineJob(job, cString("Bad update address."))
-            return
+        const session = devtoolsSoup()
+        // SAFETY: the job takes the WebView reference owned by the caller.
+        unsafe {
+            const job = pointerCast<*WidevineJob>(
+                nativeAllocate(sizeOf<WidevineJob>()))
+            *job = WidevineJob { Web = web Session = session
+                Offer = null<*void>() }
+            const endpoint = cString(
+                "https://update.googleapis.com/service/update2/json")
+            const message = widevineMessage(cString("POST"), endpoint)
+            if isNull(message) {
+                finishWidevineJob(job, cString("Bad update address."))
+                return
+            }
+            const body = widevineRequestBody()
+            widevineBody(message, cString("application/json"), body)
+            devtoolsUnrefBytes(body)
+            widevineSend(session, message, 0, null<*void>(), WidevineChecked,
+                pointerCast<*void>(job))
+            nativeUnref(message)
         }
-        const body = widevineRequestBody()
-        widevineBody(message, cString("application/json"), body)
-        devtoolsUnrefBytes(body)
-        widevineSend(session, message, 0, null<*void>(), WidevineChecked,
-            pointerCast<*void>(job))
-        nativeUnref(message)
     }
 }

@@ -122,7 +122,8 @@ fn grantAt(table *GrantTable, index usize) *Grant {
 fn appendOwner(builder *void, owner usize) void {
     if owner > 15 { appendOwner(builder, owner / 16) }
     const digit = u8.From(owner % 16) else { return }
-    appendByte(builder, hexDigit(digit))
+    // SAFETY: the live string builder consumes a single byte.
+    unsafe { appendByte(builder, hexDigit(digit)) }
 }
 
 fn grantKey(owner usize, path *const u8) *u8 {

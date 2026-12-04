@@ -170,14 +170,17 @@ fn readSettingInt(settings *void, name *const u8, isEnum bool) i32 {
 }
 
 fn readSettingText(settings *void, name *const u8) *u8 {
-    var value = SignalValue { TypeID = 0 First = 0 Second = 0 }
-    if !settingsValue(settings, name, &value) {
-        // SAFETY: absent optional text is represented by a null C pointer.
-        unsafe { return null<*u8>() }
+    // SAFETY: The live value retains its string through duplication.
+    unsafe {
+        var value = SignalValue { TypeID = 0 First = 0 Second = 0 }
+        if !settingsValue(settings, name, &value) {
+            // SAFETY: absent optional text is represented by a null C pointer.
+            unsafe { return null<*u8>() }
+        }
+        const result = settingsDupString(&value)
+        eventUnset(&value)
+        return result
     }
-    const result = settingsDupString(&value)
-    eventUnset(&value)
-    result
 }
 
 fn settingsText(value *const u8) String {
@@ -261,7 +264,8 @@ extern c fn FollowGtkSettings(
             cString("gtk-double-click-distance"),
             cString("gtk-dnd-drag-threshold"), cString("gtk-overlay-scrolling")
         ]
-        const callback = pointerCast<extern c fn() void>(changed)
+        const callback = pointerFromAddress<extern c fn() void>(
+            pointerAddress(changed))
         var i usize = 0
         while i < 14 {
             followGtkProperty(settings, display, callback, names[i])

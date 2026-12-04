@@ -98,9 +98,12 @@ fn widevineTranslate(message *const u8) *const u8 {
 }
 
 fn widevineShowWindow(dialog *void, parent *void) void {
-    devtoolsParent(dialog, parent)
-    formModal(dialog, 1)
-    devtoolsPresent(dialog)
+    // SAFETY: GTK retains the consent dialog and its parent while mapped.
+    unsafe {
+        devtoolsParent(dialog, parent)
+        formModal(dialog, 1)
+        devtoolsPresent(dialog)
+    }
 }
 
 fn widevineKitMessage(
@@ -201,7 +204,8 @@ fn widevineKitConsent(
         if isNull(dialog) return false
         const handler extern c fn(*void, i32, *void) void = WidevineAnswered
         discard connectOutput(dialog, cString("response"),
-            pointerCast<extern c fn() void>(handler), nativeRef(web))
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(handler)), nativeRef(web))
         widevineShowWindow(dialog, parent)
         const focus = pointerCast<extern c fn(*void) void>((*state).Focus)
         focus(dialog)
@@ -301,6 +305,7 @@ void as fotone_widevine_hook {
         const handler extern c fn(*void, *void, *void) void = WidevineRequested
         const detailed = cString("script-message-received::fotoneWidevine")
         discard connectOutput(manager, detailed,
-            pointerCast<extern c fn() void>(handler), web)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(handler)), web)
     }
 }

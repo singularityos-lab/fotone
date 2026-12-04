@@ -105,29 +105,33 @@ extern c fn optionIdle(
 ) u32 as g_idle_add_full
 
 fn makeOptionRow(item *void) *void {
-    const label = optionNewLabel(optionLabel(item))
-    optionAlign(label, 0.0)
-    optionEllipsize(label, 3)
-    const row = optionNewRow()
-    optionRowChild(row, label)
-    const group = optionGroup(item) != 0
-    // SAFETY: the CSS class is a static string.
-    unsafe { if group { optionClass(label, cString("heading")) } }
-    if optionChild(item) != 0 { optionMargin(label, 12) }
-    const active i32 = if !group && optionEnabled(item) != 0 { 1 } else { 0 }
-    const selectable i32 = if group { 0 } else { 1 }
-    optionActivatable(row, active)
-    optionSelectable(row, selectable)
-    const hint = optionTooltip(item)
-    if !isNull(hint) { optionSetTip(row, hint) }
-    row
+    // SAFETY: The menu retains its item while the GTK row is assembled.
+    unsafe {
+        const label = optionNewLabel(optionLabel(item))
+        optionAlign(label, 0.0)
+        optionEllipsize(label, 3)
+        const row = optionNewRow()
+        optionRowChild(row, label)
+        const group = optionGroup(item) != 0
+        // SAFETY: the CSS class is a static string.
+        unsafe { if group { optionClass(label, cString("heading")) } }
+        if optionChild(item) != 0 { optionMargin(label, 12) }
+        const active i32 = if !group && optionEnabled(item) != 0 { 1
+            } else { 0 }
+        const selectable i32 = if group { 0 } else { 1 }
+        optionActivatable(row, active)
+        optionSelectable(row, selectable)
+        const hint = optionTooltip(item)
+        if !isNull(hint) { optionSetTip(row, hint) }
+        return row
+    }
 }
 
 fn buildList(menu *void) *void {
-    const list = optionNewList()
-    optionClick(list, 1)
-    // SAFETY: selected is null until a selected row is appended.
+    // SAFETY: The list owns its GTK rows once attached.
     unsafe {
+        const list = optionNewList()
+        optionClick(list, 1)
         var selected = null<*void>()
         var i u32 = 0
         while i < optionItemCount(menu) {
@@ -138,48 +142,61 @@ fn buildList(menu *void) *void {
             i += 1
         }
         if !isNull(selected) { optionSelect(list, selected) }
+        return list
     }
-    list
 }
 
 fn configurePopover(popover *void, list *void, area *const OptionRect) void {
-    const scroll = optionNewScroll()
-    optionScrollPolicy(scroll, 2, 1)
-    optionNaturalHeight(scroll, 1)
-    optionMaxHeight(scroll, 360)
-    optionScrollChild(scroll, list)
-    optionPopoverChild(popover, scroll)
-    optionArrow(popover, 0)
-    // SAFETY: the signal supplies a live rectangle or null.
+    // SAFETY: The live popover owns the new scroll container and list.
     unsafe {
-        optionClass(popover, cString("menu"))
-        if !isNull(area) {
-            var anchor = *area
-            optionAnchor(popover, &anchor)
-            optionSize(scroll, anchor.Width, -1)
+        const scroll = optionNewScroll()
+        optionScrollPolicy(scroll, 2, 1)
+        optionNaturalHeight(scroll, 1)
+        optionMaxHeight(scroll, 360)
+        optionScrollChild(scroll, list)
+        optionPopoverChild(popover, scroll)
+        optionArrow(popover, 0)
+        // SAFETY: the signal supplies a live rectangle or null.
+        unsafe {
+            optionClass(popover, cString("menu"))
+            if !isNull(area) {
+                var anchor = *area
+                optionAnchor(popover, &anchor)
+                optionSize(scroll, anchor.Width, -1)
+            }
         }
+        optionPosition(popover, 3)
     }
-    optionPosition(popover, 3)
 }
 
 /// Release the reference owned by a pending GTK idle callback.
 /// SAFETY: the main context passes its retained widget.
 extern c fn UnrefPopover(widget *void) void as fotone_popover_unref {
-    nativeUnref(widget)
+    // SAFETY: The destroy notifier releases the scheduled widget reference.
+    unsafe {
+        nativeUnref(widget)
+    }
 }
 
 /// Unparent a widget outside the close signal.
 /// SAFETY: the idle source owns a live widget.
 extern c fn UnparentPopover(widget *void) i32 as fotone_popover_unparent {
-    if !isNull(optionGetParent(widget)) { optionUnparent(widget) }
-    0
+    // SAFETY: The idle callback owns a reference to the GTK widget.
+    unsafe {
+        if !isNull(optionGetParent(widget)) { optionUnparent(widget) }
+        return 0
+    }
 }
 
 /// Defer GTK unparenting and retain the widget until the source is destroyed.
 /// SAFETY: widget is live on the GTK thread.
 extern c fn UnparentPopoverLater(widget *void) void
     as fotone_popover_unparent_later {
-    discard optionIdle(200, UnparentPopover, nativeRef(widget), UnrefPopover)
+    // SAFETY: The idle callback takes a reference to the live widget.
+    unsafe {
+        discard optionIdle(200, UnparentPopover, nativeRef(widget),
+            UnrefPopover)
+    }
 }
 
 fn finishOptions(state *OptionMenu) void {
@@ -196,9 +213,12 @@ fn finishOptions(state *OptionMenu) void {
 /// Release the option menu if the popover is disposed before closing.
 /// SAFETY: the popover consumes its state exactly once on the GTK thread.
 extern c fn FreeOptions(state *void) void as fotone_option_menu_free {
-    // SAFETY: the stored pointer is the popover's owned OptionMenu.
-    unsafe { finishOptions(pointerCast<*OptionMenu>(state)) }
-    nativeFree(state)
+    // SAFETY: The destroy notifier owns the option state allocation.
+    unsafe {
+        // SAFETY: the stored pointer is the popover's owned OptionMenu.
+        unsafe { finishOptions(pointerCast<*OptionMenu>(state)) }
+        nativeFree(state)
+    }
 }
 
 fn optionState(popover *void) *OptionMenu {
@@ -213,26 +233,32 @@ fn optionState(popover *void) *OptionMenu {
 /// SAFETY: the signal holds a live row and popover on the GTK thread.
 extern c fn OptionActivated(list *void, row *void, popover *void)
     void as fotone_option_menu_activate {
-    discard list
-    const index = u32.From(optionRowIndex(row)) else { return }
-    const state = optionState(popover)
-    // SAFETY: the popover owns its state and its borrowed menu.
+    // SAFETY: GTK holds the row and its attached option state.
     unsafe {
-        const menu = (*state).Menu
-        if isNull(menu) || (*state).Chosen { return }
-        (*state).Chosen = true
-        optionActivate(menu, index)
+        discard list
+        const index = u32.From(optionRowIndex(row)) else { return }
+        const state = optionState(popover)
+        // SAFETY: the popover owns its state and its borrowed menu.
+        unsafe {
+            const menu = (*state).Menu
+            if isNull(menu) || (*state).Chosen { return }
+            (*state).Chosen = true
+            optionActivate(menu, index)
+        }
+        optionPopdown(popover)
     }
-    optionPopdown(popover)
 }
 
 /// Complete a dismissed WebKit menu and schedule its unparent.
 /// SAFETY: popover is live throughout the GTK close signal.
 extern c fn OptionsClosed(popover *void, context *void)
     void as fotone_option_menu_closed {
-    discard context
-    finishOptions(optionState(popover))
-    UnparentPopoverLater(popover)
+    // SAFETY: GTK retains the popover for the duration of this signal.
+    unsafe {
+        discard context
+        finishOptions(optionState(popover))
+        UnparentPopoverLater(popover)
+    }
 }
 
 fn connectOptions(list *void, popover *void) void {
@@ -241,9 +267,11 @@ fn connectOptions(list *void, popover *void) void {
         const activate extern c fn(*void, *void, *void) void = OptionActivated
         const close extern c fn(*void, *void) void = OptionsClosed
         discard optionConnectObject(list, cString("row-activated"),
-            pointerCast<extern c fn() void>(activate), popover, 0)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(activate)), popover, 0)
         discard optionConnectObject(popover, cString("closed"),
-            pointerCast<extern c fn() void>(close), null<*void>(), 1)
+            pointerFromAddress<extern c fn() void>(
+                pointerAddress(close)), null<*void>(), 1)
     }
 }
 
@@ -255,20 +283,23 @@ extern c fn ShowOptionMenu(
     area *const OptionRect,
     widget *void
 ) i32 as fotone_option_menu_show {
-    if isNull(menu) { return 0 }
-    const list = buildList(menu)
-    const popover = optionNewPopover()
-    configurePopover(popover, list, area)
-    // SAFETY: zeroed allocation is aligned and adopted by the popover.
+    // SAFETY: The live widget owns its new popover and attached controls.
     unsafe {
-        const state = pointerCast<*OptionMenu>(
-            nativeAllocate(sizeOf<OptionMenu>()))
-        *state = OptionMenu { Menu = nativeRef(menu) Chosen = false }
-        nativeOwnObjectData(popover, cString("fotone-option-menu"), state,
-            FreeOptions)
+        if isNull(menu) { return 0 }
+        const list = buildList(menu)
+        const popover = optionNewPopover()
+        configurePopover(popover, list, area)
+        // SAFETY: zeroed allocation is aligned and adopted by the popover.
+        unsafe {
+            const state = pointerCast<*OptionMenu>(
+                nativeAllocate(sizeOf<OptionMenu>()))
+            *state = OptionMenu { Menu = nativeRef(menu) Chosen = false }
+            nativeOwnObjectData(popover, cString("fotone-option-menu"), state,
+                FreeOptions)
+        }
+        optionParent(popover, widget)
+        connectOptions(list, popover)
+        optionPopup(popover)
+        return 1
     }
-    optionParent(popover, widget)
-    connectOptions(list, popover)
-    optionPopup(popover)
-    1
 }

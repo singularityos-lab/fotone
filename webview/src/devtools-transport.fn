@@ -53,7 +53,8 @@ fn devtoolsFetch(
         ReleaseRuleBuffer(url)
         if isNull(message) return false
         widevineSend(session, message, 0, cancel,
-            pointerCast<extern c fn(*void, *void, *void) void>(callback),
+            pointerFromAddress<extern c fn(*void, *void, *void) void>(
+                pointerAddress(callback)),
             pointerCast<*void>(window))
         nativeUnref(message)
         return true

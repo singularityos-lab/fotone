@@ -109,10 +109,13 @@ as g_variant_get_child_value
 extern c fn accentDouble(value *void) f64 as g_variant_get_double
 
 fn accentRGB(value *void, index usize) f64 {
-    const child = accentChild(value, index)
-    const channel = accentDouble(child)
-    accentVariantUnref(child)
-    channel
+    // SAFETY: The live tuple owns its child until the child reference is taken.
+    unsafe {
+        const child = accentChild(value, index)
+        const channel = accentDouble(child)
+        accentVariantUnref(child)
+        return channel
+    }
 }
 
 fn setAccent(target *AccentTarget, value *void) void {
@@ -179,37 +182,46 @@ extern c fn AccentChanged(
     params *void,
     target *AccentTarget
 ) void as fotone_webview_accent_changed {
-    discard bus
-    discard sender
-    discard path
-    discard iface
-    discard signal
-    if !matchesAccent(params) return
-    const value = accentChild(params, 2)
-    applyAccent(target, value)
-    accentVariantUnref(value)
+    // SAFETY: The signal supplies the live native tuple and subscription.
+    unsafe {
+        discard bus
+        discard sender
+        discard path
+        discard iface
+        discard signal
+        if !matchesAccent(params) return
+        const value = accentChild(params, 2)
+        applyAccent(target, value)
+        accentVariantUnref(value)
+    }
 }
 
 /// Clear the weak display reference released by GDBus.
 /// SAFETY: the subscription owns this target and releases it once.
 extern c fn FreeAccentTarget(data *void) void
 as fotone_webview_accent_target_free {
-    // SAFETY: data was allocated as an AccentTarget.
-    unsafe { accentWeakClear(pointerCast<*AccentTarget>(data)) }
-    nativeFree(data)
+    // SAFETY: The destroy callback owns the target allocation.
+    unsafe {
+        // SAFETY: data was allocated as an AccentTarget.
+        unsafe { accentWeakClear(pointerCast<*AccentTarget>(data)) }
+        nativeFree(data)
+    }
 }
 
 /// Unsubscribe when the display releases its watch.
 /// SAFETY: the display owns the watch and it retains the bus.
 extern c fn FreeAccentWatch(data *void) void
 as fotone_webview_accent_watch_free {
-    // SAFETY: data was allocated as an AccentWatch.
+    // SAFETY: The destroy callback owns the watch allocation.
     unsafe {
-        const watch = *pointerCast<*AccentWatch>(data)
-        accentUnsubscribe(watch.Bus, watch.Subscription)
-        nativeUnref(watch.Bus)
+        // SAFETY: data was allocated as an AccentWatch.
+        unsafe {
+            const watch = *pointerCast<*AccentWatch>(data)
+            accentUnsubscribe(watch.Bus, watch.Subscription)
+            nativeUnref(watch.Bus)
+        }
+        nativeFree(data)
     }
-    nativeFree(data)
 }
 
 fn readAccent(bus *void, target *AccentTarget) void {

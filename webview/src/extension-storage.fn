@@ -123,9 +123,9 @@ as fotone_release_storage_entry {
 }
 
 fn storageDrop(state *ExtensionStorage, name String) void {
-    const key = storageKey(name)
-    // SAFETY: the hash table's key must be removed before its entry is freed.
+    // SAFETY: The operation owns its temporary key buffer.
     unsafe {
+        const key = storageKey(name)
         const index = (*state).Index
         const data = storageData(key)
         const found = storageLookup(index, data)
@@ -143,8 +143,8 @@ fn storageDrop(state *ExtensionStorage, name String) void {
                 (*moved).Index = offset
             }
         }
+        ReleaseRuleBuffer(key)
     }
-    ReleaseRuleBuffer(key)
 }
 
 fn storageClear(state *ExtensionStorage) void {
@@ -251,27 +251,31 @@ fn storageWriteKeys(out *void, state *ExtensionStorage, &keys json.Array) void {
 }
 
 fn saveExtensionStorage(state *ExtensionStorage) void {
-    const out = newRuleBuffer()
-    ruleByte(out, 123)
-    storageWriteAll(out, state)
-    ruleByte(out, 125)
-    // SAFETY: the file path and completed JSON remain live during the write.
+    // SAFETY: The operation owns its serialized storage until the write ends.
     unsafe {
-        const path = (*state).Path
-        const dir = storageDirectory(path)
-        discard storageMkdir(dir, 448)
-        nativeFree(pointerCast<*void>(dir))
-        const size = isize.From((*pointerCast<*RuleBuffer>(out)).Length)
-        else {
-            ReleaseRuleBuffer(out)
-            return
+        const out = newRuleBuffer()
+        ruleByte(out, 123)
+        storageWriteAll(out, state)
+        ruleByte(out, 125)
+        // SAFETY: the path and JSON remain live during the write.
+        unsafe {
+            const path = (*state).Path
+            const dir = storageDirectory(path)
+            discard storageMkdir(dir, 448)
+            nativeFree(pointerCast<*void>(dir))
+            const size = isize.From((*pointerCast<*RuleBuffer>(out)).Length)
+            else {
+                ReleaseRuleBuffer(out)
+                return
+            }
+            var failure = FrameError { Value = null<*void>() }
+            if storageWrite(path, storageData(out), size, 1, 384,
+                &failure) == 0 {
+                extensionStorageWarning(path, failure.Value)
+            }
         }
-        var failure = FrameError { Value = null<*void>() }
-        if storageWrite(path, storageData(out), size, 1, 384, &failure) == 0 {
-            extensionStorageWarning(path, failure.Value)
-        }
+        ReleaseRuleBuffer(out)
     }
-    ReleaseRuleBuffer(out)
 }
 
 /// Resolve the existing storage.json location for an extension.

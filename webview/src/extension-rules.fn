@@ -10,18 +10,21 @@ extern c fn extensionRuleLog(
 ) void as g_log_default_handler
 
 fn extensionInvalidRule(id *const u8, name String) void {
-    const line = newRuleBuffer()
-    // SAFETY: all strings are readable for the synchronous log callback.
+    // SAFETY: The rule buffer remains owned until its log line is consumed.
     unsafe {
-        ruleRaw(line, cString("fotone extension "))
-        ruleRaw(line, id)
-        ruleRaw(line, cString(": rule set "))
-        ruleAppend(line, name)
-        ruleRaw(line, cString(": InvalidData"))
-        extensionRuleLog(null<*const u8>(), 16, storageData(line),
-            null<*void>())
+        const line = newRuleBuffer()
+        // SAFETY: all strings are readable for the synchronous log callback.
+        unsafe {
+            ruleRaw(line, cString("fotone extension "))
+            ruleRaw(line, id)
+            ruleRaw(line, cString(": rule set "))
+            ruleAppend(line, name)
+            ruleRaw(line, cString(": InvalidData"))
+            extensionRuleLog(null<*const u8>(), 16, storageData(line),
+                null<*void>())
+        }
+        ReleaseRuleBuffer(line)
     }
-    ReleaseRuleBuffer(line)
 }
 
 /// Observe completion of an extension's optional filter compilation.
@@ -71,18 +74,21 @@ fn loadExtensionRule(
     path String,
     name String
 ) void {
-    const document = newRuleBuffer()
-    if extensionAppendFile(document, root, path) != 0 {
-        ReleaseRuleBuffer(document)
-        return
-    }
-    const converted = extensionRuleJSON(document)
-    ReleaseRuleBuffer(document)
-    // SAFETY: conversion either returns an owned GString or NULL.
+    // SAFETY: The loaded document stays live throughout rule decoding.
     unsafe {
-        if isNull(converted) {
-            extensionInvalidRule(id, name)
-        } else { saveExtensionRule(list, id, name, converted) }
+        const document = newRuleBuffer()
+        if extensionAppendFile(document, root, path) != 0 {
+            ReleaseRuleBuffer(document)
+            return
+        }
+        const converted = extensionRuleJSON(document)
+        ReleaseRuleBuffer(document)
+        // SAFETY: conversion either returns an owned GString or NULL.
+        unsafe {
+            if isNull(converted) {
+                extensionInvalidRule(id, name)
+            } else { saveExtensionRule(list, id, name, converted) }
+        }
     }
 }
 
@@ -167,21 +173,27 @@ as fotone_release_extension_rule {
 /// SAFETY: root and id borrow C strings; the caller owns the returned list.
 extern c fn LoadExtensionRules(manifest String, root *const u8, id *const u8)
 *PointerArray as fotone_extension_rules_load {
-    const list = ruleArray(ReleaseExtensionRule)
-    const parsed = parseExtensionJSON(manifest) else { return list }
-    match parsed {
-        Object(fields): {
-            var details = fields
-            extensionLoadRules(list, root, id, &details)
+    // SAFETY: The new list owns each rule loaded from the extension.
+    unsafe {
+        const list = ruleArray(ReleaseExtensionRule)
+        const parsed = parseExtensionJSON(manifest) else { return list }
+        match parsed {
+            Object(fields): {
+                var details = fields
+                extensionLoadRules(list, root, id, &details)
+            }
+            _: {}
         }
-        _: {}
+        return list
     }
-    list
 }
 
 /// Remove the rules installed for this extension.
 /// SAFETY: list is an owned array returned by LoadExtensionRules.
 extern c fn FreeExtensionRules(list *PointerArray) void
 as fotone_extension_rules_free {
-    ruleArrayFree(list)
+    // SAFETY: The caller transfers ownership of the loaded rule list.
+    unsafe {
+        ruleArrayFree(list)
+    }
 }

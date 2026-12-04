@@ -82,23 +82,26 @@ void as fotone_extension_pattern {
 }
 
 fn extensionPatterns(&entry json.Object, key String) *PointerArray {
-    const list = ruleArray(nativeFree)
-    match arrayField(&entry, key) {
-        Some(entries): {
-            var values = entries
-            while values.Len() > 0 {
-                match values.PopFront() {
-                    Some(value): match value {
-                        Text(name): { ExtensionPattern(list, name) }
-                        _: {}
+    // SAFETY: The new list owns each copied content pattern.
+    unsafe {
+        const list = ruleArray(nativeFree)
+        match arrayField(&entry, key) {
+            Some(entries): {
+                var values = entries
+                while values.Len() > 0 {
+                    match values.PopFront() {
+                        Some(value): match value {
+                            Text(name): { ExtensionPattern(list, name) }
+                            _: {}
+                        }
+                        None: { break }
                     }
-                    None: { break }
                 }
             }
+            None: {}
         }
-        None: {}
+        return list
     }
-    list
 }
 
 fn extensionFrames(&entry json.Object) u32 {
@@ -227,31 +230,35 @@ fn extensionMakeContent(
     options ExtensionInjection,
     &entry json.Object
 ) i32 {
-    const out = newRuleBuffer()
-    const status = extensionScriptText(out, source, &entry)
-    if status != 0 {
-        ReleaseRuleBuffer(out)
-        return status
-    }
-    const script = contentScript(storageData(out), options.Frames, options.Time,
-        source.World, options.Allow, options.Exclude)
-    ReleaseRuleBuffer(out)
-    var cssStatus i32 = 0
-    const sheet = extensionMakeStyle(source, options, &entry, &cssStatus)
-    if cssStatus != 0 {
-        eventReleaseScript(script)
-        return cssStatus
-    }
-    // SAFETY: scripts takes ownership of these WebKit references and data.
+    // SAFETY: The caller holds the WebKit manager and its script buffer.
     unsafe {
-        const packed = nativeAllocate(sizeOf<ExtensionContent>())
-        *pointerCast<*ExtensionContent>(packed) = ExtensionContent {
-            Script = script
-            Sheet = sheet
+        const out = newRuleBuffer()
+        const status = extensionScriptText(out, source, &entry)
+        if status != 0 {
+            ReleaseRuleBuffer(out)
+            return status
         }
-        ptrArrayAdd(scripts, packed)
+        const script = contentScript(storageData(out), options.Frames,
+            options.Time,
+            source.World, options.Allow, options.Exclude)
+        ReleaseRuleBuffer(out)
+        var cssStatus i32 = 0
+        const sheet = extensionMakeStyle(source, options, &entry, &cssStatus)
+        if cssStatus != 0 {
+            eventReleaseScript(script)
+            return cssStatus
+        }
+        // SAFETY: scripts takes ownership of these WebKit references and data.
+        unsafe {
+            const packed = nativeAllocate(sizeOf<ExtensionContent>())
+            *pointerCast<*ExtensionContent>(packed) = ExtensionContent {
+                Script = script
+                Sheet = sheet
+            }
+            ptrArrayAdd(scripts, packed)
+        }
+        return 0
     }
-    0
 }
 
 fn extensionInject(
@@ -259,28 +266,32 @@ fn extensionInject(
     source ExtensionContentSource,
     &entry json.Object
 ) i32 {
-    const allow = extensionPatterns(&entry, "matches")
-    if ptrArrayLength(allow) == 0 {
-        ruleArrayFree(allow)
-        return 0
-    }
-    const exclude = extensionPatterns(&entry, "exclude_matches")
-    // SAFETY: the prepared vectors contain owned strings and a NULL sentinel.
+    // SAFETY: The temporary allow list survives the content insertion.
     unsafe {
-        ptrArrayAdd(allow, null<*void>())
-        ptrArrayAdd(exclude, null<*void>())
-        const frames = extensionFrames(&entry)
-        const at = extensionInjectionTime(&entry)
-        const options = ExtensionInjection {
-            Allow = (*allow).Entries
-            Exclude = (*exclude).Entries
-            Frames = frames
-            Time = at
+        const allow = extensionPatterns(&entry, "matches")
+        if ptrArrayLength(allow) == 0 {
+            ruleArrayFree(allow)
+            return 0
         }
-        const status = extensionMakeContent(scripts, source, options, &entry)
-        ruleArrayFree(exclude)
-        ruleArrayFree(allow)
-        return status
+        const exclude = extensionPatterns(&entry, "exclude_matches")
+        // SAFETY: the vectors own their strings and end with NULL.
+        unsafe {
+            ptrArrayAdd(allow, null<*void>())
+            ptrArrayAdd(exclude, null<*void>())
+            const frames = extensionFrames(&entry)
+            const at = extensionInjectionTime(&entry)
+            const options = ExtensionInjection {
+                Allow = (*allow).Entries
+                Exclude = (*exclude).Entries
+                Frames = frames
+                Time = at
+            }
+            const status = extensionMakeContent(scripts, source, options,
+                &entry)
+            ruleArrayFree(exclude)
+            ruleArrayFree(allow)
+            return status
+        }
     }
 }
 
@@ -342,22 +353,25 @@ extern c fn LoadExtensionContents(
     prelude *const u8,
     &status i32
 ) *PointerArray as fotone_extension_content_load {
-    const scripts = ruleArray(ReleaseExtensionContent)
-    status = 0
-    const parsed = parseExtensionJSON(manifest) else { return scripts }
-    match parsed {
-        Object(fields): {
-            var details = fields
-            const source = ExtensionContentSource {
-                Root = root
-                World = world
-                Prelude = prelude
+    // SAFETY: The new array owns the content records loaded from disk.
+    unsafe {
+        const scripts = ruleArray(ReleaseExtensionContent)
+        status = 0
+        const parsed = parseExtensionJSON(manifest) else { return scripts }
+        match parsed {
+            Object(fields): {
+                var details = fields
+                const source = ExtensionContentSource {
+                    Root = root
+                    World = world
+                    Prelude = prelude
+                }
+                status = extensionContentList(scripts, source, &details)
             }
-            status = extensionContentList(scripts, source, &details)
+            _: {}
         }
-        _: {}
+        return scripts
     }
-    scripts
 }
 
 fn updateExtensionContent(
@@ -400,5 +414,8 @@ extern c fn UpdateExtensionContents(
 /// SAFETY: list is an owned array returned by LoadExtensionContents.
 extern c fn FreeExtensionContents(list *PointerArray) void
 as fotone_extension_content_free {
-    ruleArrayFree(list)
+    // SAFETY: The caller transfers ownership of the content array.
+    unsafe {
+        ruleArrayFree(list)
+    }
 }
