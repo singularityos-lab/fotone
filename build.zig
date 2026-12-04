@@ -815,6 +815,7 @@ pub fn build(b: *std.Build) void {
         "src/main.fn",
         "src/paths.fn",
         "src/raw-path.fn",
+        "native/raw-path.c",
     }) |path| sandbox.addFileInput(b.path(b.pathJoin(&.{ "fotone-sandbox", path })));
     const sandbox_target = b.fmt("{s}-linux-musl", .{arch});
     sandbox.setEnvironmentVariable("CC", b.fmt("{s} cc -target {s}", .{ b.graph.zig_exe, sandbox_target }));

@@ -11,7 +11,7 @@ struct FilterProgram {
 
 extern c fn platformAuxValue(tag usize) usize as getauxval
 extern c fn comparePlatform(left *const void, right *const void, size usize)
-    i32 as memcmp
+i32 as memcmp
 extern c fn execNative(path *const u8, argv **u8) i32 as execv
 extern c fn errnoAddress() *i32 as __errno_location
 
@@ -63,7 +63,7 @@ fn nativeAddRule(fd i32, attr *const u64) i32 {
 fn auditArch() u32 {
     // SAFETY: AT_PLATFORM points to a kernel-supplied NUL-terminated string.
     unsafe {
-        const platform = pointerCast<*const u8>(platformAuxValue(15))
+        const platform = pointerFromAddress<*const u8>(platformAuxValue(15))
         if isNull(platform) { return 0 }
         const size = nativeLength(platform)
         if size == 6 &&
@@ -84,7 +84,7 @@ fn applyFilter(words *u64, count u16) i32 {
     // SAFETY: seccomp copies the program and instructions before returning.
     unsafe {
         var program = FilterProgram { Count = count Filter = words }
-        const result = syscall("seccomp", 1, 0, pointerCast<*void>(&program))
+        const result = syscall("seccomp", 1, 0, addressOf(program))
         const status = i32.From(result) else { return -1 }
         return status
     }

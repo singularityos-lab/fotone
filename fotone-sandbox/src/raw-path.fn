@@ -14,8 +14,8 @@ struct RawPath {
 }
 
 extern c fn nativeEnv(name *const u8) *const u8 as getenv
-extern c fn copyPathBytes(target *void, source *const void, size usize)
-    *void as memcpy
+extern c fn borrowPathBytes(data *const u8, size usize)
+String as fotone_sandbox_borrow_path
 
 fn nativeLength(value *const u8) usize {
     // SAFETY: the source is NUL-terminated.
@@ -27,14 +27,8 @@ fn nativeLength(value *const u8) usize {
 }
 
 fn rawPath(data *const u8, size usize) String {
-    // SAFETY: copy the fdn_string representation without aliasing its type.
-    unsafe {
-        var value = ""
-        var raw = RawPath { Data = data Count = size Owned = 0 }
-        discard copyPathBytes(pointerCast<*void>(&value),
-            pointerCast<*const void>(&raw), sizeOf<RawPath>())
-        return value
-    }
+    // SAFETY: The caller keeps the source bytes live while using the path.
+    unsafe { return borrowPathBytes(data, size) }
 }
 
 fn readEnv(name String, &value String) bool {

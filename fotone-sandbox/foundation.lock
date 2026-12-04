@@ -2,3 +2,4 @@ format foundation.lock/v1
 root fotone.sandbox 0.1.0
 target linux
 native c fotone_sandbox - sha256:bc7f3959e51ebe7949b46118c74c2f96e0cd23e4e4543edc3dea7c5a196d8444
+foreign c fotone-sandbox-native 0.1.0 path native abi c/v1 sha256:8ea0cbe10b05d27e93dd9d20f6b9e3ef01ff608b6a97b1fa66ddac5ccbb43c1c
