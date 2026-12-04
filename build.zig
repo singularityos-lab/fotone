@@ -904,10 +904,11 @@ pub fn build(b: *std.Build) void {
     webview_test.setEnvironmentVariable("FOTONE_NATIVE_CFLAGS", "-O0 -ffunction-sections -Wl,--gc-sections");
     const webview_test_lib = b.pathJoin(&.{ out, "stage", "usr", "local", "lib" });
     webview_test.setEnvironmentVariable("FOTONE_WEBVIEW_TEST_LIB", webview_test_lib);
+    const webview_test_deps = b.fmt("{s}:{s}", .{ b.getInstallPath(.lib, ""), webview_test_lib });
     const webview_test_path = if (b.graph.environ_map.get("LD_LIBRARY_PATH")) |path|
-        b.fmt("{s}:{s}", .{ webview_test_lib, path })
+        b.fmt("{s}:{s}", .{ webview_test_deps, path })
     else
-        webview_test_lib;
+        webview_test_deps;
     webview_test.setEnvironmentVariable("LD_LIBRARY_PATH", webview_test_path);
     webview_test.addDirectoryArg(b.path("webview"));
     webview_test.addArgs(&.{ "--backend", "c", "--native" });
@@ -924,6 +925,9 @@ pub fn build(b: *std.Build) void {
     webview_test.addFileArg(b.path("webview/tests/services.c"));
     webview_test.addArg("--native");
     webview_test.addFileArg(b.path("webview/tests/translate.c"));
+    webview_test.addArgs(&.{ "--native", b.getInstallPath(.lib, "libfotone.so") });
+    webview_test.step.dependOn(&install_platform.step);
+    webview_test.step.dependOn(&install_ocdm.step);
     test_step.dependOn(&webview_test.step);
     b.step("test-foundation-webview", "run the Foundation webview tests").dependOn(&webview_test.step);
     const sandbox_test = b.addSystemCommand(&.{ foundation, "test" });
