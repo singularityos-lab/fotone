@@ -50,7 +50,7 @@ and builds WebKit with the Sinty options.
 
 ## Build
 
-Zig 0.16, Foundation SDK 1.1.0, CMake, Ninja, NASM, the ALSA and Nettle headers, and the WPE WebKit build dependencies.
+Zig 0.16, Foundation SDK 1.2.0, CMake, Ninja, NASM, the ALSA and Nettle headers, and the WPE WebKit build dependencies.
 
     zig build engine
     zig build
