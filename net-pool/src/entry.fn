@@ -69,7 +69,7 @@ extern c fn H3Route(host *const u8, port u32) u32 as fotone_h3_route {
     var choice = RouteChoice { Port = 0 Found = false }
     // SAFETY: both inputs are borrowed for only this route lookup.
     unsafe { FindRoute(host, cLength(host), originPort(port), &setting,
-        &choice) }
+            &choice) }
     if !choice.Found return 0
     u32.From(choice.Port)
 }
@@ -109,11 +109,13 @@ extern c fn H3Start(
 /// Schedule cancellation of a pending HTTP/3 request.
 /// SAFETY: handle is null or a live request retained by the caller.
 extern c fn H3Cancel(handle *void) void as fotone_h3_cancel {
-    CancelRequest(poolHandle(handle))
+    // SAFETY: Pool handles preserve the caller's retained pointer bits.
+    unsafe { CancelRequest(poolHandle(handle)) }
 }
 
 /// Drop the caller's ownership of an HTTP/3 request.
 /// SAFETY: handle is null or the caller's retained request.
 extern c fn H3Release(handle *void) void as fotone_h3_release {
-    ReleaseRequest(poolHandle(handle))
+    // SAFETY: Pool handles preserve the caller's retained pointer bits.
+    unsafe { ReleaseRequest(poolHandle(handle)) }
 }

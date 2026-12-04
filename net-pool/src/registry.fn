@@ -60,7 +60,9 @@ fn hasIncoming(host usize) bool {
 }
 
 fn registerHost(name *const u8, length usize, port u16, alternative u16) usize {
-    const host = newHost(name, length, port, alternative)
+    var host usize = 0
+    // SAFETY: newHost copies the caller's readable hostname range.
+    unsafe { host = newHost(name, length, port, alternative) }
     if host == 0 { return 0 }
     if !rememberHost(host) {
         destroyHost(host)
@@ -118,7 +120,8 @@ extern c fn StartRequest(
     &target TaskTarget
 ) usize as fotone_foundation_pool_start_request {
     var route = RouteChoice { Port = 0 Found = false }
-    FindRoute(name, length, port, &setting, &route)
+    // SAFETY: Route lookup borrows the hostname only for this call.
+    unsafe { FindRoute(name, length, port, &setting, &route) }
     if !route.Found { return 0 }
     const request = newRequest(&bytes, &target)
     if request == 0 { return 0 }
