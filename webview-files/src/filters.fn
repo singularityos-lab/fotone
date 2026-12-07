@@ -1,15 +1,15 @@
 package fotone.files
 
-extern c fn filterType() usize as gtk_file_filter_get_type
-extern c fn makeFilter() *void as gtk_file_filter_new
+extern c fn filterType() usize as sit_file_filter_get_type
+extern c fn makeFilter() *void as sit_file_filter_new
 extern c fn setFilterName(filter *void, name *const u8)
-    void as gtk_file_filter_set_name
+    void as sit_file_filter_set_name
 extern c fn addMimeType(filter *void, mime *const u8)
-    void as gtk_file_filter_add_mime_type
+    void as sit_file_filter_add_mime_type
 extern c fn addFilterSuffix(filter *void, suffix *const u8)
-    void as gtk_file_filter_add_suffix
+    void as sit_file_filter_add_suffix
 extern c fn addPattern(filter *void, pattern *const u8)
-    void as gtk_file_filter_add_pattern
+    void as sit_file_filter_add_pattern
 extern c fn translate(domain *const u8, message *const u8)
     *const u8 as g_dgettext
 

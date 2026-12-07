@@ -7,7 +7,7 @@ extern c fn widgetSnapshotTexture(
     snapshot *void,
     texture *void,
     &bounds WidgetBounds
-) void as gtk_snapshot_append_texture
+) void as sit_snapshot_append_texture
 extern c fn widgetDupObject(value *const void) *void as g_value_dup_object
 extern c fn widgetValueObject(value *void, object *void)
 void as g_value_set_object

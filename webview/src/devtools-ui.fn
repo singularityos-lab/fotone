@@ -15,11 +15,11 @@ extern c fn devtoolsProperty(value *void, name *const u8)
     *void as jsc_value_object_get_property
 extern c fn devtoolsItem(value *void, index u32)
     *void as jsc_value_object_get_property_at_index
-extern c fn devtoolsClipboard(window *void) *void as gtk_widget_get_clipboard
+extern c fn devtoolsClipboard(window *void) *void as sit_widget_get_clipboard
 extern c fn devtoolsCopyText(clipboard *void, text *const u8)
     void as gdk_clipboard_set_text
-extern c fn devtoolsCloseWindow(window *void) void as gtk_window_close
-extern c fn devtoolsPresent(window *void) void as gtk_window_present
+extern c fn devtoolsCloseWindow(window *void) void as sit_window_close
+extern c fn devtoolsPresent(window *void) void as sit_window_present
 extern c fn devtoolsManager() *void as webkit_user_content_manager_new
 extern c fn devtoolsBuiltin(translator bool) *const u8
     as fotone_devtools_builtin_script
@@ -31,13 +31,13 @@ extern c fn devtoolsRead(
 ) i32 as g_file_get_contents
 extern c fn devtoolsRegister(manager *void, handler *const u8, world *const u8)
     i32 as webkit_user_content_manager_register_script_message_handler
-extern c fn devtoolsNewWindow() *void as gtk_window_new
+extern c fn devtoolsNewWindow() *void as sit_window_new
 extern c fn devtoolsDefaultSize(window *void, width i32, height i32)
-    void as gtk_window_set_default_size
+    void as sit_window_set_default_size
 extern c fn devtoolsParent(window *void, parent *void)
-    void as gtk_window_set_transient_for
+    void as sit_window_set_transient_for
 extern c fn devtoolsChild(window *void, child *void)
-    void as gtk_window_set_child
+    void as sit_window_set_child
 extern c fn devtoolsUUID() *u8 as g_uuid_string_random
 
 fn actionText(window *void, args *void, copy bool) void {

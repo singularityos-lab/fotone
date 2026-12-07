@@ -7,7 +7,7 @@ struct WidgetSlot {
     Value *void
 }
 
-/// Instance storage appended to the native GtkWidget.
+/// Instance storage appended to the native SitWidget.
 @layout(c)
 struct SitState {
     /// Owned WebKit page.
@@ -30,7 +30,7 @@ struct SitState {
     Passwords i32
 }
 
-/// Native addresses paired with the lifetime of the GtkWidget.
+/// Native addresses paired with the lifetime of the SitWidget.
 struct SitParts {
     /// Owned page slot.
     Web *WidgetSlot
@@ -61,7 +61,7 @@ struct SitShared {
     Display DisplaySetup
 }
 
-/// One GObject dispose or GtkWidget map callback.
+/// One GObject dispose or SitWidget map callback.
 struct SitObjectHook {
     /// Native callback at the checked class offset.
     Call extern c fn(*void) void
@@ -79,13 +79,13 @@ struct SitGetHook {
     Call extern c fn(*void, u32, *void, *void) void
 }
 
-/// GtkWidget snapshot class member.
+/// SitWidget snapshot class member.
 struct SitSnapshotHook {
     /// Snapshot callback.
     Call extern c fn(*void, *void) void
 }
 
-/// GtkWidget size allocation class member.
+/// SitWidget size allocation class member.
 struct SitSizeHook {
     /// Allocation callback.
     Call extern c fn(*void, i32, i32, i32) void
@@ -102,7 +102,7 @@ extern c fn sitPublish(
 ) i32 as g_object_replace_data
 extern c fn sitClass(kind usize) *void as g_type_class_peek
 extern c fn sitCSS(nativeClass *void, name *const u8)
-void as gtk_widget_class_set_css_name
+void as sit_widget_class_set_css_name
 extern c fn sitObjectProperty(
     name *const u8,
     label *const u8,
@@ -152,7 +152,7 @@ fn sitDisplayState() *DisplaySetup {
 }
 
 fn sitParts(widget *void) SitParts {
-    // SAFETY: the native layout check verifies the 32-byte GtkWidget prefix.
+    // SAFETY: the native layout check verifies the 32-byte SitWidget prefix.
     unsafe {
         const data = pointerCast<*u8>(widget) + 32
         return SitParts {
@@ -176,7 +176,7 @@ fn sitParts(widget *void) SitParts {
 }
 
 fn sitParentCall(widget *void, offset usize) void {
-    // SAFETY: the live subclass keeps the inherited GtkWidget class in use.
+    // SAFETY: the live subclass keeps the inherited SitWidget class in use.
     unsafe {
         const parent = pointerCast<*u8>(sitClass(widgetParentType()))
         const hook = pointerCast<*SitObjectHook>(parent + offset)
@@ -185,7 +185,7 @@ fn sitParentCall(widget *void, offset usize) void {
     }
 }
 
-/// Return the GtkWidget subclass GType.
+/// Return the SitWidget subclass GType.
 extern c fn SitType() usize as sit_web_view_get_type {
     // SAFETY: RegisterWidget publishes this process-owned type slot once.
     unsafe {

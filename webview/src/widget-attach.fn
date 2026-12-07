@@ -24,7 +24,7 @@ extern c fn widgetTypeInfo(kind usize, &info SitTypeInfo) void as g_type_query
 extern c fn widgetTypeEnter(slot *WidgetType) i32 as g_once_init_enter
 extern c fn widgetTypeLeave(slot *WidgetType, value usize)
 void as g_once_init_leave
-extern c fn widgetParentType() usize as gtk_widget_get_type
+extern c fn widgetParentType() usize as sit_widget_get_type
 extern c fn widgetTypeName(name *const u8) *const u8 as g_intern_static_string
 extern c fn widgetRegister(
     parent usize,
@@ -62,15 +62,15 @@ extern c fn RegisterWidget(
 }
 
 extern c fn widgetFocusable(widget *void, enabled i32)
-void as gtk_widget_set_focusable
+void as sit_widget_set_focusable
 extern c fn widgetExpandX(widget *void, enabled i32)
-void as gtk_widget_set_hexpand
+void as sit_widget_set_hexpand
 extern c fn widgetExpandY(widget *void, enabled i32)
-void as gtk_widget_set_vexpand
-extern c fn widgetLegacyController() *void as gtk_event_controller_legacy_new
-extern c fn widgetFocusController() *void as gtk_event_controller_focus_new
+void as sit_widget_set_vexpand
+extern c fn widgetLegacyController() *void as sit_event_controller_legacy_new
+extern c fn widgetFocusController() *void as sit_event_controller_focus_new
 extern c fn widgetAddController(widget *void, controller *void)
-void as gtk_widget_add_controller
+void as sit_widget_add_controller
 extern c fn widgetDisplayType() usize as wpe_display_get_type
 extern c fn widgetTakeObject(&value SignalValue, object *void)
 void as g_value_take_object

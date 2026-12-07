@@ -1,10 +1,12 @@
 package fotone.compat
 
-extern c fn initializeGTK() void as gtk_init
-extern c fn createWindow() *void as gtk_window_new
-extern c fn setChild(window *void, child *void) void as gtk_window_set_child
-extern c fn present(window *void) void as gtk_window_present
-extern c fn destroy(window *void) void as gtk_window_destroy
+extern c fn initializeGTK() void as sit_init
+extern c fn createWindow() *void as sit_window_new
+extern c fn setChild(window *void, child *void) void as sit_window_set_child
+extern c fn present(window *void) void as sit_window_present
+extern c fn destroy(window *void) void as sit_window_destroy
+extern c fn setSize(window *void, width i32, height i32)
+void as sit_window_set_default_size
 
 fn gtkStart() void {
     initializeGTK()

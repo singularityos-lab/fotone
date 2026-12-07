@@ -1,5 +1,5 @@
 #include <cairo.h>
-#include <gtk/gtk.h>
+#include <sit/sit.h>
 #include <wpe/webkit.h>
 #include <fotone.h>
 
@@ -21,8 +21,8 @@ static_assert(WEBKIT_USER_CONTENT_INJECT_TOP_FRAME == 1 &&
     WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START == 0);
 static_assert(WEBKIT_LOAD_COMMITTED == 2 && WEBKIT_LOAD_FINISHED == 3 &&
     WEBKIT_SCRIPT_DIALOG_ALERT == 0 && WEBKIT_SCRIPT_DIALOG_PROMPT == 2 &&
-    GTK_ORIENTATION_HORIZONTAL == 0 && GTK_ORIENTATION_VERTICAL == 1 &&
-    GTK_ALIGN_END == 2 && WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION == 1);
+    SIT_ORIENTATION_HORIZONTAL == 0 && SIT_ORIENTATION_VERTICAL == 1 &&
+    SIT_ALIGN_END == 2 && WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION == 1);
 
 static_assert(GDK_ALT_MASK == 8);
 static_assert(GDK_BUTTON1_MASK == 256);
@@ -90,15 +90,15 @@ static_assert(WPE_MODIFIER_POINTER_BUTTON3 == 1024);
 static_assert(WPE_MODIFIER_POINTER_BUTTON4 == 2048);
 static_assert(WPE_MODIFIER_POINTER_BUTTON5 == 4096);
 
-static_assert(sizeof(GtkWidget) == 32 &&
+static_assert(sizeof(SitWidget) == 32 &&
     offsetof(GObjectClass, set_property) == 24 &&
     offsetof(GObjectClass, get_property) == 32 &&
     offsetof(GObjectClass, dispose) == 40 &&
     offsetof(GObjectClass, constructed) == 72 &&
-    offsetof(GtkWidgetClass, map) == 152 &&
-    offsetof(GtkWidgetClass, unmap) == 160 &&
-    offsetof(GtkWidgetClass, size_allocate) == 200 &&
-    offsetof(GtkWidgetClass, snapshot) == 320);
+    offsetof(SitWidgetClass, map) == 152 &&
+    offsetof(SitWidgetClass, unmap) == 160 &&
+    offsetof(SitWidgetClass, size_allocate) == 200 &&
+    offsetof(SitWidgetClass, snapshot) == 320);
 static_assert((G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS) == 235);
 static_assert((G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS) == 1073742051);
 static_assert(WEBKIT_CONTEXT_MENU_ACTION_INSPECT_ELEMENT == 26);

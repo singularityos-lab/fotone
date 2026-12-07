@@ -45,7 +45,7 @@ extern c fn frameShmFormat(buffer *void) u32 as wpe_buffer_shm_get_format
 extern c fn frameShmData(buffer *void) *void as wpe_buffer_shm_get_data
 extern c fn frameShmStride(buffer *void) u32 as wpe_buffer_shm_get_stride
 extern c fn frameBytes(data *const u8, size usize) *void as g_bytes_new
-extern c fn frameWidgetDisplay(widget *void) *void as gtk_widget_get_display
+extern c fn frameWidgetDisplay(widget *void) *void as sit_widget_get_display
 extern c fn frameDamage(target *void, &count u32) *const FrameRect
 as fotone_view_get_damage
 extern c fn frameRegion() *void as cairo_region_create
@@ -108,11 +108,11 @@ extern c fn memoryUpdateRegion(builder *void, region *void)
 void as gdk_memory_texture_builder_set_update_region
 extern c fn memoryBuild(builder *void) *void as gdk_memory_texture_builder_build
 extern c fn cursorName(widget *void, name *const u8)
-void as gtk_widget_set_cursor_from_name
+void as sit_widget_set_cursor_from_name
 extern c fn cursorTexture(texture *void, x i32, y i32, fallback *void)
 *void as gdk_cursor_new_from_texture
-extern c fn cursorSet(widget *void, cursor *void) void as gtk_widget_set_cursor
-extern c fn frameDraw(widget *void) void as gtk_widget_queue_draw
+extern c fn cursorSet(widget *void, cursor *void) void as sit_widget_set_cursor
+extern c fn frameDraw(widget *void) void as sit_widget_queue_draw
 extern c fn framePresented(target *void) void as fotone_view_frame_presented
 extern c fn frameTimer(ms u32, callback extern c fn(*void) i32, data *void)
 u32 as g_timeout_add

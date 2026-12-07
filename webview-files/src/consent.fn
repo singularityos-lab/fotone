@@ -18,28 +18,28 @@ extern c fn parseUri(uri *const u8, flags u32, errorOut *void)
 extern c fn uriHost(uri *void) *const u8 as g_uri_get_host
 extern c fn releaseUri(uri *void) void as g_uri_unref
 extern c fn promptFormat(format *const u8, ...) *u8 as g_strdup_printf
-extern c fn alertType() usize as gtk_alert_dialog_get_type
+extern c fn alertType() usize as sit_alert_dialog_get_type
 extern c fn newAlert(kind usize, count u32, names *void, values *void)
 *void as g_object_new_with_properties
 extern c fn setMessage(dialog *void, message *const u8)
-void as gtk_alert_dialog_set_message
+void as sit_alert_dialog_set_message
 extern c fn choose(
     dialog *void,
     window *void,
     cancel *void,
     callback extern c fn(*void, *void, *Call) void,
     call *Call
-) void as gtk_alert_dialog_choose
+) void as sit_alert_dialog_choose
 extern c fn finishChoice(dialog *void, result *void, errorOut *void)
-    i32 as gtk_alert_dialog_choose_finish
+    i32 as sit_alert_dialog_choose_finish
 extern c fn setDetail(dialog *void, detail *const u8)
-    void as gtk_alert_dialog_set_detail
+    void as sit_alert_dialog_set_detail
 extern c fn setButtons(dialog *void, &buttons AlertButtons)
-    void as gtk_alert_dialog_set_buttons
+    void as sit_alert_dialog_set_buttons
 extern c fn setCancel(dialog *void, button i32)
-    void as gtk_alert_dialog_set_cancel_button
+    void as sit_alert_dialog_set_cancel_button
 extern c fn setDefault(dialog *void, button i32)
-    void as gtk_alert_dialog_set_default_button
+    void as sit_alert_dialog_set_default_button
 
 fn promptHost(web *void) *u8 {
     // SAFETY: URI is borrowed from the live view; the returned name is owned.

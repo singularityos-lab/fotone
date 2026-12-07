@@ -65,7 +65,7 @@ extern c fn viewerErrorFree(errorValue *void) void as g_error_free
 extern c fn viewerCompare(a *const u8, b *const u8) i32 as g_strcmp0
 extern c fn viewerWrite(fd i32, src *const u8, size usize) isize as write
 extern c fn viewerNow() i64 as g_get_monotonic_time
-extern c fn viewerApp(id *const u8, flags u32) *void as gtk_application_new
+extern c fn viewerApp(id *const u8, flags u32) *void as sit_application_new
 extern c fn viewerRun(app *void, argc i32, argv *const NativeText)
 i32 as g_application_run
 extern c fn viewerConnect(
@@ -76,13 +76,13 @@ extern c fn viewerConnect(
     destroy *void,
     flags i32
 ) usize as g_signal_connect_data
-extern c fn viewerWindow(app *void) *void as gtk_application_window_new
+extern c fn viewerWindow(app *void) *void as sit_application_window_new
 extern c fn viewerSize(window *void, width i32, height i32)
-void as gtk_window_set_default_size
+void as sit_window_set_default_size
 extern c fn viewerChild(window *void, widget *void)
-void as gtk_window_set_child
-extern c fn viewerPresent(window *void) void as gtk_window_present
-extern c fn viewerDestroy(window *void) void as gtk_window_destroy
+void as sit_window_set_child
+extern c fn viewerPresent(window *void) void as sit_window_present
+extern c fn viewerDestroy(window *void) void as sit_window_destroy
 extern c fn viewerNew() *void as sit_web_view_new
 extern c fn viewerNewApp(id *const u8) *void as sit_web_view_new_for_web_app
 extern c fn viewerWeb(viewer *void) *void as sit_web_view_get_web_view

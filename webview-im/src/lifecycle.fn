@@ -10,11 +10,11 @@ struct State {
     Selection Surrounding
 }
 
-extern c fn createGtk() *void as gtk_im_multicontext_new
+extern c fn createGtk() *void as sit_im_multicontext_new
 extern c fn setClient(gtk *void, widget *void)
-    void as gtk_im_context_set_client_widget
+    void as sit_im_context_set_client_widget
 extern c fn filterKey(gtk *void, event *void)
-    i32 as gtk_im_context_filter_keypress
+    i32 as sit_im_context_filter_keypress
 extern c fn getData(object *void, key *const u8)
     *void as g_object_get_data
 extern c fn setData(object *void, key *const u8, value *void)
@@ -24,7 +24,7 @@ extern c fn getPurpose(context *void) u32
     as wpe_input_method_context_get_input_purpose
 extern c fn getHints(context *void) u32
     as wpe_input_method_context_get_input_hints
-extern c fn gtkFocusIn(gtk *void) void as gtk_im_context_focus_in
+extern c fn gtkFocusIn(gtk *void) void as sit_im_context_focus_in
 extern c fn releaseGtk(gtk *void) void as g_object_unref
 fn byteLength(text *const u8) usize {
     var size usize = 0

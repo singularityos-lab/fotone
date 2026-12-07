@@ -76,9 +76,9 @@ struct ImPreeditText {
 }
 
 extern c fn gtkPreedit(gtk *void, &text ImPreeditText, attrs *void, &cursor i32)
-void as gtk_im_context_get_preedit_string
-extern c fn gtkFocusOut(gtk *void) void as gtk_im_context_focus_out
-extern c fn gtkReset(gtk *void) void as gtk_im_context_reset
+void as sit_im_context_get_preedit_string
+extern c fn gtkFocusOut(gtk *void) void as sit_im_context_focus_out
+extern c fn gtkReset(gtk *void) void as sit_im_context_reset
 
 fn typeInfo(kind usize) ImTypeInfo {
     // SAFETY: this is an exclusive output for the public GType query.

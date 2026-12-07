@@ -1,6 +1,6 @@
 package fotone.webview
 
-/// Null-terminated button labels copied by GtkAlertDialog.
+/// Null-terminated button labels copied by SitAlertDialog.
 struct AlertButtons {
     /// OK for an alert or Cancel for a confirmation.
     First *const u8
@@ -24,24 +24,24 @@ extern c fn scriptText(dialog *void, value *const u8) void
 as webkit_script_dialog_prompt_set_text
 extern c fn scriptClose(dialog *void) void as webkit_script_dialog_close
 
-extern c fn alertType() usize as gtk_alert_dialog_get_type
+extern c fn alertType() usize as sit_alert_dialog_get_type
 extern c fn alertMessage(alert *void, message *const u8)
-void as gtk_alert_dialog_set_message
+void as sit_alert_dialog_set_message
 extern c fn alertButtons(alert *void, &labels AlertButtons)
-void as gtk_alert_dialog_set_buttons
+void as sit_alert_dialog_set_buttons
 extern c fn alertCancel(alert *void, index i32)
-void as gtk_alert_dialog_set_cancel_button
+void as sit_alert_dialog_set_cancel_button
 extern c fn alertDefault(alert *void, index i32)
-void as gtk_alert_dialog_set_default_button
+void as sit_alert_dialog_set_default_button
 extern c fn alertChoose(
     alert *void,
     parent *void,
     cancel *void,
     callback extern c fn(*void, *void, *void) void,
     dialog *void
-) void as gtk_alert_dialog_choose
+) void as sit_alert_dialog_choose
 extern c fn alertResult(alert *void, result *void, errorOut *void)
-i32 as gtk_alert_dialog_choose_finish
+i32 as sit_alert_dialog_choose_finish
 fn closeScript(dialog *void) void {
     // SAFETY: the close operation uses the reference held for the callback.
     unsafe {
@@ -83,12 +83,12 @@ fn showAlert(widget *void, dialog *void, message *const u8, kind i32) void {
         const none = null<*void>()
         const alert = scriptObject(alertType())
         alertMessage(alert, message)
-        const ok = formTranslate(cString("gtk40"), cString("_OK"))
+        const ok = formTranslate(cString("sit1"), cString("_OK"))
         const nullLabel = null<*const u8>()
         var labels = AlertButtons { First = ok Second = nullLabel
             End = nullLabel }
         if kind != 0 {
-            labels.First = formTranslate(cString("gtk40"), cString("_Cancel"))
+            labels.First = formTranslate(cString("sit1"), cString("_Cancel"))
             labels.Second = ok
         }
         alertButtons(alert, &labels)
@@ -113,7 +113,7 @@ extern c fn ScriptDialog(
         const message = scriptMessage(dialog)
         const kind = scriptKind(dialog)
         if kind == 2 {
-            const ok = formTranslate(cString("gtk40"), cString("_OK"))
+            const ok = formTranslate(cString("sit1"), cString("_OK"))
             const form = FormNew(widget, null<*const u8>(), message,
                 PromptDone, dialog)
             FormEntry(form, 0, scriptPreset(dialog), false)

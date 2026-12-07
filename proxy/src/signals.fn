@@ -32,7 +32,7 @@ extern c fn signalTypeVector(count usize, size usize) *void as g_malloc_n
 extern c fn signalFree(vector *void) void as g_free
 extern c fn engineRectangle() usize as webkit_rectangle_get_type
 extern c fn gtkRectangle() usize as gdk_rectangle_get_type
-extern c fn gtkWidget() usize as gtk_widget_get_type
+extern c fn gtkWidget() usize as fotone_proxy_toolkit_widget_type
 extern c fn signalGetObject(value *const void) *void as g_value_get_object
 extern c fn signalSetObject(value *void, object *void) void
 as g_value_set_object

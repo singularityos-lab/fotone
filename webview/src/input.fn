@@ -46,7 +46,7 @@ extern c fn inputPhase(event *void) u32 as gdk_touchpad_event_get_gesture_phase
 extern c fn inputScale(event *void) f64 as gdk_touchpad_event_get_pinch_scale
 extern c fn inputTouchpadDeltas(event *void, &x f64, &y f64) void
 as gdk_touchpad_event_get_deltas
-extern c fn inputGrabFocus(widget *void) i32 as gtk_widget_grab_focus
+extern c fn inputGrabFocus(widget *void) i32 as sit_widget_grab_focus
 extern c fn inputWPEFocusIn(target *void) void as wpe_view_focus_in
 extern c fn inputWPEFocusOut(target *void) void as wpe_view_focus_out
 extern c fn inputEventSequence(event *void) *const void

@@ -31,9 +31,9 @@ extern c fn setSelection(
     size i32,
     cursor i32,
     anchor i32
-) void as gtk_im_context_set_surrounding_with_selection
+) void as sit_im_context_set_surrounding_with_selection
 extern c fn setArea(gtk *void, &area CursorRect)
-    void as gtk_im_context_set_cursor_location
+    void as sit_im_context_set_cursor_location
 extern c fn newUnderline(start u32, stop u32) *void
     as wpe_input_method_underline_new
 extern c fn prependItem(list *void, item *void) *void as g_list_prepend

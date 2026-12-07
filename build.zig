@@ -104,7 +104,7 @@ fn webviewModule(b: *std.Build, root: ?[]const u8, target: std.Build.ResolvedTar
     const mod = platformModule(b, root, target, optimize, src, out, ocdm);
     mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ out, "stage", "usr", "local", "include", "wpe-webkit-2.0" }) });
     mod.addIncludePath(b.path("webview"));
-    mod.linkSystemLibrary("gtk4", .{});
+    mod.linkSystemLibrary("sit-1", .{});
     mod.linkSystemLibrary("libsoup-3.0", .{});
     mod.linkSystemLibrary("libsecret-1", .{});
     return mod;
@@ -776,7 +776,7 @@ pub fn build(b: *std.Build) void {
     }
 
     for ([_]struct { name: []const u8, gtk: []const u8, gtk3: bool }{
-        .{ .name = "fotone-compat", .gtk = "gtk4", .gtk3 = false },
+        .{ .name = "fotone-compat", .gtk = "sit-1", .gtk3 = false },
         .{ .name = "fotone-compat3", .gtk = "gtk+-3.0", .gtk3 = true },
     }) |v| {
         if (v.gtk3 and !gtk3) continue;

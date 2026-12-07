@@ -37,59 +37,59 @@ extern c fn optionSelected(item *void) i32
 extern c fn optionActivate(menu *void, index u32)
     void as webkit_option_menu_activate_item
 extern c fn optionClose(menu *void) void as webkit_option_menu_close
-extern c fn optionNewPopover() *void as gtk_popover_new
-extern c fn optionNewList() *void as gtk_list_box_new
+extern c fn optionNewPopover() *void as sit_popover_new
+extern c fn optionNewList() *void as sit_list_box_new
 extern c fn optionClick(list *void, single i32)
-    void as gtk_list_box_set_activate_on_single_click
-extern c fn optionNewLabel(text *const u8) *void as gtk_label_new
-extern c fn optionAlign(label *void, align f32) void as gtk_label_set_xalign
+    void as sit_list_box_set_activate_on_single_click
+extern c fn optionNewLabel(text *const u8) *void as sit_label_new
+extern c fn optionAlign(label *void, align f32) void as sit_label_set_xalign
 extern c fn optionEllipsize(label *void, mode i32)
     void
-    as gtk_label_set_ellipsize
-extern c fn optionNewRow() *void as gtk_list_box_row_new
+    as sit_label_set_ellipsize
+extern c fn optionNewRow() *void as sit_list_box_row_new
 extern c fn optionRowChild(row *void, label *void) void
-    as gtk_list_box_row_set_child
-extern c fn optionRowIndex(row *void) i32 as gtk_list_box_row_get_index
+    as sit_list_box_row_set_child
+extern c fn optionRowIndex(row *void) i32 as sit_list_box_row_get_index
 extern c fn optionClass(widget *void, name *const u8)
-    void as gtk_widget_add_css_class
+    void as sit_widget_add_css_class
 extern c fn optionMargin(widget *void, margin i32)
-    void as gtk_widget_set_margin_start
+    void as sit_widget_set_margin_start
 extern c fn optionActivatable(row *void, enabled i32)
-    void as gtk_list_box_row_set_activatable
+    void as sit_list_box_row_set_activatable
 extern c fn optionSelectable(row *void, enabled i32)
-    void as gtk_list_box_row_set_selectable
+    void as sit_list_box_row_set_selectable
 extern c fn optionSetTip(row *void, text *const u8)
-    void as gtk_widget_set_tooltip_text
-extern c fn optionAppend(list *void, row *void) void as gtk_list_box_append
-extern c fn optionSelect(list *void, row *void) void as gtk_list_box_select_row
-extern c fn optionNewScroll() *void as gtk_scrolled_window_new
+    void as sit_widget_set_tooltip_text
+extern c fn optionAppend(list *void, row *void) void as sit_list_box_append
+extern c fn optionSelect(list *void, row *void) void as sit_list_box_select_row
+extern c fn optionNewScroll() *void as sit_scrolled_window_new
 extern c fn optionScrollPolicy(scroll *void, horizontal i32, vertical i32)
-    void as gtk_scrolled_window_set_policy
+    void as sit_scrolled_window_set_policy
 extern c fn optionNaturalHeight(scroll *void, enabled i32)
-    void as gtk_scrolled_window_set_propagate_natural_height
+    void as sit_scrolled_window_set_propagate_natural_height
 extern c fn optionMaxHeight(scroll *void, height i32)
-    void as gtk_scrolled_window_set_max_content_height
+    void as sit_scrolled_window_set_max_content_height
 extern c fn optionScrollChild(scroll *void, list *void)
-    void as gtk_scrolled_window_set_child
+    void as sit_scrolled_window_set_child
 extern c fn optionPopoverChild(popover *void, scroll *void)
-    void as gtk_popover_set_child
+    void as sit_popover_set_child
 extern c fn optionArrow(popover *void, value i32)
     void
-    as gtk_popover_set_has_arrow
+    as sit_popover_set_has_arrow
 extern c fn optionAnchor(popover *void, &area OptionRect)
-    void as gtk_popover_set_pointing_to
+    void as sit_popover_set_pointing_to
 extern c fn optionSize(scroll *void, width i32, height i32)
-    void as gtk_widget_set_size_request
+    void as sit_widget_set_size_request
 extern c fn optionPosition(popover *void, pos i32)
     void
-    as gtk_popover_set_position
+    as sit_popover_set_position
 extern c fn optionParent(popover *void, widget *void)
     void
-    as gtk_widget_set_parent
-extern c fn optionGetParent(widget *void) *void as gtk_widget_get_parent
-extern c fn optionUnparent(widget *void) void as gtk_widget_unparent
-extern c fn optionPopup(popover *void) void as gtk_popover_popup
-extern c fn optionPopdown(popover *void) void as gtk_popover_popdown
+    as sit_widget_set_parent
+extern c fn optionGetParent(widget *void) *void as sit_widget_get_parent
+extern c fn optionUnparent(widget *void) void as sit_widget_unparent
+extern c fn optionPopup(popover *void) void as sit_popover_popup
+extern c fn optionPopdown(popover *void) void as sit_popover_popdown
 extern c fn optionConnectObject(
     object *void,
     signal *const u8,

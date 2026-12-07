@@ -11,6 +11,6 @@
 #define G_GNUC_END_IGNORE_DEPRECATIONS
 #define GTK_CSS_COMPILATION 1
 #include <dlfcn.h>
-#include <gtk/gtk.h>
+#include <sit/sit.h>
 #include <wpe/webkit.h>
 #include <sitwebview.h>

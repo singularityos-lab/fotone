@@ -137,7 +137,7 @@ extern c fn settingsEnum(&value SignalValue) i32 as g_value_get_enum
 extern c fn settingsDupString(&value SignalValue) *u8 as g_value_dup_string
 
 fn settingsSpec(settings *void, name *const u8) *void {
-    // SAFETY: settings is a live GtkSettings with a valid class pointer.
+    // SAFETY: settings is a live SitSettings with a valid class pointer.
     unsafe {
         const object = pointerCast<*SettingsObject>(settings)
         return settingsFind((*object).Class, name)

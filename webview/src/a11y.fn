@@ -55,7 +55,7 @@ struct AccessibleError {
     Value *void
 }
 
-extern c fn accessibleType() usize as gtk_accessible_get_type
+extern c fn accessibleType() usize as sit_accessible_get_type
 extern c fn accessibleParent(iface *AccessibleIface) *void
 as g_type_interface_peek_parent
 extern c fn accessibleRegister(kind usize, iface usize, &info AccessibleInfo)
@@ -64,9 +64,9 @@ extern c fn accessibleSocket(
     bus *const u8,
     path *const u8,
     &errorOut AccessibleError
-) *void as gtk_at_spi_socket_new
+) *void as sit_at_spi_socket_new
 extern c fn accessibleSetParent(child *void, parent *void, sibling *void)
-void as gtk_accessible_set_accessible_parent
+void as sit_accessible_set_accessible_parent
 
 /// Retain the AT-SPI socket or use the base widget's first accessible child.
 /// SAFETY: GTK supplies a live accessible widget.

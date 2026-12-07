@@ -46,8 +46,6 @@ struct RunError {
     Message *const u8
 }
 
-extern c fn setSize(window *void, width i32, height i32)
-void as gtk_window_set_default_size
 extern c fn instanceName(object *void) *const u8 as g_type_name_from_instance
 extern c fn loopNew(context *void, running i32) *void as g_main_loop_new
 extern c fn loopRun(loop *void) void as g_main_loop_run

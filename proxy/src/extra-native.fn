@@ -4,8 +4,8 @@ extern c fn proxyFormat() bool as fotone_proxy_is_gtk3
 extern c fn proxyViewType() usize as webkit_web_view_get_type
 extern c fn proxyCustomWidget() usize as fotone_proxy_custom_widget_type
 extern c fn proxyRGBAType() usize as gdk_rgba_get_type
-extern c fn proxySettingsType() usize as gtk_print_settings_get_type
-extern c fn proxySetupType() usize as gtk_page_setup_get_type
+extern c fn proxySettingsType() usize as fotone_proxy_toolkit_print_settings_type
+extern c fn proxySetupType() usize as fotone_proxy_toolkit_page_setup_type
 extern c fn proxyErrorType() usize as g_error_get_type
 extern c fn proxyInstallProperty(klass *void, id u32, prop *void)
 void as g_object_class_install_property

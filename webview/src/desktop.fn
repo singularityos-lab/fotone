@@ -50,11 +50,11 @@ struct DesktopMaterial {
     Styled bool
 }
 
-extern c fn materialCSS() *void as gtk_css_provider_new
+extern c fn materialCSS() *void as sit_css_provider_new
 extern c fn materialLoadCSS(provider *void, css *const u8)
-void as gtk_css_provider_load_from_string
+void as sit_css_provider_load_from_string
 extern c fn materialInstallCSS(display *void, provider *void, priority u32)
-void as gtk_style_context_add_provider_for_display
+void as sit_style_context_add_provider_for_display
 
 fn desktopMaterial() *DesktopMaterial {
     // SAFETY: the GTK widget type retains this state for the UI thread.

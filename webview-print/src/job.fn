@@ -20,7 +20,7 @@ struct PrintJob {
     Finish extern c fn(*void, *void, *void) *void
     /// Owned Cairo surface for the document snapshot.
     Surface *void
-    /// Whether gtk_print_operation_run is still on the stack.
+    /// Whether sit_print_operation_run is still on the stack.
     Running bool
     /// Whether GTK emitted done while starting the operation.
     Completed bool
@@ -42,15 +42,15 @@ extern c fn takeSnapshot(
 ) void as webkit_web_view_get_snapshot
 extern c fn finishSnapshot(source *void, result *void, errorOut *void)
     *void as webkit_web_view_get_snapshot_finish
-extern c fn createOperation() *void as gtk_print_operation_new
+extern c fn createOperation() *void as sit_print_operation_new
 extern c fn setSettings(operation *void, settings *void) void
-    as gtk_print_operation_set_print_settings
+    as sit_print_operation_set_print_settings
 extern c fn setSetup(operation *void, setup *void) void
-    as gtk_print_operation_set_default_page_setup
+    as sit_print_operation_set_default_page_setup
 extern c fn allowAsync(operation *void, enabled i32) void
-    as gtk_print_operation_set_allow_async
+    as sit_print_operation_set_allow_async
 extern c fn embedPageSetup(operation *void, enabled i32) void
-    as gtk_print_operation_set_embed_page_setup
+    as sit_print_operation_set_embed_page_setup
 extern c fn printSignal(
     operation *void,
     name *const u8,
@@ -64,7 +64,7 @@ extern c fn runOperation(
     mode i32,
     parent *void,
     errorOut *void
-) i32 as gtk_print_operation_run
+) i32 as sit_print_operation_run
 
 fn retainOptional(object *void) *void {
     if isNull(object) { return object }

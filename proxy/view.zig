@@ -4,12 +4,12 @@ const c = @import("c.zig").c;
 const Fn = ?*const anyopaque;
 
 pub const Base = extern struct {
-    parent: c.GtkWidget,
+    parent: c.SitWidget,
     priv: ?*anyopaque,
 };
 
 pub const BaseClass = extern struct {
-    parent: c.GtkWidgetClass,
+    parent: c.SitWidgetClass,
     reserved: [4]Fn,
 };
 
@@ -62,7 +62,7 @@ pub fn rgbaToColor(rgba: c.GdkRGBA) c.WebKitColor {
 test "class layouts match WebKitGTK 6.0" {
     try std.testing.expectEqual(@as(usize, 440), @sizeOf(BaseClass));
     try std.testing.expectEqual(@as(usize, 912), @sizeOf(ViewClass));
-    try std.testing.expectEqual(@sizeOf(c.GtkWidget) + 16, @sizeOf(View));
+    try std.testing.expectEqual(@sizeOf(c.SitWidget) + 16, @sizeOf(View));
 }
 
 test "colors convert between the GTK and WPE structs" {

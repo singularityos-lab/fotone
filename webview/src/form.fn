@@ -18,40 +18,40 @@ struct Form {
     Answered bool
 }
 
-extern c fn formWidgetRoot(widget *void) *void as gtk_widget_get_root
-extern c fn formWindowType() usize as gtk_window_get_type
+extern c fn formWidgetRoot(widget *void) *void as sit_widget_get_root
+extern c fn formWindowType() usize as sit_window_get_type
 extern c fn formIsA(instance *void, kind usize) i32
 as g_type_check_instance_is_a
 extern c fn formTranslate(domain *const u8, message *const u8)
 *const u8 as g_dgettext
-extern c fn formModal(window *void, modal i32) void as gtk_window_set_modal
+extern c fn formModal(window *void, modal i32) void as sit_window_set_modal
 extern c fn formResize(window *void, enabled i32)
-void as gtk_window_set_resizable
+void as sit_window_set_resizable
 extern c fn formTitle(window *void, title *const u8)
-    void as gtk_window_set_title
-extern c fn formDestroy(window *void) void as gtk_window_destroy
-extern c fn formBox(direction i32, spacing i32) *void as gtk_box_new
-extern c fn formAppend(box *void, child *void) void as gtk_box_append
+    void as sit_window_set_title
+extern c fn formDestroy(window *void) void as sit_window_destroy
+extern c fn formBox(direction i32, spacing i32) *void as sit_box_new
+extern c fn formAppend(box *void, child *void) void as sit_box_append
 extern c fn formMarginTop(widget *void, margin i32)
-void as gtk_widget_set_margin_top
+void as sit_widget_set_margin_top
 extern c fn formMarginBottom(widget *void, margin i32)
-void as gtk_widget_set_margin_bottom
+void as sit_widget_set_margin_bottom
 extern c fn formMarginEnd(widget *void, margin i32)
-void as gtk_widget_set_margin_end
-extern c fn formWrap(label *void, wrap i32) void as gtk_label_set_wrap
-extern c fn formNewEntry() *void as gtk_entry_new
+void as sit_widget_set_margin_end
+extern c fn formWrap(label *void, wrap i32) void as sit_label_set_wrap
+extern c fn formNewEntry() *void as sit_entry_new
 extern c fn formEntryInitial(entry *void, value *const u8)
-void as gtk_editable_set_text
-extern c fn formEntryText(entry *void) *const u8 as gtk_editable_get_text
+void as sit_editable_set_text
+extern c fn formEntryText(entry *void) *const u8 as sit_editable_get_text
 extern c fn formEntryVisible(entry *void, visible i32)
-void as gtk_entry_set_visibility
+void as sit_entry_set_visibility
 extern c fn formEntryActivatesDefault(entry *void, activate i32)
-void as gtk_entry_set_activates_default
+void as sit_entry_set_activates_default
 extern c fn formHorizontalAlign(widget *void, align i32)
-void as gtk_widget_set_halign
-extern c fn formButton(label *const u8) *void as gtk_button_new_with_mnemonic
+void as sit_widget_set_halign
+extern c fn formButton(label *const u8) *void as sit_button_new_with_mnemonic
 extern c fn formDefaultWidget(window *void, widget *void)
-void as gtk_window_set_default_widget
+void as sit_window_set_default_widget
 extern c fn formSignal(
     object *void,
     name *const u8,
@@ -188,7 +188,7 @@ extern c fn FormShow(form *Form, accept *const u8) void as fotone_form_show {
     unsafe {
         const row = formBox(0, 6)
         formHorizontalAlign(row, 2)
-        const cancel = formButton(formTranslate(cString("gtk40"),
+        const cancel = formButton(formTranslate(cString("sit1"),
                 cString("_Cancel")))
         const none = null<*void>()
         const cancelled extern c fn(*void, *Form) void = FormCancelled

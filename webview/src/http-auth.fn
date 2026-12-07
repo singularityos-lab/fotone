@@ -60,7 +60,7 @@ i32 as fotone_http_authenticate {
         FormEntry(form, 0, username, false)
         if !isNull(proposed) { authCredentialFree(proposed) }
         FormEntry(form, 1, null<*const u8>(), true)
-        FormShow(form, formTranslate(cString("gtk40"), cString("_OK")))
+        FormShow(form, formTranslate(cString("sit1"), cString("_OK")))
         return 1
     }
 }

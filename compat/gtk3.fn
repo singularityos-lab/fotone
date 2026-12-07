@@ -13,6 +13,8 @@ extern c fn image(kind i32, width i32, height i32) *void
 as cairo_image_surface_create
 extern c fn cairo(surface *void) *void as cairo_create
 extern c fn draw(page *void, brush *void) void as gtk_widget_draw
+extern c fn setSize(window *void, width i32, height i32)
+void as gtk_window_set_default_size
 extern c fn brushFree(brush *void) void as cairo_destroy
 extern c fn imageFree(surface *void) void as cairo_surface_destroy
 extern c fn saveImage(surface *void, path *const u8) u32

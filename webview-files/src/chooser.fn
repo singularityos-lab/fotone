@@ -10,9 +10,9 @@ extern c fn chooserSelect(request *void, paths **u8) void
 as webkit_file_chooser_request_select_files
 extern c fn instanceIsA(instance *void, kind usize) i32
 as g_type_check_instance_is_a
-extern c fn windowType() usize as gtk_window_get_type
+extern c fn windowType() usize as sit_window_get_type
 extern c fn defaultFilter(dialog *void, filter *void) void
-as gtk_file_dialog_set_default_filter
+as sit_file_dialog_set_default_filter
 extern c fn freePaths(paths **u8) void as g_strfreev
 
 fn chooserWindow(widget *void) *void {

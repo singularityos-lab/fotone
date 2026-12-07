@@ -56,7 +56,7 @@ extern c fn displayIM(
 extern c fn displayIMCreate(target *void) *void as fotone_im_create
 extern c fn displayIMBind(context *void, widget *void) void as fotone_im_bind
 extern c fn displaySettings(display *void) *void as wpe_display_get_settings
-extern c fn gtkDisplaySettings() *void as gtk_settings_get_default
+extern c fn gtkDisplaySettings() *void as sit_settings_get_default
 extern c fn settingString(
     settings *void,
     key *const u8,
@@ -280,13 +280,13 @@ extern c fn DisplayWebFeatures(web *void) void as fotone_display_web_features {
     }
 }
 
-extern c fn outputNative(widget *void) *void as gtk_widget_get_native
-extern c fn outputSurface(native *void) *void as gtk_native_get_surface
+extern c fn outputNative(widget *void) *void as sit_widget_get_native
+extern c fn outputSurface(native *void) *void as sit_native_get_surface
 extern c fn outputSurfaceScale(surface *void) f64 as gdk_surface_get_scale
-extern c fn outputWidgetScale(widget *void) i32 as gtk_widget_get_scale_factor
-extern c fn outputWidgetWidth(widget *void) i32 as gtk_widget_get_width
-extern c fn outputWidgetHeight(widget *void) i32 as gtk_widget_get_height
-extern c fn outputClock(widget *void) *void as gtk_widget_get_frame_clock
+extern c fn outputWidgetScale(widget *void) i32 as sit_widget_get_scale_factor
+extern c fn outputWidgetWidth(widget *void) i32 as sit_widget_get_width
+extern c fn outputWidgetHeight(widget *void) i32 as sit_widget_get_height
+extern c fn outputClock(widget *void) *void as sit_widget_get_frame_clock
 extern c fn outputConfigure(toplevel *void, width i32, height i32, scale f64)
 void as fotone_toplevel_configure
 extern c fn outputGdkDisplay(surface *void) *void as gdk_surface_get_display

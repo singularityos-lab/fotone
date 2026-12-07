@@ -1,7 +1,7 @@
 #ifndef SIT_WEB_VIEW_H
 #define SIT_WEB_VIEW_H
 
-#include <gtk/gtk.h>
+#include <sit/sit.h>
 #include <wpe/webkit.h>
 
 G_BEGIN_DECLS
@@ -11,8 +11,8 @@ G_BEGIN_DECLS
 typedef struct _SitWebView SitWebView;
 
 GType          sit_web_view_get_type     (void);
-GtkWidget     *sit_web_view_new          (void);
-GtkWidget     *sit_web_view_new_with_web_view (WebKitWebView *web_view);
+SitWidget     *sit_web_view_new          (void);
+SitWidget     *sit_web_view_new_with_web_view (WebKitWebView *web_view);
 WPEDisplay    *sit_web_view_get_display  (void);
 WebKitWebView *sit_web_view_get_web_view (SitWebView *self);
 void           sit_web_view_load_uri     (SitWebView *self,
@@ -26,15 +26,15 @@ void           sit_web_view_translate    (SitWebView *self);
 void           sit_web_view_set_passwords (SitWebView *self,
                                            gboolean    enabled);
 gboolean       sit_web_view_get_passwords (SitWebView *self);
-GtkWidget     *sit_web_view_new_for_web_app (const char *app_id);
+SitWidget     *sit_web_view_new_for_web_app (const char *app_id);
 char          *sit_web_view_install_web_app (SitWebView *self,
                                              const char *name,
                                              GError    **error);
 
 void           sit_web_view_print        (SitWebView       *self,
-                                          GtkWindow        *parent,
-                                          GtkPrintSettings *settings,
-                                          GtkPageSetup     *page_setup,
+                                          SitWindow        *parent,
+                                          SitPrintSettings *settings,
+                                          SitPageSetup     *page_setup,
                                           gboolean          dialog,
                                           void            (*done) (gpointer user_data, gboolean printed),
                                           gpointer          user_data);

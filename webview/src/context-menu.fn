@@ -47,8 +47,8 @@ extern c fn contextAction(name *const u8, kind *void) *void
 as g_simple_action_new
 extern c fn contextActionName(act *void) *const u8 as g_action_get_name
 extern c fn contextInsertGroup(widget *void, name *const u8, group *void)
-void as gtk_widget_insert_action_group
-extern c fn contextPopover(menu *void) *void as gtk_popover_menu_new_from_model
+void as sit_widget_insert_action_group
+extern c fn contextPopover(menu *void) *void as sit_popover_menu_new_from_model
 extern c fn contextVariantString(value *const u8) *void as g_variant_new_string
 extern c fn contextVariantType(typeName *const u8) *void
 as g_variant_type_checked_

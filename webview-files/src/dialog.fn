@@ -2,51 +2,51 @@ package fotone.files
 
 import std.text as text
 
-extern c fn newDialog() *void as gtk_file_dialog_new
-extern c fn setModal(dialog *void, modal i32) void as gtk_file_dialog_set_modal
+extern c fn newDialog() *void as sit_file_dialog_new
+extern c fn setModal(dialog *void, modal i32) void as sit_file_dialog_set_modal
 extern c fn setFilters(dialog *void, filters *void)
-    void as gtk_file_dialog_set_filters
+    void as sit_file_dialog_set_filters
 extern c fn setInitialName(dialog *void, name *const u8)
-    void as gtk_file_dialog_set_initial_name
+    void as sit_file_dialog_set_initial_name
 extern c fn widgetData(web *void, key *const u8)
     *void as g_object_get_data
-extern c fn widgetRoot(widget *void) *void as gtk_widget_get_root
+extern c fn widgetRoot(widget *void) *void as sit_widget_get_root
 extern c fn openFile(
     dialog *void,
     window *void,
     cancel *void,
     callback extern c fn(*void, *void, *void) void,
     data *void
-) void as gtk_file_dialog_open
+) void as sit_file_dialog_open
 extern c fn openFiles(
     dialog *void,
     window *void,
     cancel *void,
     callback extern c fn(*void, *void, *void) void,
     data *void
-) void as gtk_file_dialog_open_multiple
+) void as sit_file_dialog_open_multiple
 extern c fn saveDialog(
     dialog *void,
     window *void,
     cancel *void,
     callback extern c fn(*void, *void, *Call) void,
     call *Call
-) void as gtk_file_dialog_save
+) void as sit_file_dialog_save
 extern c fn chooseFolder(
     dialog *void,
     window *void,
     cancel *void,
     callback extern c fn(*void, *void, *Call) void,
     call *Call
-) void as gtk_file_dialog_select_folder
+) void as sit_file_dialog_select_folder
 extern c fn finishOpen(dialog *void, result *void, errorOut *void)
-    *void as gtk_file_dialog_open_finish
+    *void as sit_file_dialog_open_finish
 extern c fn finishMultiple(dialog *void, result *void, errorOut *void)
-    *void as gtk_file_dialog_open_multiple_finish
+    *void as sit_file_dialog_open_multiple_finish
 extern c fn finishSave(dialog *void, result *void, errorOut *void)
-    *void as gtk_file_dialog_save_finish
+    *void as sit_file_dialog_save_finish
 extern c fn finishFolder(dialog *void, result *void, errorOut *void)
-    *void as gtk_file_dialog_select_folder_finish
+    *void as sit_file_dialog_select_folder_finish
 
 /// Borrow the root widget used as the GTK dialog parent.
 /// SAFETY: web is a live view owned by the UI thread.

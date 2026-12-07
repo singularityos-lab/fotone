@@ -27,7 +27,7 @@ extern c fn viewerTimeout(
 extern c fn viewerUri(web *void) *const u8 as webkit_web_view_get_uri
 extern c fn viewerTranslate(widget *void) void as sit_web_view_translate
 extern c fn viewerVisible(widget *void, visible i32)
-void as gtk_widget_set_visible
+void as sit_widget_set_visible
 extern c fn viewerSuspend(web *void, suspended i32)
 void as webkit_fotone_web_view_set_suspended
 

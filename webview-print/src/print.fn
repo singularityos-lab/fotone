@@ -18,12 +18,12 @@ extern c fn surfaceHeight(surface *void) i32 as cairo_image_surface_get_height
 extern c fn dirtySurface(surface *void) void as cairo_surface_mark_dirty
 extern c fn copyRow(output *void, input *const void, size usize) *void
     as memcpy
-extern c fn printWidth(context *void) f64 as gtk_print_context_get_width
-extern c fn printHeight(context *void) f64 as gtk_print_context_get_height
+extern c fn printWidth(context *void) f64 as sit_print_context_get_width
+extern c fn printHeight(context *void) f64 as sit_print_context_get_height
 extern c fn cairoContext(context *void) *void
-    as gtk_print_context_get_cairo_context
+    as sit_print_context_get_cairo_context
 extern c fn setPages(operation *void, pages i32) void
-    as gtk_print_operation_set_n_pages
+    as sit_print_operation_set_n_pages
 extern c fn rectangle(
     context *void,
     x f64,

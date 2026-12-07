@@ -172,3 +172,54 @@ extern c fn InitializeProxy() void as fotone_proxy_initialize {
     discard windowPropertiesType()
     discard fileChooserType()
 }
+
+extern c fn toolkitWidgetType() usize as sit_widget_get_type
+extern c fn toolkitFilterType() usize as sit_file_filter_get_type
+extern c fn toolkitNewFilter() *void as sit_file_filter_new
+extern c fn toolkitAddMime(filter *void, mime *const u8)
+void as sit_file_filter_add_mime_type
+extern c fn toolkitPrintSettingsType() usize as sit_print_settings_get_type
+extern c fn toolkitPageSetupType() usize as sit_page_setup_get_type
+
+/// Return the widget type of the toolkit this proxy links.
+/// SAFETY: the toolkit type initializer returns a stable native type ID.
+extern c fn ToolkitWidgetType() usize as fotone_proxy_toolkit_widget_type {
+    toolkitWidgetType()
+}
+
+/// Return the file filter type of the toolkit this proxy links.
+/// SAFETY: the toolkit type initializer returns a stable native type ID.
+extern c fn ToolkitFilterType() usize as fotone_proxy_toolkit_filter_type {
+    toolkitFilterType()
+}
+
+/// Create an empty file filter of the toolkit this proxy links.
+/// SAFETY: the caller owns the returned floating filter.
+extern c fn ToolkitNewFilter() *void as fotone_proxy_toolkit_filter_new {
+    // SAFETY: the caller owns the returned floating filter.
+    unsafe {
+        return toolkitNewFilter()
+    }
+}
+
+/// Add a MIME type to a file filter of the toolkit this proxy links.
+/// SAFETY: borrowed native arguments remain live through the call.
+extern c fn ToolkitAddMime(filter *void, mime *const u8)
+void as fotone_proxy_toolkit_filter_add_mime {
+    // SAFETY: borrowed native arguments remain live through the call.
+    unsafe {
+        toolkitAddMime(filter, mime)
+    }
+}
+
+/// Return the print settings type of the toolkit this proxy links.
+/// SAFETY: the toolkit type initializer returns a stable native type ID.
+extern c fn ToolkitPrintSettingsType() usize as fotone_proxy_toolkit_print_settings_type {
+    toolkitPrintSettingsType()
+}
+
+/// Return the page setup type of the toolkit this proxy links.
+/// SAFETY: the toolkit type initializer returns a stable native type ID.
+extern c fn ToolkitPageSetupType() usize as fotone_proxy_toolkit_page_setup_type {
+    toolkitPageSetupType()
+}

@@ -20,10 +20,10 @@ extern c fn proxyStoreData(
     destroy extern c fn(*void) void
 ) void as g_object_set_data_full
 extern c fn proxyValuePutEnum(value *void, data i32) void as g_value_set_enum
-extern c fn proxyFilterType() usize as gtk_file_filter_get_type
-extern c fn proxyNewFilter() *void as gtk_file_filter_new
+extern c fn proxyFilterType() usize as fotone_proxy_toolkit_filter_type
+extern c fn proxyNewFilter() *void as fotone_proxy_toolkit_filter_new
 extern c fn proxyAddMime(filter *void, mime *const u8)
-void as gtk_file_filter_add_mime_type
+void as fotone_proxy_toolkit_filter_add_mime
 
 /// Convert a point size to pixels at WebKitGTK's fixed 96 DPI.
 extern c fn FontPixels(points u32) u32

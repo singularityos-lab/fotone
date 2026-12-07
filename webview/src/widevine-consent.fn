@@ -28,13 +28,13 @@ fn widevineParent(web *void) *void {
     }
 }
 extern c fn widevineWindowApplication(window *void) *void
-as gtk_window_get_application
+as sit_window_get_application
 extern c fn widevineClass(widget *void, className *const u8) i32
-as gtk_widget_has_css_class
+as sit_widget_has_css_class
 extern c fn widevineAlertDetail(alert *void, detail *const u8)
-void as gtk_alert_dialog_set_detail
+void as sit_alert_dialog_set_detail
 extern c fn widevineAlertShow(alert *void, parent *void)
-void as gtk_alert_dialog_show
+void as sit_alert_dialog_show
 
 fn widevineState() *WidevineState {
     // SAFETY: the WebKit UI thread owns and serializes the process state.
