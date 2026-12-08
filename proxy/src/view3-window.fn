@@ -46,9 +46,23 @@ struct ProxyGtk3Attributes {
     Hint u32
 }
 
-extern c fn proxyWidgetAllocation(object *void, &allocation ProxyGtk3Allocation)
-void as gtk_widget_get_allocation
-extern c fn proxyWidgetRealized(object *void) i32 as gtk_widget_get_realized
+fn proxyWidgetAllocation(object *void, allocation *ProxyGtk3Allocation) void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_get_allocation"))
+        const call = pointerCast<extern c fn(*void, *void) void>(address)
+        call(object, pointerCast<*void>(allocation))
+    }
+}
+
+fn proxyWidgetRealized(object *void) i32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_get_realized"))
+        const call = pointerCast<extern c fn(*void) i32>(address)
+        return call(object)
+    }
+}
 
 fn proxyWidgetSetAllocation(
     object *void,
@@ -71,7 +85,15 @@ fn proxyWidgetSetRealized(object *void, enabled i32) void {
     }
 }
 
-extern c fn proxyWidgetClock(object *void) *void as gtk_widget_get_frame_clock
+fn proxyWidgetClock(object *void) *void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_get_frame_clock"))
+        const call = pointerCast<extern c fn(*void) *void>(address)
+        return call(object)
+    }
+}
+
 extern c fn proxySignalDisconnect(object *void, id usize) void
 as g_signal_handler_disconnect
 extern c fn proxyWGSetToplevel(viewObject *void, top *void)
@@ -85,7 +107,7 @@ fn currentView3Allocation(object *void) ProxyGtk3Allocation {
         var allocation = ProxyGtk3Allocation {
             X = 0 Y = 0 Width = 0 Height = 0
         }
-        proxyWidgetAllocation(object, &allocation)
+        proxyWidgetAllocation(object, addressOf(allocation))
         return allocation
     }
 }

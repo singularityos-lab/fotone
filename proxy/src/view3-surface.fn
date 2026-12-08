@@ -46,9 +46,25 @@ extern c fn proxyCairoRestore(context *void) void as cairo_restore
 extern c fn proxyCairoScale(context *void, x f64, y f64) void as cairo_scale
 extern c fn proxyCairoOperator(context *void, mode i32) void
 as cairo_set_operator
-extern c fn proxyWidgetScale(widget *void) i32 as gtk_widget_get_scale_factor
-extern c fn proxyQueueDraw(widget *void) void as gtk_widget_queue_draw
 extern c fn proxyPresented(viewObject *void) void as fotone_view_frame_presented
+
+fn proxyWidgetScale(widget *void) i32 {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_get_scale_factor"))
+        const call = pointerCast<extern c fn(*void) i32>(address)
+        return call(widget)
+    }
+}
+
+fn proxyQueueDraw(widget *void) void {
+    // SAFETY: this symbol is used only by the active GTK3 proxy.
+    unsafe {
+        const address = proxyHostSymbol(cString("gtk_widget_queue_draw"))
+        const call = pointerCast<extern c fn(*void) void>(address)
+        call(widget)
+    }
+}
 
 fn surfaceWithBytes(
     bytes *void,
