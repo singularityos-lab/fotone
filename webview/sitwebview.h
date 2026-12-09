@@ -22,6 +22,7 @@ void           sit_web_view_set_transparent (SitWebView *self,
 gboolean       sit_web_view_get_transparent (SitWebView *self);
 SitTexture    *sit_web_view_get_frame    (SitWebView *self);
 SitTexture    *sit_web_view_texture_from_image (WebKitImage *image);
+SitTexture    *sit_web_view_texture_from_icons (WebKitImageList *icons);
 gboolean       sit_web_view_show_devtools (SitWebView *self);
 void           sit_web_view_translate    (SitWebView *self);
 void           sit_web_view_set_passwords (SitWebView *self,

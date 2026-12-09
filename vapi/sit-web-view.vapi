@@ -18,6 +18,7 @@ namespace Sit {
 		public void set_transparent (bool transparent);
 		public bool get_transparent ();
 		public unowned Sit.Texture? get_frame ();
+		public static Sit.Texture? texture_from_icons (WebKit.ImageList? icons);
 		public static Sit.Texture texture_from_image (WebKit.Image image);
 		public bool show_devtools ();
 		public void translate ();

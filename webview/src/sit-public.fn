@@ -279,3 +279,34 @@ as sit_web_view_texture_from_image {
             sitImageBytes(image), usize.From(sitImageStride(image)))
     }
 }
+
+extern c fn sitIconCount(list *void) usize as webkit_image_list_get_length
+extern c fn sitIconItem(list *void, index usize) *void as webkit_image_list_get
+
+/// Copy the widest icon of a page icon list, such as the page-icons
+/// property of a web view, into a new texture, or return null when the
+/// list is empty.
+/// SAFETY: icons is null or a live WebKitImageList; the caller owns the
+/// texture.
+extern c fn SitTextureFromIcons(icons *void) *void
+as sit_web_view_texture_from_icons {
+    // SAFETY: the list lends each image for the duration of the call.
+    unsafe {
+        if isNull(icons) { return null<*void>() }
+        var best = null<*void>()
+        var width i32 = 0
+        var i usize = 0
+        const count = sitIconCount(icons)
+        while i < count {
+            const image = sitIconItem(icons, i)
+            const size = sitImageWidth(image)
+            if size > width {
+                best = image
+                width = size
+            }
+            i += 1
+        }
+        if isNull(best) { return null<*void>() }
+        return SitTextureFromImage(best)
+    }
+}

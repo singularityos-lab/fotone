@@ -24,6 +24,7 @@
         sit_web_view_set_passwords;
         sit_web_view_set_transparent;
         sit_web_view_show_devtools;
+        sit_web_view_texture_from_icons;
         sit_web_view_texture_from_image;
         sit_web_view_translate;
     local: *;
