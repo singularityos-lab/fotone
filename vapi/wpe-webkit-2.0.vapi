@@ -1157,6 +1157,9 @@ namespace WebKit {
 		public unowned string[] get_spell_checking_languages ();
 		[Version (since = "2.38")]
 		public unowned string? get_time_zone_override ();
+		[CCode (cname = "webkit_web_context_initialize_notification_permissions")]
+		[Version (since = "2.16")]
+		public void init_notification_permissions (GLib.List<WebKit.SecurityOrigin> allowed_origins, GLib.List<WebKit.SecurityOrigin> disallowed_origins);
 		[Version (since = "2.18")]
 		public bool is_automation_allowed ();
 		public void register_uri_scheme (string scheme, owned WebKit.URISchemeRequestCallback callback);
@@ -1178,7 +1181,6 @@ namespace WebKit {
 		public string time_zone_override { get; construct; }
 		[Version (since = "2.18")]
 		public signal void automation_started (WebKit.AutomationSession session);
-		[HasEmitter]
 		[Version (since = "2.16")]
 		public signal void initialize_notification_permissions ();
 		[Version (since = "2.4")]
