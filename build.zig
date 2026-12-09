@@ -625,6 +625,13 @@ pub fn build(b: *std.Build) void {
     const install_webview = b.addInstallArtifact(webview, .{});
     b.getInstallStep().dependOn(&install_webview.step);
     b.installFile("webview/site-exceptions.json", "share/fotone/site-exceptions.json");
+    b.installFile("webview/sit-web-view.pc", "lib/pkgconfig/sit-web-view.pc");
+    for ([_][]const u8{ "sit-web-view", "wpe-webkit-2.0", "wpe-platform-2.0", "wpe-javascriptcore-2.0" }) |name| {
+        for ([_][]const u8{ "vapi", "deps" }) |ext| {
+            const file = b.fmt("{s}.{s}", .{ name, ext });
+            b.installFile(b.fmt("vapi/{s}", .{file}), b.fmt("share/vala/vapi/{s}", .{file}));
+        }
+    }
 
     const native_viewer, const viewer_output = foundationLibrary(b, foundation, target, cross, "viewer", "foundation-viewer", &.{
         "src/main.fn", "src/diagnostics.fn", "src/proc.fn",
