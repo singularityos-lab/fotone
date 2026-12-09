@@ -255,3 +255,27 @@ extern c fn SitAuthSelect(
         AuthnSelect(web, names, count, done, data)
     }
 }
+
+extern c fn sitImageWidth(image *void) i32 as webkit_image_get_width
+extern c fn sitImageHeight(image *void) i32 as webkit_image_get_height
+extern c fn sitImageStride(image *void) u32 as webkit_image_get_stride
+extern c fn sitImageBytes(image *void) *void as webkit_image_as_bytes
+extern c fn sitImageTexture(
+    width i32,
+    height i32,
+    format i32,
+    bytes *void,
+    stride usize
+) *void as gdk_memory_texture_new
+
+/// Copy the pixels of a WebKit image, such as a snapshot or a favicon,
+/// into a new texture.
+/// SAFETY: image is a live WebKitImage; the caller owns the texture.
+extern c fn SitTextureFromImage(image *void) *void
+as sit_web_view_texture_from_image {
+    // SAFETY: the texture takes its own reference on the image bytes.
+    unsafe {
+        return sitImageTexture(sitImageWidth(image), sitImageHeight(image), 0,
+            sitImageBytes(image), usize.From(sitImageStride(image)))
+    }
+}

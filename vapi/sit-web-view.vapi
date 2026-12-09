@@ -18,6 +18,7 @@ namespace Sit {
 		public void set_transparent (bool transparent);
 		public bool get_transparent ();
 		public unowned Gdk.Texture? get_frame ();
+		public static Gdk.Texture texture_from_image (WebKit.Image image);
 		public bool show_devtools ();
 		public void translate ();
 		public void set_passwords (bool enabled);
