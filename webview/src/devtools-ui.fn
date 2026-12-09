@@ -17,7 +17,7 @@ extern c fn devtoolsItem(value *void, index u32)
     *void as jsc_value_object_get_property_at_index
 extern c fn devtoolsClipboard(window *void) *void as sit_widget_get_clipboard
 extern c fn devtoolsCopyText(clipboard *void, text *const u8)
-    void as gdk_clipboard_set_text
+    void as sit_clipboard_set_text
 extern c fn devtoolsCloseWindow(window *void) void as sit_window_close
 extern c fn devtoolsPresent(window *void) void as sit_window_present
 extern c fn devtoolsManager() *void as webkit_user_content_manager_new

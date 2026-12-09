@@ -37,7 +37,7 @@ void {
 }
 extern c fn widgetTrunc(value f64) f64 as trunc
 extern c fn widgetEventPosition(event *void, &x f64, &y f64) i32
-as gdk_event_get_position
+as sit_event_get_position
 extern c fn widgetSurfaceTransform(native *void, &x f64, &y f64) void
 as sit_native_get_surface_transform
 extern c fn widgetComputePoint(

@@ -35,17 +35,17 @@ struct DisplayWindow {
 extern c fn displayNew(node *const u8) *void as fotone_display_new
 extern c fn displayConnect(display *void, &errorValue FrameError)
 i32 as wpe_display_connect
-extern c fn displayDefault() *void as gdk_display_get_default
+extern c fn displayDefault() *void as sit_display_get_default
 extern c fn displayFormats(display *void) *void
-as gdk_display_get_dmabuf_formats
+as sit_display_get_dmabuf_formats
 extern c fn displayFormatCount(formats *void) usize
-as gdk_dmabuf_formats_get_n_formats
+as sit_dmabuf_formats_get_n_formats
 extern c fn displayFormat(
     formats *void,
     index usize,
     &fourcc u32,
     &modifier u64
-) void as gdk_dmabuf_formats_get_format
+) void as sit_dmabuf_formats_get_format
 extern c fn displayAddFormat(display *void, fourcc u32, modifier u64)
 void as fotone_display_add_format
 extern c fn displayIM(
@@ -282,28 +282,28 @@ extern c fn DisplayWebFeatures(web *void) void as fotone_display_web_features {
 
 extern c fn outputNative(widget *void) *void as sit_widget_get_native
 extern c fn outputSurface(native *void) *void as sit_native_get_surface
-extern c fn outputSurfaceScale(surface *void) f64 as gdk_surface_get_scale
+extern c fn outputSurfaceScale(surface *void) f64 as sit_surface_get_scale
 extern c fn outputWidgetScale(widget *void) i32 as sit_widget_get_scale_factor
 extern c fn outputWidgetWidth(widget *void) i32 as sit_widget_get_width
 extern c fn outputWidgetHeight(widget *void) i32 as sit_widget_get_height
 extern c fn outputClock(widget *void) *void as sit_widget_get_frame_clock
 extern c fn outputConfigure(toplevel *void, width i32, height i32, scale f64)
 void as fotone_toplevel_configure
-extern c fn outputGdkDisplay(surface *void) *void as gdk_surface_get_display
+extern c fn outputGdkDisplay(surface *void) *void as sit_surface_get_display
 extern c fn outputMonitor(display *void, surface *void)
-*void as gdk_display_get_monitor_at_surface
+*void as sit_display_get_monitor_at_surface
 extern c fn monitorGeometry(monitor *void, &rect FrameRect) void
-as gdk_monitor_get_geometry
-extern c fn monitorScale(monitor *void) f64 as gdk_monitor_get_scale
+as sit_monitor_get_geometry
+extern c fn monitorScale(monitor *void) f64 as sit_monitor_get_scale
 extern c fn monitorConnector(monitor *void) *const u8
-as gdk_monitor_get_connector
-extern c fn monitorRefresh(monitor *void) i32 as gdk_monitor_get_refresh_rate
+as sit_monitor_get_connector
+extern c fn monitorRefresh(monitor *void) i32 as sit_monitor_get_refresh_rate
 extern c fn outputScreen(display *void, width i32, height i32, scale f64)
 void as fotone_display_set_screen
 extern c fn outputName(display *void, connector *const u8, refresh i32)
 void as fotone_display_set_output
-extern c fn outputToplevelType() usize as gdk_toplevel_get_type
-extern c fn outputState(toplevel *void) u32 as gdk_toplevel_get_state
+extern c fn outputToplevelType() usize as sit_toplevel_get_type
+extern c fn outputState(toplevel *void) u32 as sit_toplevel_get_state
 extern c fn outputVisible(target *void, visible i32)
 void as wpe_view_set_visible
 extern c fn outputSetToplevel(target *void, toplevel *void)

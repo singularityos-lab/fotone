@@ -39,8 +39,8 @@ extern c fn frameDmaType() usize as wpe_buffer_dma_buf_get_type
 extern c fn frameShmType() usize as wpe_buffer_shm_get_type
 extern c fn frameWidth(buffer *void) i32 as wpe_buffer_get_width
 extern c fn frameHeight(buffer *void) i32 as wpe_buffer_get_height
-extern c fn textureWidth(texture *void) i32 as gdk_texture_get_width
-extern c fn textureHeight(texture *void) i32 as gdk_texture_get_height
+extern c fn textureWidth(texture *void) i32 as sit_texture_get_width
+extern c fn textureHeight(texture *void) i32 as sit_texture_get_height
 extern c fn frameShmFormat(buffer *void) u32 as wpe_buffer_shm_get_format
 extern c fn frameShmData(buffer *void) *void as wpe_buffer_shm_get_data
 extern c fn frameShmStride(buffer *void) u32 as wpe_buffer_shm_get_stride
@@ -53,13 +53,13 @@ extern c fn frameRegionAdd(region *void, &rect FrameRect) i32
 as cairo_region_union_rectangle
 extern c fn frameRegionFree(region *void) void as cairo_region_destroy
 
-extern c fn frameNewDma() *void as gdk_dmabuf_texture_builder_new
+extern c fn frameNewDma() *void as sit_dmabuf_texture_builder_new
 extern c fn dmaDisplay(builder *void, display *void)
-void as gdk_dmabuf_texture_builder_set_display
+void as sit_dmabuf_texture_builder_set_display
 extern c fn dmaWidth(builder *void, width u32)
-void as gdk_dmabuf_texture_builder_set_width
+void as sit_dmabuf_texture_builder_set_width
 extern c fn dmaHeight(builder *void, height u32)
-void as gdk_dmabuf_texture_builder_set_height
+void as sit_dmabuf_texture_builder_set_height
 extern c fn dmaFormat(buffer *void) u32 as wpe_buffer_dma_buf_get_format
 extern c fn dmaModifier(buffer *void) u64 as wpe_buffer_dma_buf_get_modifier
 extern c fn dmaCount(buffer *void) u32 as wpe_buffer_dma_buf_get_n_planes
@@ -69,48 +69,48 @@ as wpe_buffer_dma_buf_get_stride
 extern c fn dmaOffset(buffer *void, index u32) u32
 as wpe_buffer_dma_buf_get_offset
 extern c fn dmaSetFormat(builder *void, format u32)
-void as gdk_dmabuf_texture_builder_set_fourcc
+void as sit_dmabuf_texture_builder_set_fourcc
 extern c fn dmaSetModifier(builder *void, modifier u64)
-void as gdk_dmabuf_texture_builder_set_modifier
+void as sit_dmabuf_texture_builder_set_modifier
 extern c fn dmaSetCount(builder *void, count u32)
-void as gdk_dmabuf_texture_builder_set_n_planes
+void as sit_dmabuf_texture_builder_set_n_planes
 extern c fn dmaSetFD(builder *void, index u32, fd i32)
-void as gdk_dmabuf_texture_builder_set_fd
+void as sit_dmabuf_texture_builder_set_fd
 extern c fn dmaSetStride(builder *void, index u32, stride u32)
-void as gdk_dmabuf_texture_builder_set_stride
+void as sit_dmabuf_texture_builder_set_stride
 extern c fn dmaSetOffset(builder *void, index u32, offset u32)
-void as gdk_dmabuf_texture_builder_set_offset
+void as sit_dmabuf_texture_builder_set_offset
 extern c fn dmaUpdateTexture(builder *void, texture *void)
-void as gdk_dmabuf_texture_builder_set_update_texture
+void as sit_dmabuf_texture_builder_set_update_texture
 extern c fn dmaUpdateRegion(builder *void, region *void)
-void as gdk_dmabuf_texture_builder_set_update_region
+void as sit_dmabuf_texture_builder_set_update_region
 extern c fn dmaBuild(
     builder *void,
     destroy extern c fn(*void) void,
     buffer *void,
     &errorValue FrameError
-) *void as gdk_dmabuf_texture_builder_build
+) *void as sit_dmabuf_texture_builder_build
 
-extern c fn frameNewMemory() *void as gdk_memory_texture_builder_new
+extern c fn frameNewMemory() *void as sit_memory_texture_builder_new
 extern c fn memoryWidth(builder *void, width i32)
-void as gdk_memory_texture_builder_set_width
+void as sit_memory_texture_builder_set_width
 extern c fn memoryHeight(builder *void, height i32)
-void as gdk_memory_texture_builder_set_height
+void as sit_memory_texture_builder_set_height
 extern c fn memoryFormat(builder *void, format u32)
-void as gdk_memory_texture_builder_set_format
+void as sit_memory_texture_builder_set_format
 extern c fn memoryBytes(builder *void, bytes *void)
-void as gdk_memory_texture_builder_set_bytes
+void as sit_memory_texture_builder_set_bytes
 extern c fn memoryStride(builder *void, stride usize)
-void as gdk_memory_texture_builder_set_stride
+void as sit_memory_texture_builder_set_stride
 extern c fn memoryUpdateTexture(builder *void, texture *void)
-void as gdk_memory_texture_builder_set_update_texture
+void as sit_memory_texture_builder_set_update_texture
 extern c fn memoryUpdateRegion(builder *void, region *void)
-void as gdk_memory_texture_builder_set_update_region
-extern c fn memoryBuild(builder *void) *void as gdk_memory_texture_builder_build
+void as sit_memory_texture_builder_set_update_region
+extern c fn memoryBuild(builder *void) *void as sit_memory_texture_builder_build
 extern c fn cursorName(widget *void, name *const u8)
 void as sit_widget_set_cursor_from_name
 extern c fn cursorTexture(texture *void, x i32, y i32, fallback *void)
-*void as gdk_cursor_new_from_texture
+*void as sit_cursor_new_from_texture
 extern c fn cursorSet(widget *void, cursor *void) void as sit_widget_set_cursor
 extern c fn frameDraw(widget *void) void as sit_widget_queue_draw
 extern c fn framePresented(target *void) void as fotone_view_frame_presented

@@ -24,7 +24,7 @@ extern c fn createDirectories(path *const u8, mode i32)
 extern c fn writeFile(path *const u8, text *const u8, size isize, error *void)
     i32 as g_file_set_contents
 extern c fn savePng(icon *void, path *const u8)
-    i32 as gdk_texture_save_to_png
+    i32 as sit_texture_save_to_png
 extern c fn createSession(data *const u8, cache *const u8)
     *void as webkit_network_session_new
 extern c fn cookieManager(session *void)
@@ -64,7 +64,7 @@ fn saveIcon(icon *void, id *const u8) void {
 }
 
 /// Install a desktop entry and optional icon, returning its GLib-owned path.
-/// SAFETY: id, name and uri are terminated; icon is null or a live GdkTexture.
+/// SAFETY: id, name and uri are terminated; icon is null or a live SitTexture.
 /// error is null or points to a null-initialized GError pointer.
 extern c fn Install(
     id *const u8,

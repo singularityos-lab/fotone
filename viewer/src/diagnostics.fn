@@ -5,7 +5,7 @@ import std.io as io
 
 extern c fn viewerTexture(widget *void) *void as sit_web_view_get_frame
 extern c fn viewerPNG(texture *void, path *const u8) i32
-as gdk_texture_save_to_png
+as sit_texture_save_to_png
 extern c fn viewerEvaluate(
     web *void,
     script *const u8,

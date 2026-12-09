@@ -20,7 +20,7 @@ void           sit_web_view_load_uri     (SitWebView *self,
 void           sit_web_view_set_transparent (SitWebView *self,
                                              gboolean    transparent);
 gboolean       sit_web_view_get_transparent (SitWebView *self);
-GdkTexture    *sit_web_view_get_frame    (SitWebView *self);
+SitTexture    *sit_web_view_get_frame    (SitWebView *self);
 gboolean       sit_web_view_show_devtools (SitWebView *self);
 void           sit_web_view_translate    (SitWebView *self);
 void           sit_web_view_set_passwords (SitWebView *self,

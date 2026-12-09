@@ -8,7 +8,7 @@ extern c fn iconHeight(image *void) i32 as webkit_image_get_height
 extern c fn iconStride(image *void) u32 as webkit_image_get_stride
 extern c fn iconBytes(image *void) *void as webkit_image_as_bytes
 extern c fn createTexture(w i32, h i32, format i32, bytes *void, stride usize)
-    *void as gdk_memory_texture_new
+    *void as sit_memory_texture_new
 
 fn widestIcon(list *void) *void {
     // SAFETY: the live WebKit list owns its images.

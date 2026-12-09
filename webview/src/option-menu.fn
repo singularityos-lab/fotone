@@ -1,6 +1,6 @@
 package fotone.webview
 
-/// WebKit anchor rectangle in the GdkRectangle ABI.
+/// WebKit anchor rectangle in the SitRectangle ABI.
 struct OptionRect {
     /// Left edge.
     X i32
