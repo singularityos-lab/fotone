@@ -1,0 +1,10 @@
+prefix=/usr/local
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: SitWebView
+Description: Fotone web view widget for SIT
+Version: 0.1.0
+Requires: sit-1 wpe-webkit-2.0
+Libs: -L${libdir} -lsitwebview
+Cflags: -I${includedir}
