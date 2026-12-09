@@ -9,7 +9,7 @@ output=$4
 : "${PKG_CONFIG:=pkg-config}"
 
 case "$gtk" in
-    sit-1) version=4; symbols=webkitgtk-6.0.syms ;;
+    gtk4) version=4; symbols=webkitgtk-6.0.syms ;;
     gtk+-3.0) version=3; symbols=webkit2gtk-4.1.syms ;;
     *) exit 2 ;;
 esac

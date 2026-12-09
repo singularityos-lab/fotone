@@ -22,7 +22,7 @@ extern c fn view4GrabFocus(widget *void) i32 as fotone_proxy4_grab_focus {
 
 extern c fn view4BaseClass(klass *void, data *void) void
     as fotone_proxy4_base_class {
-    // SAFETY: the probe verifies SitWidgetClass.grab_focus at byte 248.
+    // SAFETY: the probe verifies GtkWidgetClass.grab_focus at byte 248.
     unsafe {
         const bytes = pointerCast<*u8>(klass)
         const slot = pointerCast<*ProxyView4Focus>(bytes + 248)
