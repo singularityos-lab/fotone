@@ -28,8 +28,15 @@ BEGIN {
             new = part[2]
         }
         if (new !~ /^_*(sit_|Sit|SIT_)/) continue
-        if ((new in gtk) && gtk[new] != old) clash[new] = 1
-        gtk[new] = old
+        level = rank(old)
+        if (level < 0) continue
+        if (!(new in gtk) || level < order[new]) {
+            gtk[new] = old
+            order[new] = level
+            delete clash[new]
+        } else if (level == order[new] && gtk[new] != old) {
+            clash[new] = 1
+        }
     }
     while ((getline line < headers) > 0) {
         split(line, part, "\t")
@@ -44,6 +51,13 @@ BEGIN {
         close(file)
     }
     exit failed
+}
+
+function rank(name) {
+    if (name ~ /^_*(gtk_|Gtk|GTK_)/) return 0
+    if (name ~ /^_*(gdk_|Gdk|GDK_)/) return 1
+    if (name ~ /^_*(gsk_|Gsk|GSK_)/) return 2
+    return -1
 }
 
 function include(path,    sub_dir, base) {
