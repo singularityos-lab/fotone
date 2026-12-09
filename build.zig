@@ -790,6 +790,7 @@ pub fn build(b: *std.Build) void {
     gtk_webview.setVersionScript(b.path("webview/sitwebview.map"));
     gtk_webview.forceUndefinedSymbol("sit_web_view_get_type");
     const install_gtk_webview = b.addInstallArtifact(gtk_webview, .{ .dest_dir = .{ .override = .{ .custom = "lib/fotone-proxy" } } });
+    b.getInstallStep().dependOn(&install_gtk_webview.step);
 
     const proxy_mod = toolkitModule(b, null, target, optimize, src, out, ocdm, gtk_webview_root, "gtk4");
     linkProxyEntrypoints(b, proxy_mod, proxy4_object);
