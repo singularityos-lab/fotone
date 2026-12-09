@@ -26,7 +26,11 @@ of WPEPlatform and WPE WebKit. Engine hooks live in `patches/`.
   binary interface, and `libwebkit2gtk-4.1.so.0` and `libjavascriptcoregtk-4.1.so.0` with the
   WebKitGTK 4.1 one, so existing GTK 4 and GTK 3 applications run on the Fotone engine unchanged.
   The 4.1 library paints pages into its own GTK 3 widget and maps the older API (web contexts,
-  JavaScript results, website data flags) onto the engine's.
+  JavaScript results, website data flags) onto the engine's. The 6.0 library hosts
+  `libfotone-webview-gtk4`, a GTK 4 build of `SitWebView` from the same sources with the SIT names
+  turned back into GTK ones (`tools/gtk-flavour.sh`, table from `-Dsit-names`), so a GTK 4
+  application never loads SIT. The 6.0 libraries and `libfotone-webview-gtk4` install into
+  `lib/fotone-proxy`.
 - `bump/`: `zig build bump` moves `upstream/` to the newest stable WPE WebKit release
   (`FOTONE_BUMP_TO` picks a given one); `zig build engine` then shows which patches still apply.
 - `compat/`: `fotone-compat` and `fotone-compat3`, which report the symbols, types, properties,

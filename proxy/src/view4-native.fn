@@ -18,14 +18,14 @@ fn proxyHostSymbol(name *const u8) *void {
 }
 
 extern c fn proxyCSSName(klass *void, name *const u8) void
-as sit_widget_class_set_css_name
+as gtk_widget_class_set_css_name
 extern c fn proxyExpandX(widget *void, enabled i32) void
-    as sit_widget_set_hexpand
+    as gtk_widget_set_hexpand
 extern c fn proxyExpandY(widget *void, enabled i32) void
-    as sit_widget_set_vexpand
+    as gtk_widget_set_vexpand
 extern c fn proxyWidgetParent(child *void, parent *void) void
-as sit_widget_set_parent
-extern c fn proxyWidgetUnparent(child *void) void as sit_widget_unparent
+as gtk_widget_set_parent
+extern c fn proxyWidgetUnparent(child *void) void as gtk_widget_unparent
 extern c fn proxyParentClass(klass *void) *void as g_type_class_peek_parent
 extern c fn proxyInstanceIsA(object *void, kind usize) i32
 as g_type_check_instance_is_a
@@ -50,7 +50,7 @@ fn proxyBinLayout() usize {
     // SAFETY: this symbol is used only by the active GTK4 proxy.
     unsafe {
         const address = proxyHostSymbol(cString(
-            "sit_bin_layout_get_type"))
+            "gtk_bin_layout_get_type"))
         const call = pointerCast<extern c fn(
 
         ) usize>(address)
@@ -62,7 +62,7 @@ fn proxyLayoutType(klass *void, kind usize) void {
     // SAFETY: this symbol is used only by the active GTK4 proxy.
     unsafe {
         const address = proxyHostSymbol(cString(
-            "sit_widget_class_set_layout_manager_type"))
+            "gtk_widget_class_set_layout_manager_type"))
         const call = pointerCast<extern c fn(
             *void, usize
         ) void>(address)
@@ -74,7 +74,7 @@ fn proxyFirstChild(widget *void) *void {
     // SAFETY: this symbol is used only by the active GTK4 proxy.
     unsafe {
         const address = proxyHostSymbol(cString(
-            "sit_widget_get_first_child"))
+            "gtk_widget_get_first_child"))
         const call = pointerCast<extern c fn(
             *void
         ) *void>(address)
@@ -86,7 +86,7 @@ fn proxyGrabFocus(widget *void) i32 {
     // SAFETY: this symbol is used only by the active GTK4 proxy.
     unsafe {
         const address = proxyHostSymbol(cString(
-            "sit_widget_grab_focus"))
+            "gtk_widget_grab_focus"))
         const call = pointerCast<extern c fn(
             *void
         ) i32>(address)
@@ -98,7 +98,7 @@ fn proxyFocusable(widget *void, enabled i32) void {
     // SAFETY: this symbol is used only by the active GTK4 proxy.
     unsafe {
         const address = proxyHostSymbol(cString(
-            "sit_widget_set_focusable"))
+            "gtk_widget_set_focusable"))
         const call = pointerCast<extern c fn(
             *void, i32
         ) void>(address)

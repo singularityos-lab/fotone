@@ -173,13 +173,13 @@ extern c fn InitializeProxy() void as fotone_proxy_initialize {
     discard fileChooserType()
 }
 
-extern c fn toolkitWidgetType() usize as sit_widget_get_type
-extern c fn toolkitFilterType() usize as sit_file_filter_get_type
-extern c fn toolkitNewFilter() *void as sit_file_filter_new
+extern c fn toolkitWidgetType() usize as gtk_widget_get_type
+extern c fn toolkitFilterType() usize as gtk_file_filter_get_type
+extern c fn toolkitNewFilter() *void as gtk_file_filter_new
 extern c fn toolkitAddMime(filter *void, mime *const u8)
-void as sit_file_filter_add_mime_type
-extern c fn toolkitPrintSettingsType() usize as sit_print_settings_get_type
-extern c fn toolkitPageSetupType() usize as sit_page_setup_get_type
+void as gtk_file_filter_add_mime_type
+extern c fn toolkitPrintSettingsType() usize as gtk_print_settings_get_type
+extern c fn toolkitPageSetupType() usize as gtk_page_setup_get_type
 
 /// Return the widget type of the toolkit this proxy links.
 /// SAFETY: the toolkit type initializer returns a stable native type ID.

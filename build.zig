@@ -101,10 +101,14 @@ fn platformModule(b: *std.Build, root: ?[]const u8, target: std.Build.ResolvedTa
 }
 
 fn webviewModule(b: *std.Build, root: ?[]const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, src: []const u8, out: []const u8, ocdm: *std.Build.Step.Compile) *std.Build.Module {
+    return toolkitModule(b, root, target, optimize, src, out, ocdm, b.path("webview"), "sit-1");
+}
+
+fn toolkitModule(b: *std.Build, root: ?[]const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, src: []const u8, out: []const u8, ocdm: *std.Build.Step.Compile, webview: std.Build.LazyPath, toolkit: []const u8) *std.Build.Module {
     const mod = platformModule(b, root, target, optimize, src, out, ocdm);
     mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ out, "stage", "usr", "local", "include", "wpe-webkit-2.0" }) });
-    mod.addIncludePath(b.path("webview"));
-    mod.linkSystemLibrary("sit-1", .{});
+    mod.addIncludePath(webview);
+    mod.linkSystemLibrary(toolkit, .{});
     mod.linkSystemLibrary("libsoup-3.0", .{});
     mod.linkSystemLibrary("libsecret-1", .{});
     return mod;
@@ -228,14 +232,26 @@ fn foundationLibrary(
     sources: []const []const u8,
     hidden: bool,
 ) struct { *std.Build.Step.Run, std.Build.LazyPath } {
-    const script = "tools/foundation-library.sh";
-    const run = b.addSystemCommand(&.{ b.pathFromRoot(script), compiler });
-    run.addFileInput(b.path(script));
-    run.addDirectoryArg(b.path(project));
+    const run = foundationRun(b, compiler, target, cross, b.path(project), hidden);
     for ([_][]const u8{ "foundation.package", "foundation.lock" }) |file|
         run.addFileInput(b.path(b.pathJoin(&.{ project, file })));
     for (sources) |file|
         run.addFileInput(b.path(b.pathJoin(&.{ project, file })));
+    return .{ run, run.addOutputDirectoryArg(name) };
+}
+
+fn foundationRun(
+    b: *std.Build,
+    compiler: []const u8,
+    target: std.Build.ResolvedTarget,
+    cross: Cross,
+    project: std.Build.LazyPath,
+    hidden: bool,
+) *std.Build.Step.Run {
+    const script = "tools/foundation-library.sh";
+    const run = b.addSystemCommand(&.{ b.pathFromRoot(script), compiler });
+    run.addFileInput(b.path(script));
+    run.addDirectoryArg(project);
     if (cross.sysroot != null) {
         cross.autotools(b, run, cross.foundation_clang);
     } else if (!target.query.isNative()) {
@@ -243,7 +259,47 @@ fn foundationLibrary(
         run.setEnvironmentVariable("CC", b.fmt("{s} cc -target {s}", .{ b.graph.zig_exe, triple }));
     }
     if (hidden) run.setEnvironmentVariable("FOTONE_NATIVE_CFLAGS", "-fvisibility=hidden");
-    return .{ run, run.addOutputDirectoryArg(name) };
+    return run;
+}
+
+fn gtkFlavour(b: *std.Build, names: []const u8, project: []const u8, sources: []const []const u8) std.Build.LazyPath {
+    const script = "tools/gtk-flavour.sh";
+    const run = b.addSystemCommand(&.{ "sh", b.pathFromRoot(script) });
+    run.addFileInput(b.path(script));
+    run.addFileArg(.{ .cwd_relative = names });
+    run.addDirectoryArg(b.path(project));
+    for ([_][]const u8{ "foundation.package", "foundation.lock" }) |file|
+        run.addFileInput(b.path(b.pathJoin(&.{ project, file })));
+    for (sources) |file|
+        run.addFileInput(b.path(b.pathJoin(&.{ project, file })));
+    return run.addOutputDirectoryArg(std.fs.path.basename(project));
+}
+
+fn gtkLibrary(
+    b: *std.Build,
+    compiler: []const u8,
+    target: std.Build.ResolvedTarget,
+    cross: Cross,
+    names: []const u8,
+    project: []const u8,
+    name: []const u8,
+    sources: []const []const u8,
+    hidden: bool,
+) struct { std.Build.LazyPath, std.Build.LazyPath } {
+    const root = gtkFlavour(b, names, project, sources);
+    return .{ root, foundationRun(b, compiler, target, cross, root, hidden).addOutputDirectoryArg(name) };
+}
+
+fn sitNames(b: *std.Build, cross: Cross) []const u8 {
+    const prefix = if (cross.sysroot) |root| b.pathJoin(&.{ root, "usr" }) else prefix: {
+        var code: u8 = undefined;
+        const found = b.runAllowFail(&.{ "pkg-config", "--variable=prefix", "sit-1" }, &code, .ignore) catch "/usr";
+        break :prefix std.mem.trim(u8, found, " \n");
+    };
+    const table = b.pathJoin(&.{ prefix, "share", "sit-1", "migrate", "names.tsv" });
+    std.Io.Dir.accessAbsolute(b.graph.io, table, .{}) catch
+        return b.pathJoin(&.{ prefix, "include", "sit-1", "compat", "gtk", "gtksitcompat.h" });
+    return table;
 }
 
 fn foundationObject(b: *std.Build, archive: std.Build.LazyPath, name: []const u8) std.Build.LazyPath {
@@ -255,9 +311,9 @@ fn foundationObject(b: *std.Build, archive: std.Build.LazyPath, name: []const u8
     return extract.addOutputFileArg(name);
 }
 
-fn linkWebviewFoundation(b: *std.Build, mod: *std.Build.Module, output: std.Build.LazyPath, assets: std.Build.LazyPath) void {
+fn linkWebviewFoundation(b: *std.Build, mod: *std.Build.Module, webview: std.Build.LazyPath, output: std.Build.LazyPath, assets: std.Build.LazyPath) void {
     mod.addIncludePath(output.path(b, "include"));
-    mod.addCSourceFile(.{ .file = b.path("webview/tests/native-layout.c"), .flags = &.{ "-std=c23", "-fvisibility=hidden" } });
+    mod.addCSourceFile(.{ .file = webview.path(b, "tests/native-layout.c"), .flags = &.{ "-std=c23", "-fvisibility=hidden" } });
     mod.addObjectFile(output.path(b, "lib/libfotone_webview.a"));
     mod.addObjectFile(assets);
     mod.linkSystemLibrary("m", .{ .use_pkg_config = .no });
@@ -558,7 +614,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_platform.step);
     b.step("platform", "install the WPE platform library").dependOn(&install_platform.step);
 
-    const native_webview, const webview_output = foundationLibrary(b, foundation, target, cross, "webview", "foundation-webview", &.{
+    const webview_sources = [_][]const u8{
         "src/a11y.fn", "src/accent.fn", "src/authenticator.fn", "src/contact-store.fn", "src/contact-menu.fn", "src/contacts.fn", "src/context-menu.fn", "src/desktop.fn", "src/display-bindings.fn", "src/extension-bootstrap.fn", "src/extension-content.fn", "src/extension-json.fn", "src/extension-manifest.fn", "src/extension-messaging.fn", "src/extension-registry.fn", "src/extension-resource.fn", "src/extension-rules.fn", "src/extension-storage.fn", "src/form.fn", "src/frames.fn", "src/http-auth.fn", "src/input.fn", "src/lifecycle.fn",
         "src/devtools.fn", "src/devtools-frontend.fn", "src/devtools-host.fn", "src/devtools-transport.fn", "src/devtools-ui.fn", "src/devtools-window.fn",
         "src/memory.fn", "src/native.fn", "src/notification.fn", "src/option-menu.fn",
@@ -566,7 +622,9 @@ pub fn build(b: *std.Build) void {
         "src/permissions.fn", "src/permission-portal.fn", "src/permission-request.fn",
         "src/rule-action.fn", "src/rule-converter.fn", "src/rule-json.fn", "src/rule-pattern.fn", "src/rule-resources.fn", "src/rule-store.fn", "src/rule-trigger.fn", "src/script-dialog.fn", "src/proc.fn", "src/web-events.fn", "src/window.fn",
         "src/services.fn", "src/nearby.fn", "src/settings.fn", "src/sites.fn", "src/site-table.fn", "src/site-webkit.fn", "src/translate.fn", "src/translation-transport.fn", "src/widevine-archive.fn", "src/widevine-consent.fn", "src/widevine-offer.fn", "src/widevine-package.fn", "src/widevine-transport.fn", "src/widget-api.fn", "src/widget-attach.fn", "src/widget-lifecycle.fn", "src/widget-native.fn", "src/sit-view.fn", "src/sit-public.fn",
-    }, false);
+    };
+    const webview_native = [_][]const u8{ "sitwebview.h", "webview.h", "tests/native-layout.c" };
+    const native_webview, const webview_output = foundationLibrary(b, foundation, target, cross, "webview", "foundation-webview", &webview_sources, false);
     const assets_script = "tools/devtools-assets.sh";
     const native_assets = b.addSystemCommand(&.{ b.pathFromRoot(assets_script), foundation });
     native_assets.addFileInput(b.path(assets_script));
@@ -589,24 +647,28 @@ pub fn build(b: *std.Build) void {
     foundation_webview.dependOn(&native_webview.step);
     foundation_webview.dependOn(&native_assets.step);
 
-    const native_webapp, const webapp_output = foundationLibrary(b, foundation, target, cross, "webview-app", "foundation-webapp", &.{ "src/app.fn", "src/icon.fn", "src/install.fn", "src/view.fn" }, false);
+    const webapp_sources = [_][]const u8{ "src/app.fn", "src/icon.fn", "src/install.fn", "src/view.fn" };
+    const native_webapp, const webapp_output = foundationLibrary(b, foundation, target, cross, "webview-app", "foundation-webapp", &webapp_sources, false);
     const webapp_archive = webapp_output.path(b, "lib/libfotone_webapp.a");
     b.step("foundation-webapp", "build the Foundation web app archive").dependOn(&native_webapp.step);
 
-    const native_files, const files_output = foundationLibrary(b, foundation, target, cross, "webview-files", "foundation-files", &.{ "src/bridge.fn", "src/chooser.fn", "src/consent.fn", "src/decoder.fn", "src/dialog.fn", "src/dispatch.fn", "src/entries.fn", "src/filters.fn", "src/grant-table.fn", "src/grants.fn", "src/io.fn", "src/lifecycle.fn", "src/picker.fn" }, true);
+    const files_sources = [_][]const u8{ "src/bridge.fn", "src/chooser.fn", "src/consent.fn", "src/decoder.fn", "src/dialog.fn", "src/dispatch.fn", "src/entries.fn", "src/filters.fn", "src/grant-table.fn", "src/grants.fn", "src/io.fn", "src/lifecycle.fn", "src/picker.fn" };
+    const native_files, const files_output = foundationLibrary(b, foundation, target, cross, "webview-files", "foundation-files", &files_sources, true);
     const files_archive = files_output.path(b, "lib/libfotone_files.a");
     b.step("foundation-files", "build the Foundation file permissions archive").dependOn(&native_files.step);
 
-    const native_im, const im_output = foundationLibrary(b, foundation, target, cross, "webview-im", "foundation-im", &.{ "src/context.fn", "src/lifecycle.fn", "src/native.fn", "src/signals.fn", "src/text.fn", "src/type.fn" }, true);
+    const im_sources = [_][]const u8{ "src/context.fn", "src/lifecycle.fn", "src/native.fn", "src/signals.fn", "src/text.fn", "src/type.fn" };
+    const native_im, const im_output = foundationLibrary(b, foundation, target, cross, "webview-im", "foundation-im", &im_sources, true);
     const im_archive = im_output.path(b, "lib/libfotone_im.a");
     b.step("foundation-im", "build the Foundation input method archive").dependOn(&native_im.step);
 
-    const native_print, const print_output = foundationLibrary(b, foundation, target, cross, "webview-print", "foundation-print", &.{ "src/job.fn", "src/print.fn" }, true);
+    const print_sources = [_][]const u8{ "src/job.fn", "src/print.fn" };
+    const native_print, const print_output = foundationLibrary(b, foundation, target, cross, "webview-print", "foundation-print", &print_sources, true);
     const print_archive = print_output.path(b, "lib/libfotone_print.a");
     b.step("foundation-print", "build the Foundation print archive").dependOn(&native_print.step);
 
     const webview_mod = webviewModule(b, null, target, optimize, src, out, ocdm);
-    linkWebviewFoundation(b, webview_mod, webview_output, devtools_assets);
+    linkWebviewFoundation(b, webview_mod, b.path("webview"), webview_output, devtools_assets);
     webview_mod.addObjectFile(webapp_archive);
     webview_mod.addObjectFile(files_archive);
     webview_mod.addObjectFile(im_archive);
@@ -704,12 +766,37 @@ pub fn build(b: *std.Build) void {
         "proxy/gtk4", "foundation-proxy-gtk4", &.{"src/api.fn"}, false);
     const proxy4_object = foundationObject(b,
         proxy4_entries.path(b, "lib/libfotone_proxy_gtk4.a"), "fotone-proxy-gtk4.o");
-    const proxy_mod = webviewModule(b, null, target, optimize, src, out, ocdm);
+    const sit_names = b.option([]const u8, "sit-names", "SIT name table (names.tsv or gtksitcompat.h) used to build the GTK 4 web view") orelse sitNames(b, cross);
+    const gtk_webview_root, const gtk_webview_output = gtkLibrary(b, foundation, target, cross, sit_names, "webview", "foundation-webview-gtk4", &(webview_sources ++ webview_native), false);
+    _, const gtk_webapp_output = gtkLibrary(b, foundation, target, cross, sit_names, "webview-app", "foundation-webapp-gtk4", &webapp_sources, false);
+    _, const gtk_files_output = gtkLibrary(b, foundation, target, cross, sit_names, "webview-files", "foundation-files-gtk4", &files_sources, true);
+    _, const gtk_im_output = gtkLibrary(b, foundation, target, cross, sit_names, "webview-im", "foundation-im-gtk4", &im_sources, true);
+    _, const gtk_print_output = gtkLibrary(b, foundation, target, cross, sit_names, "webview-print", "foundation-print-gtk4", &print_sources, true);
+    const gtk_print_archive = gtk_print_output.path(b, "lib/libfotone_print.a");
+    const gtk_webview_mod = toolkitModule(b, null, target, optimize, src, out, ocdm, gtk_webview_root, "gtk4");
+    linkWebviewFoundation(b, gtk_webview_mod, gtk_webview_root, gtk_webview_output, devtools_assets);
+    gtk_webview_mod.addObjectFile(gtk_webapp_output.path(b, "lib/libfotone_webapp.a"));
+    gtk_webview_mod.addObjectFile(gtk_files_output.path(b, "lib/libfotone_files.a"));
+    gtk_webview_mod.addObjectFile(gtk_im_output.path(b, "lib/libfotone_im.a"));
+    gtk_webview_mod.addObjectFile(gtk_print_archive);
+    gtk_webview_mod.linkLibrary(platform);
+    const gtk_webview = b.addLibrary(.{
+        .name = "fotone-webview-gtk4",
+        .linkage = .dynamic,
+        .version = .{ .major = 0, .minor = 1, .patch = 0 },
+        .root_module = gtk_webview_mod,
+        .use_llvm = true,
+    });
+    gtk_webview.setVersionScript(b.path("webview/sitwebview.map"));
+    gtk_webview.forceUndefinedSymbol("sit_web_view_get_type");
+    const install_gtk_webview = b.addInstallArtifact(gtk_webview, .{ .dest_dir = .{ .override = .{ .custom = "lib/fotone-proxy" } } });
+
+    const proxy_mod = toolkitModule(b, null, target, optimize, src, out, ocdm, gtk_webview_root, "gtk4");
     linkProxyEntrypoints(b, proxy_mod, proxy4_object);
-    proxy_mod.addLibraryPath(webview.getEmittedBin().dirname());
-    proxy_mod.linkSystemLibrary("sitwebview", .{ .use_pkg_config = .no, .needed = true });
+    proxy_mod.addLibraryPath(gtk_webview.getEmittedBin().dirname());
+    proxy_mod.linkSystemLibrary("fotone-webview-gtk4", .{ .use_pkg_config = .no, .needed = true });
     proxy_mod.addObjectFile(proxy_archive);
-    proxy_mod.addObjectFile(print_archive);
+    proxy_mod.addObjectFile(gtk_print_archive);
     proxy_mod.linkLibrary(platform);
     const proxy = b.addLibrary(.{
         .name = "webkitgtk-6.0",
@@ -721,9 +808,9 @@ pub fn build(b: *std.Build) void {
     proxy.setVersionScript(b.path("proxy/symbols.map"));
     proxy_mod.linkSystemLibrary("WPEWebKit-2.0", .{ .use_pkg_config = .no, .needed = true });
     const install_proxy = b.step("proxy", "install the WebKitGTK compatibility libraries");
-    for ([_]*std.Build.Step{ &install_ocdm.step, &install_platform.step, &install_webview.step }) |dependency|
+    for ([_]*std.Build.Step{ &install_ocdm.step, &install_platform.step, &install_gtk_webview.step }) |dependency|
         install_proxy.dependOn(dependency);
-    const install_proxy_library = b.addInstallArtifact(proxy, .{});
+    const install_proxy_library = b.addInstallArtifact(proxy, .{ .dest_dir = .{ .override = .{ .custom = "lib/fotone-proxy" } } });
     for ([_]*std.Build.Step{ b.getInstallStep(), install_proxy }) |step|
         step.dependOn(&install_proxy_library.step);
 
@@ -738,7 +825,7 @@ pub fn build(b: *std.Build) void {
         .root_module = jsc_mod,
         .use_llvm = true,
     });
-    const install_jsc_library = b.addInstallArtifact(jsc, .{});
+    const install_jsc_library = b.addInstallArtifact(jsc, .{ .dest_dir = .{ .override = .{ .custom = "lib/fotone-proxy" } } });
     for ([_]*std.Build.Step{ b.getInstallStep(), install_proxy }) |step|
         step.dependOn(&install_jsc_library.step);
 
@@ -757,7 +844,7 @@ pub fn build(b: *std.Build) void {
         "src/flags.fn", "src/properties.fn", "src/context-signals.fn",
     }, false)[1].path(b, "lib/libfotone_proxy_legacy.a") else undefined;
     if (gtk3) {
-        const proxy3_mod = proxy3Module(b, null, target, optimize, out, platform, proxy_archive, print_archive, legacy_archive, proxy3_object.?);
+        const proxy3_mod = proxy3Module(b, null, target, optimize, out, platform, proxy_archive, gtk_print_archive, legacy_archive, proxy3_object.?);
         const proxy3 = b.addLibrary(.{
             .name = "webkit2gtk-4.1",
             .linkage = .dynamic,
@@ -783,7 +870,7 @@ pub fn build(b: *std.Build) void {
     }
 
     for ([_]struct { name: []const u8, gtk: []const u8, gtk3: bool }{
-        .{ .name = "fotone-compat", .gtk = "sit-1", .gtk3 = false },
+        .{ .name = "fotone-compat", .gtk = "gtk4", .gtk3 = false },
         .{ .name = "fotone-compat3", .gtk = "gtk+-3.0", .gtk3 = true },
     }) |v| {
         if (v.gtk3 and !gtk3) continue;
@@ -863,20 +950,20 @@ pub fn build(b: *std.Build) void {
     const t = b.addTest(.{ .root_module = platformModule(b, "platform/fotone.zig", target, optimize, src, out, ocdm), .use_llvm = true });
     t.root_module.addObjectFile(platform_archive);
     const wt_mod = webviewModule(b, "webview/tests.zig", target, optimize, src, out, ocdm);
-    linkWebviewFoundation(b, wt_mod, webview_output, devtools_assets);
+    linkWebviewFoundation(b, wt_mod, b.path("webview"), webview_output, devtools_assets);
     wt_mod.addObjectFile(webapp_archive);
     wt_mod.addObjectFile(files_archive);
     wt_mod.addObjectFile(im_archive);
     wt_mod.addObjectFile(print_archive);
     wt_mod.linkLibrary(platform);
     const wt = b.addTest(.{ .root_module = wt_mod, .use_llvm = true });
-    const pt_mod = webviewModule(b, "proxy/tests.zig", target, optimize, src, out, ocdm);
+    const pt_mod = toolkitModule(b, "proxy/tests.zig", target, optimize, src, out, ocdm, gtk_webview_root, "gtk4");
     pt_mod.addIncludePath(b.path("proxy"));
     pt_mod.addImport("engine", engine_mod);
-    pt_mod.addLibraryPath(webview.getEmittedBin().dirname());
-    pt_mod.linkSystemLibrary("sitwebview", .{ .use_pkg_config = .no, .needed = true });
+    pt_mod.addLibraryPath(gtk_webview.getEmittedBin().dirname());
+    pt_mod.linkSystemLibrary("fotone-webview-gtk4", .{ .use_pkg_config = .no, .needed = true });
     pt_mod.addObjectFile(proxy_archive);
-    pt_mod.addObjectFile(print_archive);
+    pt_mod.addObjectFile(gtk_print_archive);
     linkProxyEntrypoints(b, pt_mod, proxy4_object);
     pt_mod.linkLibrary(platform);
     pt_mod.addOptions("options", flavor(b, false));
@@ -887,7 +974,7 @@ pub fn build(b: *std.Build) void {
     test_proxy.dependOn(&run_proxy.step);
     if (gtk3) {
         const pt3_mod = proxy3Module(b, "proxy/tests.zig", target, optimize, out,
-            platform, proxy_archive, print_archive, legacy_archive, proxy3_object.?);
+            platform, proxy_archive, gtk_print_archive, legacy_archive, proxy3_object.?);
         pt3_mod.addImport("engine", engine_mod);
         pt3_mod.addOptions("options", flavor(b, true));
         const pt3 = b.addTest(.{ .root_module = pt3_mod, .use_llvm = true });
