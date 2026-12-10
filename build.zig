@@ -615,7 +615,7 @@ pub fn build(b: *std.Build) void {
     b.step("platform", "install the WPE platform library").dependOn(&install_platform.step);
 
     const webview_sources = [_][]const u8{
-        "src/a11y.fn", "src/accent.fn", "src/authenticator.fn", "src/contact-store.fn", "src/contact-menu.fn", "src/contacts.fn", "src/context-menu.fn", "src/desktop.fn", "src/display-bindings.fn", "src/extension-bootstrap.fn", "src/extension-content.fn", "src/extension-json.fn", "src/extension-manifest.fn", "src/extension-messaging.fn", "src/extension-registry.fn", "src/extension-resource.fn", "src/extension-rules.fn", "src/extension-storage.fn", "src/form.fn", "src/frames.fn", "src/http-auth.fn", "src/input.fn", "src/lifecycle.fn",
+        "src/a11y.fn", "src/accent.fn", "src/authenticator.fn", "src/contact-store.fn", "src/contact-menu.fn", "src/contacts.fn", "src/context-menu.fn", "src/desktop.fn", "src/display-bindings.fn", "src/extension-bootstrap.fn", "src/extension-content.fn", "src/extension-host.fn", "src/extension-json.fn", "src/extension-manifest.fn", "src/extension-messaging.fn", "src/extension-registry.fn", "src/extension-resource.fn", "src/extension-rules.fn", "src/extension-storage.fn", "src/extension-tabs.fn", "src/form.fn", "src/frames.fn", "src/http-auth.fn", "src/input.fn", "src/lifecycle.fn",
         "src/devtools.fn", "src/devtools-frontend.fn", "src/devtools-host.fn", "src/devtools-transport.fn", "src/devtools-ui.fn", "src/devtools-window.fn",
         "src/memory.fn", "src/native.fn", "src/notification.fn", "src/option-menu.fn",
         "src/passwords.fn", "src/password-store.fn", "src/password-webkit.fn",

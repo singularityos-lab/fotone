@@ -65,7 +65,7 @@ fn extensionTabAt(index usize) *ExtensionTab {
 
 fn noTab() *ExtensionTab {
     // SAFETY: a null tab is only compared, never dereferenced.
-    unsafe { return noTab() }
+    unsafe { return null<*ExtensionTab>() }
 }
 
 fn releaseRule(buffer *void) void {
@@ -341,6 +341,7 @@ void as fotone_extension_tab_gone {
 extern c fn TrackExtensionTab(widget *void, page *void, manager *void)
 void as fotone_extension_tab_track {
     if !isNull(extensionTabByWidget(widget)) return
+    ServeExtensionsIn(page)
     // SAFETY: the weak references remove the entry before it dangles.
     unsafe {
         const state = extensionTabs()

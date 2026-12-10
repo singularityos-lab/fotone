@@ -108,21 +108,80 @@ fn extensionCatalog(root *const u8, &fields json.Object) *void {
     }
 }
 
-fn extensionWorkerPath(&background json.Object) *void {
-    // SAFETY: the buffer owns a copy of the decoded manifest string.
+fn extensionWorkerLine(out *void, name String) bool {
+    const line = newRuleBuffer()
+    ruleAppend(line, name)
+    // SAFETY: line owns the copied path bytes until it is released here.
     unsafe {
-        match stringField(&background, "service_worker") {
-            Some(name): {
-                const out = newRuleBuffer()
-                ruleAppend(out, name)
-                const length = (*pointerCast<*RuleBuffer>(out)).Length
-                if ExtensionPathSafe(storageData(out), length) return out
-                ReleaseRuleBuffer(out)
-            }
-            None: {}
+        const length = (*pointerCast<*RuleBuffer>(line)).Length
+        const safe = ExtensionPathSafe(storageData(line), length) &&
+            !text.Contains(name, "\n")
+        if safe {
+            if (*pointerCast<*RuleBuffer>(out)).Length > 0 { ruleByte(out, 10) }
+            ruleAppend(out, name)
         }
-        return null<*void>()
+        ReleaseRuleBuffer(line)
+        return safe
     }
+}
+
+fn extensionWorkerScripts(&background json.Object) *void {
+    const out = newRuleBuffer()
+    var scripts = match arrayField(&background, "scripts") {
+        Some(found): found
+        None: json.NewArray()
+    }
+    while scripts.Len() > 0 {
+        const entry = match scripts.PopFront() {
+            Some(found): found
+            None: { break }
+        }
+        match entry {
+            Text(name): {
+                if !extensionWorkerLine(out, name) {
+                    releaseRule(out)
+                    return noBuffer()
+                }
+            }
+            _: {}
+        }
+    }
+    // SAFETY: out is a live GString owned by this function.
+    unsafe {
+        if (*pointerCast<*RuleBuffer>(out)).Length > 0 return out
+    }
+    releaseRule(out)
+    noBuffer()
+}
+
+fn noBuffer() *void {
+    // SAFETY: a null buffer means the manifest declares no background.
+    unsafe { return null<*void>() }
+}
+
+/// Read the background of a manifest as newline-separated resource paths.
+/// A single path ending in .html or .htm names a Manifest V2 page.
+fn extensionWorkerPath(&background json.Object) *void {
+    match stringField(&background, "service_worker") {
+        Some(name): {
+            const out = newRuleBuffer()
+            if extensionWorkerLine(out, name) return out
+            releaseRule(out)
+            return noBuffer()
+        }
+        None: {}
+    }
+    const scripts = extensionWorkerScripts(&background)
+    if !isNull(scripts) return scripts
+    match stringField(&background, "page") {
+        Some(name): {
+            const out = newRuleBuffer()
+            if extensionWorkerLine(out, name) return out
+            releaseRule(out)
+        }
+        None: {}
+    }
+    noBuffer()
 }
 
 fn extensionWorkerModule(&background json.Object) bool {
@@ -135,14 +194,14 @@ fn extensionWorkerModule(&background json.Object) bool {
 fn validExtensionVersion(&fields json.Object) bool {
     match fields.Take("manifest_version") {
         Some(value): match value {
-            Number(number): text.Equal(number, "3")
+            Number(number): text.Equal(number, "3") || text.Equal(number, "2")
             _: false
         }
         None: false
     }
 }
 
-/// Read the loader metadata from a Manifest V3 document.
+/// Read the loader metadata from a Manifest V2 or V3 document.
 /// SAFETY: root and result are live; result owns any returned GStrings.
 extern c fn ReadExtensionManifest(
     source String,

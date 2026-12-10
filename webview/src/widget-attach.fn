@@ -341,8 +341,10 @@ extern c fn AttachWidget(
         const manager = eventManager(page)
         if !isNull(manager) {
             TrackRuleManager(manager)
-            TrackExtensionManager(manager)
-            TrackExtensionTab(widget, page, manager)
+            if !attachEphemeral(page) {
+                TrackExtensionManager(manager)
+                TrackExtensionTab(widget, page, manager)
+            }
         }
         if inspector { DevtoolsApply(page) }
         widgetStore(page, cString("fotone-widget"), widget)
@@ -351,5 +353,19 @@ extern c fn AttachWidget(
         widgetBindToplevel(top, widget)
         if transparent != 0 { WindowBackground(page, widget, true) }
         TrackLifecycle(widget, life)
+    }
+}
+
+extern c fn attachSession(page *void) *void
+as webkit_web_view_get_network_session
+extern c fn attachSessionEphemeral(session *void) bool
+as webkit_network_session_is_ephemeral
+
+fn attachEphemeral(page *void) bool {
+    // SAFETY: the page is live while it is being attached.
+    unsafe {
+        const session = attachSession(page)
+        if isNull(session) return false
+        return attachSessionEphemeral(session)
     }
 }

@@ -1,5 +1,7 @@
 package fotone.webview
 
+import std.text as text
+
 /// Files and generated worker page served for one installed extension.
 struct ExtensionResource {
     /// Owned absolute extension directory.
@@ -87,6 +89,57 @@ bool as fotone_extension_path_safe {
     }
 }
 
+fn extensionPageFile(path String) bool {
+    text.EndsWith(path, ".html") || text.EndsWith(path, ".htm")
+}
+
+fn extensionPageBase(path String) String {
+    var cut u64 = 0
+    var index u64 = 0
+    const length = text.ByteLen(path)
+    while index < length {
+        const byte = text.ByteAt(path, index) else { break }
+        if byte == 47 { cut = index + 1 }
+        index += 1
+    }
+    const folder = text.Slice(path, 0, cut) else { return "/" }
+    "/" + folder
+}
+
+/// Build the page that runs an extension background, or return null.
+fn extensionBackgroundPage(root String, paths String, module bool) *void {
+    const page = newRuleBuffer()
+    ruleAppend(page, "<!doctype html><meta charset=\"utf-8\">")
+    if extensionPageFile(paths) {
+        ruleAppend(page, "<base href=\"" + extensionPageBase(paths) + "\">")
+        // SAFETY: GLib returns an owned copy of the page file.
+        unsafe {
+            var data = DevtoolsText { Data = null<*u8>() }
+            var size usize = 0
+            const full = copyNativeBuffer(root + "/" + paths)
+            const ok = devtoolsRead(pointerCast<*const u8>(full), &data, &size,
+                null<*void>())
+            nativeFree(pointerCast<*void>(full))
+            if ok == 0 {
+                ReleaseRuleBuffer(page)
+                return null<*void>()
+            }
+            ruleAppend(page, copyNativeText(data.Data, size))
+            nativeFree(pointerCast<*void>(data.Data))
+        }
+        return page
+    }
+    var rest = text.Copy(paths)
+    while !text.IsEmpty(rest) {
+        const line = extensionRuleLine(rest)
+        rest = text.Copy(line.Rest)
+        ruleAppend(page, "<script src=\"/" + line.Name + "\"")
+        if module { ruleAppend(page, " type=\"module\"") }
+        ruleAppend(page, "></script>")
+    }
+    page
+}
+
 fn extensionWorkerPage(request *void, resource *ExtensionResource) void {
     // SAFETY: the worker is an owned GString and serves a generated page.
     unsafe {
@@ -95,13 +148,15 @@ fn extensionWorkerPage(request *void, resource *ExtensionResource) void {
             devtoolsNotFound(request)
             return
         }
-        const page = newRuleBuffer()
-        ruleRaw(page, cString("<!doctype html><meta charset=\"utf-8\">"))
-        ruleRaw(page, cString("<script src=\"/"))
-        ruleCopy(page, worker)
-        ruleByte(page, 34)
-        if (*resource).Module { ruleRaw(page, cString(" type=\"module\"")) }
-        ruleRaw(page, cString("></script>"))
+        const buffer = pointerCast<*RuleBuffer>(worker)
+        const paths = copyNativeText((*buffer).Data, (*buffer).Length)
+        const root = copyNativeText((*resource).Root,
+            devtoolsLength((*resource).Root))
+        const page = extensionBackgroundPage(root, paths, (*resource).Module)
+        if isNull(page) {
+            devtoolsNotFound(request)
+            return
+        }
         const length = (*pointerCast<*RuleBuffer>(page)).Length
         const signed = i64.From(length) else {
             ReleaseRuleBuffer(page)
@@ -249,6 +304,29 @@ fn extensionResourceTable(create bool) *void {
             permissionSetData(kind, key, table)
         }
         return table
+    }
+}
+
+extern c fn extensionPageContext(page *void) *void
+as webkit_web_view_get_context
+
+/// Serve extension resources in the web context of one more page.
+fn ServeExtensionsIn(page *void) void {
+    // SAFETY: the page and its context are live GObjects on the UI thread.
+    unsafe {
+        if isNull(page) return
+        const context = extensionPageContext(page)
+        if isNull(context) || context == extensionDefaultContext() return
+        const marker = cString("fotone-extension-scheme")
+        if !isNull(nativeObjectData(context, marker)) return
+        const table = extensionResourceTable(true)
+        const scheme = cString("fotone-extension")
+        extensionRegisterScheme(context, scheme, ServeExtensionResource,
+            table, null<*void>())
+        const security = extensionSecurity(context)
+        extensionSecure(security, scheme)
+        extensionCors(security, scheme)
+        widgetStore(context, marker, table)
     }
 }
 
