@@ -22,7 +22,7 @@ struct SitExtensionHost {
     Data *void
 }
 
-extern c fn hostPNG(texture *void) *void as gdk_texture_save_to_png_bytes
+extern c fn hostPNG(texture *void) *void as sit_texture_save_to_png_bytes
 extern c fn hostBase64(data *const u8, size usize) *u8 as g_base64_encode
 extern c fn hostFontMap() *void as pango_cairo_font_map_get_default
 /// Out slot for a C array returned through a pointer argument.
