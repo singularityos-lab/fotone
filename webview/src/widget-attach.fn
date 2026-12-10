@@ -342,6 +342,7 @@ extern c fn AttachWidget(
         if !isNull(manager) {
             TrackRuleManager(manager)
             TrackExtensionManager(manager)
+            TrackExtensionTab(widget, page, manager)
         }
         if inspector { DevtoolsApply(page) }
         widgetStore(page, cString("fotone-widget"), widget)

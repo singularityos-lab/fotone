@@ -26,6 +26,26 @@ struct InstalledExtension {
     ContentPort *void
     /// Owned callback data for the worker.
     BackgroundPort *void
+    /// Owned display name.
+    Name *const u8
+    /// Owned toolbar action title.
+    Title *const u8
+    /// Owned popup address, or empty when the action has none.
+    Popup *const u8
+    /// Owned badge text.
+    Badge *const u8
+    /// Owned path of the toolbar icon, or empty.
+    Icon *const u8
+    /// Optional owned offscreen document view.
+    Offscreen *void
+    /// Owned session rules as a JSON array, or null.
+    Session *const u8
+    /// Owned message handler name of extension pages.
+    PageHandler *const u8
+    /// Owned detailed signal name of the page handler.
+    PageSignal *const u8
+    /// Owned WebKit script that gives extension pages their API.
+    PageScript *void
 }
 
 /// Process-wide extension registry on the WebKit UI thread.
@@ -123,10 +143,12 @@ fn updateExtensionManager(
             if extensionConnectReply(manager, extension, port, world) {
                 UpdateExtensionContents(manager, scripts, true)
             }
+            extensionConnectPage(manager, extension, port)
         } else {
             extensionRemoveSignal(manager, port)
             extensionUnregisterReply(manager, (*extension).Handler, world)
             UpdateExtensionContents(manager, scripts, false)
+            extensionDisconnectPage(manager, extension)
         }
     }
 }
@@ -178,6 +200,7 @@ fn newInstalledExtension(root *const u8, id *const u8) *InstalledExtension {
     // SAFETY: the record takes ownership of root and its terminated ID.
     unsafe {
         const handler = extensionAffix(cString("fotoneExt_"), id, cString(""))
+        const page = extensionAffix(cString("fotonePage_"), id, cString(""))
         const extension = pointerCast<*InstalledExtension>(
             nativeAllocate(sizeOf<InstalledExtension>()))
         const empty = null<*void>()
@@ -195,6 +218,18 @@ fn newInstalledExtension(root *const u8, id *const u8) *InstalledExtension {
             Worker = empty
             ContentPort = empty
             BackgroundPort = empty
+            Name = null<*const u8>()
+            Title = null<*const u8>()
+            Popup = null<*const u8>()
+            Badge = null<*const u8>()
+            Icon = null<*const u8>()
+            Offscreen = empty
+            Session = null<*const u8>()
+            PageHandler = page
+            PageSignal = extensionAffix(
+                cString("script-message-with-reply-received::"),
+                page, cString(""))
+            PageScript = empty
         }
         return extension
     }
@@ -223,6 +258,18 @@ fn releaseInstalledExtension(extension *InstalledExtension) void {
     releaseExtensionViews(extension)
     // SAFETY: sites and signals have been removed before freeing the record.
     unsafe {
+        extensionOffscreenClose(extension)
+        nativeFree(pointerCast<*void>((*extension).Name))
+        nativeFree(pointerCast<*void>((*extension).Title))
+        nativeFree(pointerCast<*void>((*extension).Popup))
+        nativeFree(pointerCast<*void>((*extension).Badge))
+        nativeFree(pointerCast<*void>((*extension).Icon))
+        nativeFree(pointerCast<*void>((*extension).Session))
+        nativeFree(pointerCast<*void>((*extension).PageHandler))
+        nativeFree(pointerCast<*void>((*extension).PageSignal))
+        if !isNull((*extension).PageScript) {
+            eventReleaseScript((*extension).PageScript)
+        }
         nativeFree((*extension).ContentPort)
         nativeFree((*extension).BackgroundPort)
         nativeFree(pointerCast<*void>((*extension).Signal))
@@ -319,7 +366,13 @@ fn extensionBuildScripts(
     shim *const u8
 ) i32 {
     const prelude = extensionBootstrap(extension, manifest, catalog, shim,
-        false)
+        "content")
+    const page = extensionBootstrap(extension, manifest, catalog, shim, "page")
+    // SAFETY: the record owns the page script until it is released.
+    unsafe {
+        (*extension).PageScript = extensionPageScript(extension, page)
+        ReleaseRuleBuffer(page)
+    }
     // SAFETY: scripts own their copied JS, CSS and pattern vectors.
     unsafe {
         const buffer = pointerCast<*RuleBuffer>(manifest)
@@ -351,12 +404,13 @@ fn publishExtension(
             pointerCast<*PointerArray>((*state).Managers), true)
         const bytes = pointerCast<*RuleBuffer>(manifest)
         const source = copyNativeText((*bytes).Data, (*bytes).Length)
+        extensionReadAction(extension, source, metadata.Messages)
         const rules = LoadExtensionRules(source, (*extension).Root,
             (*extension).ID)
         (*extension).Rules = pointerCast<*void>(rules)
         if isNull(metadata.Worker) return true
         const prelude = extensionBootstrap(extension, manifest,
-            metadata.Messages, shim, true)
+            metadata.Messages, shim, "background")
         const started = extensionRunWorker(extension, display, prelude)
         ReleaseRuleBuffer(prelude)
         return started

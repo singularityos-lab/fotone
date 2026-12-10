@@ -10,6 +10,13 @@
         sit_web_view_get_passwords;
         sit_web_view_get_transparent;
         sit_web_view_get_type;
+        sit_web_view_set_extension_host;
+        sit_web_view_get_tab_id;
+        sit_web_view_get_tab;
+        sit_web_view_set_tab;
+        sit_web_view_click_extension_action;
+        sit_web_view_get_extension_action;
+        sit_web_view_list_extensions;
         sit_web_view_get_web_view;
         sit_web_view_install_extension;
         sit_web_view_install_rule_set;

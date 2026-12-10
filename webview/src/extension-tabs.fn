@@ -1,0 +1,439 @@
+package fotone.webview
+
+import std.format as format
+import std.text as text
+
+/// A SitWebView that extensions can see once the embedder marks it a tab.
+struct ExtensionTab {
+    /// Identifier reported to extensions.
+    ID i32
+    /// Borrowed SitWidget, or null once it is finalized.
+    Widget *void
+    /// Borrowed WebKit page of the widget.
+    Page *void
+    /// Borrowed content manager of the page.
+    Manager *void
+    /// Whether the embedder shows this view as a tab.
+    Tab bool
+    /// Whether the page is loading.
+    Loading bool
+}
+
+/// Process-wide tab list shared by every installed extension.
+struct ExtensionTabs {
+    /// Live entries in creation order.
+    Entries *void
+    /// Entry of the tab shown last, or null.
+    Active *void
+    /// Identifier for the next entry.
+    Next i32
+}
+
+extern c fn tabMapped(widget *void) i32 as sit_widget_get_mapped
+
+fn extensionTabs() *ExtensionTabs {
+    // SAFETY: the list is cached and used only on the UI thread.
+    unsafe {
+        const kind = ruleManagerType()
+        const key = authnKey(cString("fotone-extension-tabs"))
+        var state = pointerCast<*ExtensionTabs>(permissionData(kind, key))
+        if isNull(state) {
+            state = pointerCast<*ExtensionTabs>(
+                nativeAllocate(sizeOf<ExtensionTabs>()))
+            *state = ExtensionTabs {
+                Entries = pointerCast<*void>(ptrArrayNew())
+                Active = null<*void>()
+                Next = 1
+            }
+            permissionSetData(kind, key, pointerCast<*void>(state))
+        }
+        return state
+    }
+}
+
+fn extensionTabList() *PointerArray {
+    // SAFETY: the tab state lives for the whole process.
+    unsafe { return pointerCast<*PointerArray>((*extensionTabs()).Entries) }
+}
+
+fn extensionTabAt(index usize) *ExtensionTab {
+    // SAFETY: the tab list holds only live ExtensionTab entries.
+    unsafe {
+        return pointerCast<*ExtensionTab>(ptrArrayAt(extensionTabList(), index))
+    }
+}
+
+fn noTab() *ExtensionTab {
+    // SAFETY: a null tab is only compared, never dereferenced.
+    unsafe { return noTab() }
+}
+
+fn releaseRule(buffer *void) void {
+    // SAFETY: the caller owns the GString and does not use it afterwards.
+    unsafe { ReleaseRuleBuffer(buffer) }
+}
+
+fn extensionTabByWidget(widget *void) *ExtensionTab {
+    const list = extensionTabList()
+    var index usize = 0
+    while index < ptrArrayLength(list) {
+        const entry = extensionTabAt(index)
+        // SAFETY: entries stay live until their page is finalized.
+        unsafe { if (*entry).Widget == widget return entry }
+        index += 1
+    }
+    return noTab()
+}
+
+fn extensionTabByManager(manager *void) *ExtensionTab {
+    if isNull(manager) return noTab()
+    const list = extensionTabList()
+    var index usize = 0
+    while index < ptrArrayLength(list) {
+        const entry = extensionTabAt(index)
+        // SAFETY: entries stay live until their page is finalized.
+        unsafe {
+            if (*entry).Manager == manager && (*entry).Tab return entry
+        }
+        index += 1
+    }
+    return noTab()
+}
+
+fn extensionTabByID(id i64) *ExtensionTab {
+    const list = extensionTabList()
+    var index usize = 0
+    while index < ptrArrayLength(list) {
+        const entry = extensionTabAt(index)
+        // SAFETY: entries stay live until their page is finalized.
+        unsafe {
+            if i64.From((*entry).ID) == id && (*entry).Tab return entry
+        }
+        index += 1
+    }
+    return noTab()
+}
+
+fn extensionActiveTab() *ExtensionTab {
+    // SAFETY: Active is cleared before its entry is released.
+    unsafe {
+        return pointerCast<*ExtensionTab>((*extensionTabs()).Active)
+    }
+}
+
+/// The tab named by a request, or the active one when it names none.
+fn extensionTabFor(id i64) *ExtensionTab {
+    if id < 0 return extensionActiveTab()
+    return extensionTabByID(id)
+}
+
+fn extensionTabIndex(entry *ExtensionTab) i64 {
+    const list = extensionTabList()
+    var index usize = 0
+    var position i64 = 0
+    while index < ptrArrayLength(list) {
+        const other = extensionTabAt(index)
+        if other == entry return position
+        // SAFETY: entries stay live until their page is finalized.
+        unsafe { if (*other).Tab { position += 1 } }
+        index += 1
+    }
+    return position
+}
+
+fn ruleNumber(out *void, value i64) void {
+    ruleAppend(out, format.I64(value))
+}
+
+fn ruleFlag(out *void, value bool) void {
+    // SAFETY: both literals are NUL-terminated.
+    unsafe {
+        if value {
+            ruleRaw(out, cString("true"))
+            return
+        }
+        ruleRaw(out, cString("false"))
+    }
+}
+
+fn ruleNative(out *void, value *const u8) void {
+    // SAFETY: value is null or a NUL-terminated string borrowed for the call.
+    unsafe {
+        if isNull(value) {
+            ruleRaw(out, cString("\"\""))
+            return
+        }
+        ruleText(out, copyNativeText(value, devtoolsLength(value)))
+    }
+}
+
+/// Write one tab in the shape chrome.tabs reports it.
+fn extensionTabJSON(out *void, entry *ExtensionTab) void {
+    // SAFETY: the entry and its page are live while the tab is listed.
+    unsafe {
+        const active = entry == extensionActiveTab()
+        ruleRaw(out, cString("{\"id\":"))
+        ruleNumber(out, i64.From((*entry).ID))
+        ruleRaw(out, cString(",\"index\":"))
+        ruleNumber(out, extensionTabIndex(entry))
+        ruleRaw(out, cString(",\"windowId\":1,\"active\":"))
+        ruleFlag(out, active)
+        ruleRaw(out, cString(",\"highlighted\":"))
+        ruleFlag(out, active)
+        ruleRaw(out, cString(",\"selected\":"))
+        ruleFlag(out, active)
+        ruleRaw(out, cString(",\"incognito\":false,\"pinned\":false"))
+        ruleRaw(out, cString(",\"audible\":false,\"discarded\":false"))
+        ruleRaw(out, cString(",\"autoDiscardable\":true"))
+        ruleRaw(out, cString(",\"mutedInfo\":{\"muted\":false}"))
+        ruleRaw(out, cString(",\"status\":"))
+        if (*entry).Loading {
+            ruleRaw(out, cString("\"loading\""))
+        } else { ruleRaw(out, cString("\"complete\"")) }
+        ruleRaw(out, cString(",\"url\":"))
+        ruleNative(out, devtoolsViewURI((*entry).Page))
+        ruleRaw(out, cString(",\"title\":"))
+        ruleNative(out, devtoolsInspectedTitle((*entry).Page))
+        ruleByte(out, 125)
+    }
+}
+
+/// Write every tab as a JSON array.
+fn extensionTabsJSON(out *void) void {
+    ruleByte(out, 91)
+    const list = extensionTabList()
+    var index usize = 0
+    var first = true
+    while index < ptrArrayLength(list) {
+        const entry = extensionTabAt(index)
+        index += 1
+        // SAFETY: entries stay live until their page is finalized.
+        unsafe { if !(*entry).Tab continue }
+        if !first { ruleByte(out, 44) }
+        first = false
+        extensionTabJSON(out, entry)
+    }
+    ruleByte(out, 93)
+}
+
+/// Run `__fotoneEvent(type, payload)` in one view and world.
+fn extensionEventIn(web *void, world *const u8, kind String, payload *void)
+void {
+    if isNull(web) return
+    const script = newRuleBuffer()
+    // SAFETY: WebKit copies the script before this buffer is released.
+    unsafe {
+        ruleRaw(script, cString("globalThis.__fotoneEvent && __fotoneEvent("))
+        ruleText(script, kind)
+        ruleByte(script, 44)
+        const data = pointerCast<*RuleBuffer>(payload)
+        ruleText(script, copyNativeText((*data).Data, (*data).Length))
+        ruleByte(script, 41)
+        contextEvaluate(web, storageData(script), -1, world,
+            null<*const u8>(), null<*void>(), ExtensionStarted, null<*void>())
+    }
+    releaseRule(script)
+}
+
+/// Deliver a tab event to the background of every installed extension.
+fn extensionTabEvent(kind String, payload *void) void {
+    // SAFETY: installed records live on the UI thread until removed.
+    unsafe {
+        const installed = pointerCast<*PointerArray>(
+            (*extensionRegistry()).Installed)
+        var index usize = 0
+        while index < ptrArrayLength(installed) {
+            const extension = pointerCast<*InstalledExtension>(
+                ptrArrayAt(installed, index))
+            extensionEventIn((*extension).Worker, null<*const u8>(), kind,
+                payload)
+            index += 1
+        }
+    }
+    releaseRule(payload)
+}
+
+fn extensionTabIDEvent(kind String, entry *ExtensionTab) void {
+    const payload = newRuleBuffer()
+    // SAFETY: the literal is NUL-terminated and the entry is live.
+    unsafe {
+        ruleRaw(payload, cString("{\"tabId\":"))
+        ruleNumber(payload, i64.From((*entry).ID))
+        ruleRaw(payload, cString(",\"windowId\":1}"))
+    }
+    extensionTabEvent(kind, payload)
+}
+
+fn extensionTabUpdated(entry *ExtensionTab) void {
+    const payload = newRuleBuffer()
+    // SAFETY: the literals are NUL-terminated and the entry is live.
+    unsafe {
+        ruleRaw(payload, cString("{\"tabId\":"))
+        ruleNumber(payload, i64.From((*entry).ID))
+        ruleRaw(payload, cString(",\"changes\":{\"status\":"))
+        if (*entry).Loading {
+            ruleRaw(payload, cString("\"loading\""))
+        } else { ruleRaw(payload, cString("\"complete\"")) }
+        ruleRaw(payload, cString(",\"url\":"))
+        ruleNative(payload, devtoolsViewURI((*entry).Page))
+        ruleRaw(payload, cString("},\"tab\":"))
+        extensionTabJSON(payload, entry)
+        ruleByte(payload, 125)
+    }
+    extensionTabEvent("tabUpdated", payload)
+}
+
+fn extensionTabActivate(entry *ExtensionTab) void {
+    // SAFETY: the state and the entry are live on the UI thread.
+    unsafe {
+        if !(*entry).Tab return
+        const state = extensionTabs()
+        if (*state).Active == pointerCast<*void>(entry) return
+        (*state).Active = pointerCast<*void>(entry)
+    }
+    extensionTabIDEvent("tabActivated", entry)
+}
+
+/// Follow a page load so extensions see the tab change status.
+/// SAFETY: data is the live entry of this page.
+extern c fn ExtensionTabLoad(web *void, event i32, data *void)
+void as fotone_extension_tab_load {
+    discard web
+    if event != 0 && event != 3 return
+    // SAFETY: the entry is released only after the page is finalized.
+    unsafe {
+        const entry = pointerCast<*ExtensionTab>(data)
+        (*entry).Loading = event == 0
+        if (*entry).Tab { extensionTabUpdated(entry) }
+    }
+}
+
+/// Forget a widget that GLib has finalized.
+/// SAFETY: data is a live entry; gone is no longer usable.
+extern c fn ExtensionTabWidgetGone(data *void, gone *void)
+void as fotone_extension_tab_widget_gone {
+    discard gone
+    // SAFETY: the entry outlives its widget pointer.
+    unsafe { (*pointerCast<*ExtensionTab>(data)).Widget = null<*void>() }
+}
+
+/// Drop a tab when its page is finalized.
+/// SAFETY: data is the entry registered for this page.
+extern c fn ExtensionTabGone(data *void, gone *void)
+void as fotone_extension_tab_gone {
+    discard gone
+    // SAFETY: the entry is removed from the list before it is freed.
+    unsafe {
+        const entry = pointerCast<*ExtensionTab>(data)
+        const state = extensionTabs()
+        if (*state).Active == data { (*state).Active = null<*void>() }
+        discard ptrArrayRemove(extensionTabList(), data)
+        if !isNull((*entry).Widget) {
+            windowWeakUnref((*entry).Widget, ExtensionTabWidgetGone, data)
+        }
+        if (*entry).Tab { extensionTabIDEvent("tabRemoved", entry) }
+        nativeFree(data)
+    }
+}
+
+/// Register a newly attached SitWebView so it can become a tab.
+/// SAFETY: widget, page and manager are live; none of them is retained.
+extern c fn TrackExtensionTab(widget *void, page *void, manager *void)
+void as fotone_extension_tab_track {
+    if !isNull(extensionTabByWidget(widget)) return
+    // SAFETY: the weak references remove the entry before it dangles.
+    unsafe {
+        const state = extensionTabs()
+        const entry = pointerCast<*ExtensionTab>(
+            nativeAllocate(sizeOf<ExtensionTab>()))
+        *entry = ExtensionTab {
+            ID = (*state).Next
+            Widget = widget
+            Page = page
+            Manager = manager
+            Tab = false
+            Loading = false
+        }
+        (*state).Next += 1
+        ptrArrayAdd(extensionTabList(), pointerCast<*void>(entry))
+        windowWeakRef(widget, ExtensionTabWidgetGone, pointerCast<*void>(entry))
+        windowWeakRef(page, ExtensionTabGone, pointerCast<*void>(entry))
+        const load extern c fn(*void, i32, *void) void = ExtensionTabLoad
+        discard connectOutput(page, cString("load-changed"),
+            pointerFromAddress<extern c fn() void>(pointerAddress(load)),
+            pointerCast<*void>(entry))
+    }
+}
+
+/// Mark the tab of a widget as the one on screen when it is mapped.
+/// SAFETY: widget is a live SitWidget being mapped.
+extern c fn ExtensionTabShown(widget *void) void as fotone_extension_tab_shown {
+    const entry = extensionTabByWidget(widget)
+    if isNull(entry) return
+    extensionTabActivate(entry)
+}
+
+/// Show or hide a web view to extensions as a browser tab.
+/// SAFETY: widget is a live SitWebView.
+extern c fn SitSetTab(widget *void, tab i32) void as sit_web_view_set_tab {
+    const entry = extensionTabByWidget(widget)
+    if isNull(entry) return
+    // SAFETY: the entry is live while its widget is.
+    unsafe {
+        const wanted = tab != 0
+        if (*entry).Tab == wanted return
+        if !wanted {
+            extensionTabIDEvent("tabRemoved", entry)
+            (*entry).Tab = false
+            const state = extensionTabs()
+            if (*state).Active == pointerCast<*void>(entry) {
+                (*state).Active = null<*void>()
+            }
+            return
+        }
+        (*entry).Tab = true
+        const payload = newRuleBuffer()
+        extensionTabJSON(payload, entry)
+        extensionTabEvent("tabCreated", payload)
+        if tabMapped(widget) != 0 { extensionTabActivate(entry) }
+    }
+}
+
+/// Report whether extensions see a web view as a tab.
+/// SAFETY: widget is a live SitWebView.
+extern c fn SitIsTab(widget *void) i32 as sit_web_view_get_tab {
+    const entry = extensionTabByWidget(widget)
+    if isNull(entry) return 0
+    // SAFETY: the entry is live while its widget is.
+    unsafe {
+        if (*entry).Tab return 1
+        return 0
+    }
+}
+
+/// The identifier extensions use for a tab, or -1.
+/// SAFETY: widget is a live SitWebView.
+extern c fn SitTabID(widget *void) i32 as sit_web_view_get_tab_id {
+    const entry = extensionTabByWidget(widget)
+    if isNull(entry) return -1
+    // SAFETY: the entry is live while its widget is.
+    unsafe {
+        if !(*entry).Tab return -1
+        return (*entry).ID
+    }
+}
+
+fn extensionTabText(value *const u8) String {
+    if isNull(value) return ""
+    // SAFETY: value is a NUL-terminated string borrowed for the call.
+    unsafe { return copyNativeText(value, devtoolsLength(value)) }
+}
+
+fn extensionTabOwned(entry *ExtensionTab, id *const u8) bool {
+    // SAFETY: the page is live while its entry is listed.
+    unsafe {
+        const uri = extensionTabText(devtoolsViewURI((*entry).Page))
+        const prefix = copyNativeText(id, devtoolsLength(id))
+        return text.StartsWith(uri, "fotone-extension://" + prefix + "/")
+    }
+}

@@ -51,6 +51,25 @@ void           sit_web_view_remove_rule_set (const char *id);
 char          *sit_web_view_install_extension (const char  *path,
                                                GError     **error);
 void           sit_web_view_remove_extension  (const char  *id);
+char         **sit_web_view_list_extensions   (void);
+char          *sit_web_view_get_extension_action (const char *id);
+void           sit_web_view_click_extension_action (const char *id);
+
+void           sit_web_view_set_tab      (SitWebView *self,
+                                          gboolean    tab);
+gboolean       sit_web_view_get_tab      (SitWebView *self);
+int            sit_web_view_get_tab_id   (SitWebView *self);
+
+typedef struct {
+  SitWebView *(*open_tab)       (const char *uri, gboolean active, gpointer user_data);
+  void        (*close_tab)      (SitWebView *view, gpointer user_data);
+  void        (*activate_tab)   (SitWebView *view, gpointer user_data);
+  void        (*action_changed) (const char *id, gpointer user_data);
+  void        (*open_popup)     (const char *id, gpointer user_data);
+  gpointer      user_data;
+} SitWebExtensionHost;
+
+void           sit_web_view_set_extension_host (const SitWebExtensionHost *host);
 
 G_END_DECLS
 

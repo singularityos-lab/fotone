@@ -1,6 +1,8 @@
 package fotone.webview
 
+import std.format as format
 import std.json as json
+import std.text as text
 
 extern c fn extensionRuleLog(
     domain *const u8,
@@ -106,23 +108,34 @@ fn extensionRuleResource(
     list *PointerArray,
     root *const u8,
     id *const u8,
+    chosen String,
     &resource json.Object
 ) void {
-    if !extensionRuleEnabled(&resource) return
+    const defaulted = extensionRuleEnabled(&resource)
     const path = match stringField(&resource, "path") {
         Some(path): path
         None: { return }
     }
-    match stringField(&resource, "id") {
-        Some(name): { loadExtensionRule(list, root, id, path, name) }
-        None: {}
+    const name = match stringField(&resource, "id") {
+        Some(name): name
+        None: { return }
     }
+    if !extensionRuleChosen(chosen, name, defaulted) return
+    loadExtensionRule(list, root, id, path, name)
+}
+
+/// Whether a rule set is on: `chosen` lists the sets the extension turned
+/// on, one per line between newlines, or is empty to keep the manifest.
+fn extensionRuleChosen(chosen String, name String, defaulted bool) bool {
+    if text.IsEmpty(chosen) return defaulted
+    text.Contains(chosen, "\n" + name + "\n")
 }
 
 fn extensionRuleResources(
     list *PointerArray,
     root *const u8,
     id *const u8,
+    chosen String,
     &items json.Array
 ) void {
     while items.Len() > 0 {
@@ -130,7 +143,7 @@ fn extensionRuleResources(
             Some(item): match item {
                 Object(values): {
                     var resource = values
-                    extensionRuleResource(list, root, id, &resource)
+                    extensionRuleResource(list, root, id, chosen, &resource)
                 }
                 _: {}
             }
@@ -143,6 +156,7 @@ fn extensionLoadRules(
     list *PointerArray,
     root *const u8,
     id *const u8,
+    chosen String,
     &fields json.Object
 ) void {
     var dnr = match objectField(&fields, "declarative_net_request") {
@@ -152,7 +166,7 @@ fn extensionLoadRules(
     match arrayField(&dnr, "rule_resources") {
         Some(resources): {
             var items = resources
-            extensionRuleResources(list, root, id, &items)
+            extensionRuleResources(list, root, id, chosen, &items)
         }
         None: {}
     }
@@ -176,11 +190,13 @@ extern c fn LoadExtensionRules(manifest String, root *const u8, id *const u8)
     // SAFETY: The new list owns each rule loaded from the extension.
     unsafe {
         const list = ruleArray(ReleaseExtensionRule)
+        const state = extensionRuleState(id)
+        extensionRuleSet(list, id, "#dynamic", state.Dynamic)
         const parsed = parseExtensionJSON(manifest) else { return list }
         match parsed {
             Object(fields): {
                 var details = fields
-                extensionLoadRules(list, root, id, &details)
+                extensionLoadRules(list, root, id, state.Chosen, &details)
             }
             _: {}
         }
@@ -196,4 +212,509 @@ as fotone_extension_rules_free {
     unsafe {
         ruleArrayFree(list)
     }
+}
+
+/// Rule choices an extension made at run time, kept across restarts.
+struct ExtensionRuleState {
+    /// Rule sets turned on, between newlines, or empty for the manifest's.
+    Chosen String
+    /// Dynamic rules as a JSON array, or empty.
+    Dynamic String
+}
+
+fn extensionRuleStatePath(id *const u8) *u8 {
+    // SAFETY: GLib joins all path components into new allocations.
+    unsafe {
+        const base = nativePath(nativeUserData(), cString("fotone"),
+            cString("extensions"))
+        const path = nativePath(base, id, cString("rules.json"))
+        nativeFree(base)
+        return pointerCast<*u8>(path)
+    }
+}
+
+fn extensionRuleStateText(id *const u8) String {
+    // SAFETY: the file contents are copied before GLib's buffer is freed.
+    unsafe {
+        const path = extensionRuleStatePath(id)
+        var data = DevtoolsText { Data = null<*u8>() }
+        var size usize = 0
+        const ok = devtoolsRead(path, &data, &size, null<*void>())
+        nativeFree(pointerCast<*void>(path))
+        if ok == 0 return ""
+        const contents = copyNativeText(data.Data, size)
+        nativeFree(pointerCast<*void>(data.Data))
+        return contents
+    }
+}
+
+fn extensionRuleNames(&items json.Array) String {
+    var names = "\n"
+    while items.Len() > 0 {
+        match items.PopFront() {
+            Some(item): match item {
+                Text(name): { names = names + name + "\n" }
+                _: {}
+            }
+            None: { break }
+        }
+    }
+    names
+}
+
+fn extensionRuleState(id *const u8) ExtensionRuleState {
+    var state = ExtensionRuleState { Chosen = "" Dynamic = "" }
+    const parsed = parseExtensionJSON(extensionRuleStateText(id)) else {
+        return state
+    }
+    var fields = match parsed {
+        Object(found): found
+        _: { return state }
+    }
+    match arrayField(&fields, "enabled") {
+        Some(items): {
+            var names = items
+            state.Chosen = extensionRuleNames(&names)
+        }
+        None: {}
+    }
+    match fields.Take("dynamic") {
+        Some(value): match json.Stringify($value) {
+            Ok(encoded): { state.Dynamic = encoded }
+            Err(problem): {}
+        }
+        None: {}
+    }
+    state
+}
+
+fn extensionRuleStateSave(id *const u8, state ExtensionRuleState) void {
+    const out = newRuleBuffer()
+    // SAFETY: the path, directory and JSON stay live through the write.
+    unsafe {
+        ruleByte(out, 123)
+        if !text.IsEmpty(state.Chosen) {
+            ruleRaw(out, cString("\"enabled\":"))
+            extensionRuleNameArray(out, state.Chosen)
+            ruleByte(out, 44)
+        }
+        ruleRaw(out, cString("\"dynamic\":"))
+        if text.IsEmpty(state.Dynamic) {
+            ruleRaw(out, cString("[]"))
+        } else { ruleAppend(out, state.Dynamic) }
+        ruleByte(out, 125)
+        const path = extensionRuleStatePath(id)
+        const dir = storageDirectory(path)
+        discard storageMkdir(dir, 448)
+        nativeFree(pointerCast<*void>(dir))
+        const size = isize.From((*pointerCast<*RuleBuffer>(out)).Length) else {
+            nativeFree(pointerCast<*void>(path))
+            releaseRule(out)
+            return
+        }
+        var failure = FrameError { Value = null<*void>() }
+        if storageWrite(path, storageData(out), size, 1, 384, &failure) == 0 {
+            extensionStorageWarning(path, failure.Value)
+        }
+        nativeFree(pointerCast<*void>(path))
+    }
+    releaseRule(out)
+}
+
+/// One name taken from the front of a newline-separated list.
+struct ExtensionRuleLine {
+    /// The name before the first newline.
+    Name String
+    /// What follows that newline, or empty at the end.
+    Rest String
+}
+
+fn extensionRuleLine(names String) ExtensionRuleLine {
+    const length = text.ByteLen(names)
+    const found = match text.Find(names, "\n") {
+        Some(at): at
+        None: { return ExtensionRuleLine { Name = text.Copy(names) Rest = "" } }
+    }
+    const name = text.Slice(names, 0, found) else {
+        return ExtensionRuleLine { Name = "" Rest = "" }
+    }
+    const rest = text.Slice(names, found + 1, length) else {
+        return ExtensionRuleLine { Name = text.Copy(name) Rest = "" }
+    }
+    ExtensionRuleLine { Name = text.Copy(name) Rest = text.Copy(rest) }
+}
+
+fn extensionRuleNameArray(out *void, names String) void {
+    ruleByte(out, 91)
+    var first = true
+    var rest = text.Copy(names)
+    while !text.IsEmpty(rest) {
+        const line = extensionRuleLine(rest)
+        const name = text.Copy(line.Name)
+        rest = text.Copy(line.Rest)
+        if text.IsEmpty(name) continue
+        if !first { ruleByte(out, 44) }
+        first = false
+        ruleText(out, name)
+    }
+    ruleByte(out, 93)
+}
+
+fn extensionRuleSet(list *PointerArray, id *const u8, name String, rules String)
+void {
+    if text.IsEmpty(rules) || text.Equal(rules, "[]") return
+    const converted = compileRuleSource(rules)
+    // SAFETY: conversion either returns an owned GString or NULL.
+    unsafe {
+        if isNull(converted) {
+            extensionInvalidRule(id, name)
+            return
+        }
+    }
+    saveExtensionRule(list, id, name, converted)
+}
+
+/// The rule sets a manifest declares and the ones it turns on.
+struct ExtensionRuleCatalog {
+    /// Every declared rule set, between newlines.
+    All String
+    /// The rule sets on by default, between newlines.
+    Defaults String
+}
+
+fn extensionRuleCatalog(root *const u8) ExtensionRuleCatalog {
+    var catalog = ExtensionRuleCatalog { All = "\n" Defaults = "\n" }
+    const document = newRuleBuffer()
+    if extensionAppendFile(document, root, "manifest.json") != 0 {
+        releaseRule(document)
+        return catalog
+    }
+    var source = ""
+    // SAFETY: the document owns its bytes until it is released.
+    unsafe {
+        const buffer = pointerCast<*RuleBuffer>(document)
+        source = copyNativeText((*buffer).Data, (*buffer).Length)
+    }
+    releaseRule(document)
+    const parsed = parseExtensionJSON(source) else { return catalog }
+    var fields = match parsed {
+        Object(found): found
+        _: { return catalog }
+    }
+    var dnr = match objectField(&fields, "declarative_net_request") {
+        Some(found): found
+        None: { return catalog }
+    }
+    var items = match arrayField(&dnr, "rule_resources") {
+        Some(found): found
+        None: { return catalog }
+    }
+    while items.Len() > 0 {
+        match items.PopFront() {
+            Some(item): match item {
+                Object(values): {
+                    var resource = values
+                    const on = extensionRuleEnabled(&resource)
+                    match stringField(&resource, "id") {
+                        Some(name): {
+                            catalog.All = catalog.All + name + "\n"
+                            if on {
+                                catalog.Defaults = catalog.Defaults + name + "\n"
+                            }
+                        }
+                        None: {}
+                    }
+                }
+                _: {}
+            }
+            None: { break }
+        }
+    }
+    catalog
+}
+
+fn extensionRuleKeepID(&rule json.Object, number i64) void {
+    match rule.Set("id", .Number(format.I64(number))) {
+        Ok: {}
+        Err(problem): {}
+    }
+}
+
+fn extensionRuleIDs(&rules json.Array) String {
+    var ids = "\n"
+    const count = rules.Len()
+    var index u64 = 0
+    while index < count {
+        match rules.PopFront() {
+            Some(item): {
+                match item {
+                    Object(values): {
+                        var rule = values
+                        const number = ruleInteger(&rule, "id", -1)
+                        ids = ids + format.I64(number) + "\n"
+                        extensionRuleKeepID(&rule, number)
+                        rules.Add(.Object(rule))
+                    }
+                    _: {}
+                }
+            }
+            None: { break }
+        }
+        index += 1
+    }
+    ids
+}
+
+fn extensionRulesWithout(source String, &remove json.Array) own json.Array {
+    var dropped = "\n"
+    while remove.Len() > 0 {
+        match remove.PopFront() {
+            Some(item): match item {
+                Number(raw): { dropped = dropped + raw + "\n" }
+                _: {}
+            }
+            None: { break }
+        }
+    }
+    var kept = json.NewArray()
+    const parsed = parseExtensionJSON(source) else { return kept }
+    var rules = match parsed {
+        Array(found): found
+        _: { return kept }
+    }
+    while rules.Len() > 0 {
+        match rules.PopFront() {
+            Some(item): match item {
+                Object(values): {
+                    var rule = values
+                    const number = ruleInteger(&rule, "id", -1)
+                    if !text.Contains(dropped, "\n" + format.I64(number) + "\n") {
+                        extensionRuleKeepID(&rule, number)
+                        kept.Add(.Object(rule))
+                    }
+                }
+                _: {}
+            }
+            None: { break }
+        }
+    }
+    kept
+}
+
+/// Apply removals and additions to a rule list; errors name the clash.
+fn extensionRulesChanged(source String, &request json.Object)
+Result<String, String> {
+    var remove = match arrayField(&request, "remove") {
+        Some(found): found
+        None: json.NewArray()
+    }
+    var kept = extensionRulesWithout(source, &remove)
+    var present = extensionRuleIDs(&kept)
+    var added = match arrayField(&request, "add") {
+        Some(found): found
+        None: json.NewArray()
+    }
+    while added.Len() > 0 {
+        match added.PopFront() {
+            Some(item): match item {
+                Object(values): {
+                    var rule = values
+                    const number = ruleInteger(&rule, "id", -1)
+                    const key = "\n" + format.I64(number) + "\n"
+                    if number < 1 || text.Contains(present, key) {
+                        return .Err("Rule with id " + format.I64(number) +
+                            " does not have a unique ID.")
+                    }
+                    present = present + format.I64(number) + "\n"
+                    extensionRuleKeepID(&rule, number)
+                    kept.Add(.Object(rule))
+                }
+                _: {}
+            }
+            None: { break }
+        }
+    }
+    const encoded = json.Stringify(.Array(kept)) else {
+        return .Err("The rules could not be saved.")
+    }
+    .Ok(encoded)
+}
+
+fn extensionRulesRebuild(extension *InstalledExtension) void {
+    const document = newRuleBuffer()
+    // SAFETY: the record owns its rule list and session text.
+    unsafe {
+        const root = (*extension).Root
+        const id = (*extension).ID
+        if extensionAppendFile(document, root, "manifest.json") != 0 {
+            releaseRule(document)
+            return
+        }
+        const buffer = pointerCast<*RuleBuffer>(document)
+        const manifest = copyNativeText((*buffer).Data, (*buffer).Length)
+        releaseRule(document)
+        const old = (*extension).Rules
+        if !isNull(old) { FreeExtensionRules(pointerCast<*PointerArray>(old)) }
+        const list = LoadExtensionRules(manifest, root, id)
+        const session = (*extension).Session
+        if !isNull(session) {
+            extensionRuleSet(list, id, "#session",
+                copyNativeText(session, devtoolsLength(session)))
+        }
+        (*extension).Rules = pointerCast<*void>(list)
+    }
+}
+
+fn extensionRulesReply(
+    extension *InstalledExtension,
+    reply *void,
+    context *void
+) void {
+    const out = newRuleBuffer()
+    // SAFETY: the record owns its root, ID and session text.
+    unsafe {
+        const state = extensionRuleState((*extension).ID)
+        var chosen = text.Copy(state.Chosen)
+        if text.IsEmpty(chosen) {
+            chosen = text.Copy(extensionRuleCatalog((*extension).Root).Defaults)
+        }
+        ruleRaw(out, cString("{\"enabled\":"))
+        extensionRuleNameArray(out, chosen)
+        ruleRaw(out, cString(",\"dynamic\":"))
+        if text.IsEmpty(state.Dynamic) {
+            ruleRaw(out, cString("[]"))
+        } else { ruleAppend(out, state.Dynamic) }
+        ruleRaw(out, cString(",\"session\":"))
+        const session = (*extension).Session
+        if isNull(session) {
+            ruleRaw(out, cString("[]"))
+        } else { ruleRaw(out, session) }
+        ruleByte(out, 125)
+    }
+    extensionReply(reply, context, out)
+}
+
+fn extensionRulesToggle(
+    extension *InstalledExtension,
+    &request json.Object,
+    reply *void,
+    context *void
+) void {
+    // SAFETY: the record owns its root and ID.
+    unsafe {
+        const id = (*extension).ID
+        var state = extensionRuleState(id)
+        const catalog = extensionRuleCatalog((*extension).Root)
+        var chosen = text.Copy(state.Chosen)
+        if text.IsEmpty(chosen) { chosen = text.Copy(catalog.Defaults) }
+        var disable = match arrayField(&request, "disable") {
+            Some(found): found
+            None: json.NewArray()
+        }
+        var removed = extensionRuleNames(&disable)
+        var kept = "\n"
+        var rest = chosen
+        while !text.IsEmpty(rest) {
+            const line = extensionRuleLine(rest)
+            rest = text.Copy(line.Rest)
+            const name = text.Copy(line.Name)
+            if text.IsEmpty(name) continue
+            if text.Contains(removed, "\n" + name + "\n") continue
+            kept = kept + name + "\n"
+        }
+        var enable = match arrayField(&request, "enable") {
+            Some(found): found
+            None: json.NewArray()
+        }
+        var added = extensionRuleNames(&enable)
+        rest = added
+        while !text.IsEmpty(rest) {
+            const line = extensionRuleLine(rest)
+            rest = text.Copy(line.Rest)
+            const name = text.Copy(line.Name)
+            if text.IsEmpty(name) continue
+            if !text.Contains(catalog.All, "\n" + name + "\n") {
+                extensionFailText(reply, context,
+                    "Invalid ruleset id: " + name + ".")
+                return
+            }
+            if !text.Contains(kept, "\n" + name + "\n") {
+                kept = kept + name + "\n"
+            }
+        }
+        state.Chosen = kept
+        extensionRuleStateSave(id, state)
+    }
+    extensionRulesRebuild(extension)
+    extensionReplyEmpty(reply, context)
+}
+
+fn extensionRulesDynamic(
+    extension *InstalledExtension,
+    &request json.Object,
+    reply *void,
+    context *void
+) void {
+    // SAFETY: the record owns its ID.
+    unsafe {
+        const id = (*extension).ID
+        var state = extensionRuleState(id)
+        const changed = extensionRulesChanged(state.Dynamic, &request) else error {
+            extensionFailText(reply, context, error)
+            return
+        }
+        state.Dynamic = changed
+        extensionRuleStateSave(id, state)
+    }
+    extensionRulesRebuild(extension)
+    extensionReplyEmpty(reply, context)
+}
+
+fn extensionRulesSession(
+    extension *InstalledExtension,
+    &request json.Object,
+    reply *void,
+    context *void
+) void {
+    // SAFETY: the record owns its session text.
+    unsafe {
+        const session = (*extension).Session
+        var current = ""
+        if !isNull(session) {
+            current = copyNativeText(session, devtoolsLength(session))
+        }
+        const changed = extensionRulesChanged(current, &request) else error {
+            extensionFailText(reply, context, error)
+            return
+        }
+        (*extension).Session = replaceNative(session, changed)
+    }
+    extensionRulesRebuild(extension)
+    extensionReplyEmpty(reply, context)
+}
+
+fn extensionRulesRequest(
+    op String,
+    extension *InstalledExtension,
+    &request json.Object,
+    reply *void,
+    context *void
+) bool {
+    if text.Equal(op, "rules.get") {
+        extensionRulesReply(extension, reply, context)
+        return true
+    }
+    if text.Equal(op, "rules.update") {
+        extensionRulesToggle(extension, &request, reply, context)
+        return true
+    }
+    if text.Equal(op, "rules.dynamic") {
+        extensionRulesDynamic(extension, &request, reply, context)
+        return true
+    }
+    if text.Equal(op, "rules.session") {
+        extensionRulesSession(extension, &request, reply, context)
+        return true
+    }
+    false
 }

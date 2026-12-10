@@ -1,0 +1,1001 @@
+package fotone.webview
+
+import std.format as format
+import std.json as json
+import std.parse as parse
+import std.text as text
+
+/// Callbacks through which the embedding app acts on its own tabs.
+@layout(c)
+struct SitExtensionHost {
+    /// Opens a tab and returns its SitWebView, or null.
+    OpenTab *void
+    /// Closes the tab shown by a SitWebView.
+    CloseTab *void
+    /// Brings the tab shown by a SitWebView to the front.
+    ActivateTab *void
+    /// Reports that an extension changed its toolbar action.
+    ActionChanged *void
+    /// Asks the app to show the popup of an extension's action.
+    OpenPopup *void
+    /// Passed back to every callback.
+    Data *void
+}
+
+extern c fn hostPNG(texture *void) *void as gdk_texture_save_to_png_bytes
+extern c fn hostBase64(data *const u8, size usize) *u8 as g_base64_encode
+extern c fn hostFontMap() *void as pango_cairo_font_map_get_default
+/// Out slot for a C array returned through a pointer argument.
+struct HostList {
+    /// The array, owned by the caller once filled.
+    Value *void
+}
+
+extern c fn hostFamilies(map *void, &families HostList, &count i32)
+void as pango_font_map_list_families
+extern c fn hostFamilyName(family *void) *const u8
+as pango_font_family_get_name
+extern c fn hostIdle(
+    priority i32,
+    callback extern c fn(*void) i32,
+    data *void,
+    destroy extern c fn(*void) void
+) u32 as g_idle_add_full
+
+fn extensionHost() *SitExtensionHost {
+    // SAFETY: the host table is cached and used only on the UI thread.
+    unsafe {
+        const kind = ruleManagerType()
+        const key = authnKey(cString("fotone-extension-host"))
+        var host = pointerCast<*SitExtensionHost>(permissionData(kind, key))
+        if isNull(host) {
+            host = pointerCast<*SitExtensionHost>(
+                nativeAllocate(sizeOf<SitExtensionHost>()))
+            permissionSetData(kind, key, pointerCast<*void>(host))
+        }
+        return host
+    }
+}
+
+/// Install the callbacks the engine uses to open, close and show tabs.
+/// SAFETY: host is null or a readable struct; it is copied.
+extern c fn SitSetExtensionHost(host *const SitExtensionHost)
+void as sit_web_view_set_extension_host {
+    const target = extensionHost()
+    // SAFETY: both structs are live and have the same layout.
+    unsafe {
+        if isNull(host) {
+            *target = SitExtensionHost {
+                OpenTab = null<*void>()
+                CloseTab = null<*void>()
+                ActivateTab = null<*void>()
+                ActionChanged = null<*void>()
+                OpenPopup = null<*void>()
+                Data = null<*void>()
+            }
+            return
+        }
+        *target = *host
+    }
+}
+
+fn hostActionChanged(extension *InstalledExtension) void {
+    // SAFETY: the callback, when set, has the documented signature.
+    unsafe {
+        const host = extensionHost()
+        if isNull((*host).ActionChanged) return
+        const call extern c fn(*const u8, *void) void =
+            pointerFromAddress<extern c fn(*const u8, *void) void>(
+            pointerAddress((*host).ActionChanged))
+        call((*extension).ID, (*host).Data)
+    }
+}
+
+fn hostOpenPopup(extension *InstalledExtension) bool {
+    // SAFETY: the callback, when set, has the documented signature.
+    unsafe {
+        const host = extensionHost()
+        if isNull((*host).OpenPopup) return false
+        const call extern c fn(*const u8, *void) void =
+            pointerFromAddress<extern c fn(*const u8, *void) void>(
+            pointerAddress((*host).OpenPopup))
+        call((*extension).ID, (*host).Data)
+        return true
+    }
+}
+
+fn hostOpenTab(uri String, active bool) Result<*void, bool> {
+    // SAFETY: the callback, when set, has the documented signature.
+    unsafe {
+        const host = extensionHost()
+        if isNull((*host).OpenTab) return .Err(false)
+        const call extern c fn(*const u8, i32, *void) *void =
+            pointerFromAddress<extern c fn(*const u8, i32, *void) *void>(
+            pointerAddress((*host).OpenTab))
+        const address = copyNativeBuffer(uri)
+        const opened = call(address, 1 if active else 0, (*host).Data)
+        nativeFree(pointerCast<*void>(address))
+        return .Ok(opened)
+    }
+}
+
+fn hostTabCall(slot *void, entry *ExtensionTab) bool {
+    // SAFETY: the callback, when set, has the documented signature.
+    unsafe {
+        if isNull(slot) || isNull((*entry).Widget) return false
+        const call extern c fn(*void, *void) void =
+            pointerFromAddress<extern c fn(*void, *void) void>(
+            pointerAddress(slot))
+        call((*entry).Widget, (*extensionHost()).Data)
+        return true
+    }
+}
+
+fn extensionReply(reply *void, context *void, out *void) void {
+    extensionAnswer(reply, context, storageData(out))
+    releaseRule(out)
+}
+
+fn extensionReplyEmpty(reply *void, context *void) void {
+    // SAFETY: the literal is NUL-terminated.
+    unsafe { extensionAnswer(reply, context, cString("{}")) }
+}
+
+fn extensionFailText(reply *void, context *void, message String) void {
+    const address = copyNativeBuffer(message)
+    extensionFail(reply, context, address)
+    // SAFETY: the copy was made for this call only.
+    unsafe { nativeFree(pointerCast<*void>(address)) }
+}
+
+fn extensionRequestText(&request json.Object, key String) String {
+    match stringField(&request, key) {
+        Some(value): value
+        None: ""
+    }
+}
+
+fn requestFlag(&request json.Object, key String) bool {
+    match request.Take(key) {
+        Some(value): match value {
+            Bool(flag): flag
+            _: false
+        }
+        None: false
+    }
+}
+
+fn extensionTabsReply(manager *void, reply *void, context *void) void {
+    const out = newRuleBuffer()
+    // SAFETY: the literals are NUL-terminated.
+    unsafe {
+        ruleRaw(out, cString("{\"tabs\":"))
+        extensionTabsJSON(out)
+        ruleRaw(out, cString(",\"current\":"))
+        const sender = extensionTabByManager(manager)
+        if isNull(sender) {
+            ruleRaw(out, cString("-1"))
+        } else { ruleNumber(out, i64.From((*sender).ID)) }
+        ruleRaw(out, cString(",\"active\":"))
+        const active = extensionActiveTab()
+        if isNull(active) {
+            ruleRaw(out, cString("-1"))
+        } else { ruleNumber(out, i64.From((*active).ID)) }
+        ruleByte(out, 125)
+    }
+    extensionReply(reply, context, out)
+}
+
+fn extensionMissingTab(reply *void, context *void, id i64) void {
+    if id < 0 {
+        extensionFailText(reply, context, "There is no active tab.")
+        return
+    }
+    extensionFailText(reply, context, "No tab with id: " + format.I64(id) + ".")
+}
+
+fn extensionTabLoadRequest(&request json.Object, reply *void, context *void)
+void {
+    const id = ruleInteger(&request, "tabId", -1)
+    const entry = extensionTabFor(id)
+    if isNull(entry) {
+        extensionMissingTab(reply, context, id)
+        return
+    }
+    const address = copyNativeBuffer(extensionRequestText(&request, "url"))
+    // SAFETY: the page is live while its entry is listed.
+    unsafe {
+        lifeLoad((*entry).Page, address)
+        nativeFree(pointerCast<*void>(address))
+    }
+    extensionReplyEmpty(reply, context)
+}
+
+fn extensionTabReloadRequest(&request json.Object, reply *void, context *void)
+void {
+    const id = ruleInteger(&request, "tabId", -1)
+    const entry = extensionTabFor(id)
+    if isNull(entry) {
+        extensionMissingTab(reply, context, id)
+        return
+    }
+    // SAFETY: the page is live while its entry is listed.
+    unsafe { widevineReload((*entry).Page) }
+    extensionReplyEmpty(reply, context)
+}
+
+fn extensionItemNumber(item json.Value) i64 {
+    match item {
+        Number(raw): {
+            const number = parse.I64(raw) else { return -1 }
+            number
+        }
+        _: -1
+    }
+}
+
+fn extensionTabCloseRequest(&request json.Object, reply *void, context *void)
+void {
+    var ids = match arrayField(&request, "tabIds") {
+        Some(items): items
+        None: {
+            extensionReplyEmpty(reply, context)
+            return
+        }
+    }
+    // SAFETY: the close callback slot is read on the UI thread.
+    unsafe {
+        const slot = (*extensionHost()).CloseTab
+        while ids.Len() > 0 {
+            const id = match ids.PopFront() {
+                Some(item): extensionItemNumber(item)
+                None: { break }
+            }
+            if id < 0 continue
+            const entry = extensionTabByID(id)
+            if isNull(entry) {
+                extensionMissingTab(reply, context, id)
+                return
+            }
+            if !hostTabCall(slot, entry) {
+                extensionFailText(reply, context, "Tabs cannot be closed here.")
+                return
+            }
+        }
+    }
+    extensionReplyEmpty(reply, context)
+}
+
+fn extensionTabActivateRequest(
+    &request json.Object,
+    reply *void,
+    context *void
+) void {
+    const id = ruleInteger(&request, "tabId", -1)
+    const entry = extensionTabFor(id)
+    if isNull(entry) {
+        extensionMissingTab(reply, context, id)
+        return
+    }
+    // SAFETY: the activate callback slot is read on the UI thread.
+    unsafe { discard hostTabCall((*extensionHost()).ActivateTab, entry) }
+    extensionReplyEmpty(reply, context)
+}
+
+fn extensionTabOpenRequest(&request json.Object, reply *void, context *void)
+void {
+    const uri = extensionRequestText(&request, "url")
+    const opened = hostOpenTab(uri, requestFlag(&request, "active")) else {
+        extensionFailText(reply, context, "Tabs cannot be opened here.")
+        return
+    }
+    const out = newRuleBuffer()
+    // SAFETY: the literals are NUL-terminated; the view is live or null.
+    unsafe {
+        ruleRaw(out, cString("{\"tab\":"))
+        var entry = null<*ExtensionTab>()
+        if !isNull(opened) { entry = extensionTabByWidget(opened) }
+        if isNull(entry) {
+            ruleRaw(out, cString("null"))
+        } else {
+            if !(*entry).Tab { SitSetTab(opened, 1) }
+            extensionTabJSON(out, entry)
+        }
+        ruleByte(out, 125)
+    }
+    extensionReply(reply, context, out)
+}
+
+fn extensionTabCapture(reply *void, context *void) void {
+    const entry = extensionActiveTab()
+    if isNull(entry) {
+        extensionMissingTab(reply, context, -1)
+        return
+    }
+    // SAFETY: the frame is borrowed from the live widget; png is owned.
+    unsafe {
+        if isNull((*entry).Widget) {
+            extensionFailText(reply, context, "The active tab is not shown.")
+            return
+        }
+        const frame = SitFrame((*entry).Widget)
+        if isNull(frame) {
+            extensionFailText(reply, context, "The active tab has no frame.")
+            return
+        }
+        const png = hostPNG(frame)
+        var size usize = 0
+        const data = devtoolsBytes(png, &size)
+        const encoded = hostBase64(data, size)
+        devtoolsUnrefBytes(png)
+        const out = newRuleBuffer()
+        ruleRaw(out, cString("{\"data\":\"data:image/png;base64,"))
+        ruleRaw(out, encoded)
+        ruleRaw(out, cString("\"}"))
+        nativeFree(pointerCast<*void>(encoded))
+        extensionReply(reply, context, out)
+    }
+}
+
+fn extensionTabEval(
+    extension *InstalledExtension,
+    &request json.Object,
+    reply *void,
+    context *void
+) void {
+    const id = ruleInteger(&request, "tabId", -1)
+    const entry = extensionTabFor(id)
+    if isNull(entry) {
+        extensionMissingTab(reply, context, id)
+        return
+    }
+    const code = newRuleBuffer()
+    ruleAppend(code, extensionRequestText(&request, "code"))
+    // SAFETY: page, world and state live until ExtensionDispatched runs.
+    unsafe {
+        var world = null<*const u8>()
+        if requestFlag(&request, "content") { world = (*extension).World }
+        const dict = extensionDict(null<*void>())
+        extensionDictAdd(dict, cString("c"),
+            contextVariantString(storageData(code)))
+        releaseRule(code)
+        const state = nativeAllocate(sizeOf<ExtensionReply>())
+        *pointerCast<*ExtensionReply>(state) = ExtensionReply {
+            Reply = extensionReplyRef(reply)
+            Context = nativeRef(context)
+        }
+        extensionDispatch((*entry).Page, cString("return await eval(c);"), -1,
+            extensionDictEnd(dict), world, null<*const u8>(), null<*void>(),
+            ExtensionDispatched, state)
+        extensionDictUnref(dict)
+    }
+}
+
+fn extensionFontsReply(reply *void, context *void) void {
+    const out = newRuleBuffer()
+    // SAFETY: Pango lends the family names until the array is freed.
+    unsafe {
+        ruleRaw(out, cString("{\"fonts\":["))
+        var families = HostList { Value = null<*void>() }
+        var count i32 = 0
+        hostFamilies(hostFontMap(), &families, &count)
+        var index i32 = 0
+        while index < count {
+            const offset = usize.From(index) else { break }
+            const slot = pointerCast<*PointerSlot>(families.Value) + offset
+            if index > 0 { ruleByte(out, 44) }
+            ruleNative(out, hostFamilyName((*slot).Value))
+            index += 1
+        }
+        nativeFree(families.Value)
+        ruleRaw(out, cString("]}"))
+    }
+    extensionReply(reply, context, out)
+}
+
+fn extensionNotify(
+    extension *InstalledExtension,
+    &request json.Object,
+    reply *void,
+    context *void
+) void {
+    // SAFETY: GLib copies the title, body and name of the notification.
+    unsafe {
+        const app = notificationApp()
+        if isNull(app) {
+            extensionFailText(reply, context, "Notifications are unavailable.")
+            return
+        }
+        const title = copyNativeBuffer(extensionRequestText(&request, "title"))
+        const body = copyNativeBuffer(extensionRequestText(&request, "message"))
+        const name = extensionNotificationName(extension,
+            extensionRequestText(&request, "id"))
+        const note = notificationNew(title)
+        notificationSetBody(note, body)
+        notificationSend(app, name, note)
+        nativeUnref(note)
+        nativeFree(pointerCast<*void>(name))
+        nativeFree(pointerCast<*void>(body))
+        nativeFree(pointerCast<*void>(title))
+    }
+    extensionReplyEmpty(reply, context)
+}
+
+fn extensionNotificationName(extension *InstalledExtension, id String) *u8 {
+    // SAFETY: the ID is a NUL-terminated string owned by the extension.
+    unsafe {
+        const owner = copyNativeText((*extension).ID,
+            devtoolsLength((*extension).ID))
+        return copyNativeBuffer("fotone-extension-" + owner + "-" + id)
+    }
+}
+
+fn extensionNotifyClear(
+    extension *InstalledExtension,
+    &request json.Object,
+    reply *void,
+    context *void
+) void {
+    // SAFETY: GLib copies the notification name.
+    unsafe {
+        const app = notificationApp()
+        if !isNull(app) {
+            const name = extensionNotificationName(extension,
+                extensionRequestText(&request, "id"))
+            notificationWithdraw(app, name)
+            nativeFree(pointerCast<*void>(name))
+        }
+    }
+    extensionReplyEmpty(reply, context)
+}
+
+/// Deliver an extension event to all of its pages, frames and its worker.
+fn extensionBroadcast(extension *InstalledExtension, kind String, data String)
+void {
+    const payload = newRuleBuffer()
+    ruleAppend(payload, data)
+    // SAFETY: the views are live on the UI thread while they are listed.
+    unsafe {
+        extensionEventIn((*extension).Worker, null<*const u8>(), kind, payload)
+        extensionEventIn((*extension).Offscreen, null<*const u8>(), kind,
+            payload)
+        const list = extensionTabList()
+        var index usize = 0
+        while index < ptrArrayLength(list) {
+            const entry = extensionTabAt(index)
+            index += 1
+            extensionEventIn((*entry).Page, (*extension).World, kind, payload)
+            if extensionTabOwned(entry, (*extension).ID) {
+                extensionEventIn((*entry).Page, null<*const u8>(), kind,
+                    payload)
+            }
+        }
+    }
+    releaseRule(payload)
+}
+
+fn extensionActionReply(
+    extension *InstalledExtension,
+    reply *void,
+    context *void
+) void {
+    const out = newRuleBuffer()
+    extensionActionJSON(out, extension)
+    extensionReply(reply, context, out)
+}
+
+fn replaceNative(slot *const u8, value String) *const u8 {
+    // SAFETY: slot is null or an owned GLib string being replaced.
+    unsafe {
+        if !isNull(slot) { nativeFree(pointerCast<*void>(slot)) }
+        return pointerCast<*const u8>(copyNativeBuffer(value))
+    }
+}
+
+fn extensionActionSet(
+    extension *InstalledExtension,
+    &request json.Object,
+    reply *void,
+    context *void
+) void {
+    // SAFETY: the action strings are owned by the live extension record.
+    unsafe {
+        match stringField(&request, "title") {
+            Some(value): {
+                (*extension).Title = replaceNative((*extension).Title, value)
+            }
+            None: {}
+        }
+        match stringField(&request, "popup") {
+            Some(value): {
+                (*extension).Popup = replaceNative((*extension).Popup, value)
+            }
+            None: {}
+        }
+        match stringField(&request, "badge") {
+            Some(value): {
+                (*extension).Badge = replaceNative((*extension).Badge, value)
+            }
+            None: {}
+        }
+    }
+    hostActionChanged(extension)
+    extensionReplyEmpty(reply, context)
+}
+
+fn extensionActionOpen(
+    extension *InstalledExtension,
+    reply *void,
+    context *void
+) void {
+    if !hostOpenPopup(extension) {
+        extensionFailText(reply, context, "Popups cannot be shown here.")
+        return
+    }
+    extensionReplyEmpty(reply, context)
+}
+
+/// Write the toolbar action of an extension as JSON.
+fn extensionActionJSON(out *void, extension *InstalledExtension) void {
+    // SAFETY: the action strings are owned by the live extension record.
+    unsafe {
+        ruleRaw(out, cString("{\"id\":"))
+        ruleNative(out, (*extension).ID)
+        ruleRaw(out, cString(",\"name\":"))
+        ruleNative(out, (*extension).Name)
+        ruleRaw(out, cString(",\"title\":"))
+        ruleNative(out, (*extension).Title)
+        ruleRaw(out, cString(",\"popup\":"))
+        ruleNative(out, (*extension).Popup)
+        ruleRaw(out, cString(",\"badge\":"))
+        ruleNative(out, (*extension).Badge)
+        ruleRaw(out, cString(",\"icon\":"))
+        ruleNative(out, (*extension).Icon)
+        ruleByte(out, 125)
+    }
+}
+
+fn extensionOffscreenOpen(
+    extension *InstalledExtension,
+    &request json.Object,
+    reply *void,
+    context *void
+) void {
+    // SAFETY: the offscreen view is owned by the extension record.
+    unsafe {
+        if !isNull((*extension).Offscreen) {
+            extensionFailText(reply, context,
+                "Only a single offscreen document may be created.")
+            return
+        }
+        const manager = devtoolsManager()
+        TrackExtensionManager(manager)
+        const page = extensionRefSink(
+            extensionNewView(manager, SitDisplay()))
+        nativeUnref(manager)
+        (*extension).Offscreen = page
+        const address = copyNativeBuffer(extensionRequestText(&request, "url"))
+        lifeLoad(page, address)
+        nativeFree(pointerCast<*void>(address))
+    }
+    extensionReplyEmpty(reply, context)
+}
+
+fn extensionOffscreenClose(extension *InstalledExtension) void {
+    // SAFETY: the offscreen view is owned by the extension record.
+    unsafe {
+        const page = (*extension).Offscreen
+        if isNull(page) return
+        (*extension).Offscreen = null<*void>()
+        extensionTerminate(page)
+        nativeUnref(page)
+    }
+}
+
+fn extensionOffscreenReply(
+    extension *InstalledExtension,
+    reply *void,
+    context *void
+) void {
+    // SAFETY: the literals are NUL-terminated.
+    unsafe {
+        if isNull((*extension).Offscreen) {
+            extensionAnswer(reply, context, cString("{\"open\":false}"))
+            return
+        }
+        extensionAnswer(reply, context, cString("{\"open\":true}"))
+    }
+}
+
+/// Reinstall an extension from its folder once the current call returns.
+/// SAFETY: data is an owned copy of the extension root.
+extern c fn ExtensionReload(data *void) i32 as fotone_extension_reload {
+    // SAFETY: the reinstall copies the root before this copy is freed.
+    unsafe {
+        var status i32 = 0
+        const id = InstallExtension(pointerCast<*const u8>(data), SitDisplay(),
+            sitExtension(), &status)
+        if !isNull(id) { nativeFree(pointerCast<*void>(id)) }
+    }
+    0
+}
+
+fn extensionReloadLater(extension *InstalledExtension) void {
+    // SAFETY: the idle source owns the root copy and frees it.
+    unsafe {
+        discard hostIdle(0, ExtensionReload,
+            pointerCast<*void>(devtoolsCopy((*extension).Root)), nativeFree)
+    }
+}
+
+fn extensionByPort(port *ExtensionPort) *InstalledExtension {
+    // SAFETY: the port belongs to a live extension.
+    unsafe {
+        return extensionFind(pointerCast<*PointerArray>(
+                (*extensionRegistry()).Installed), (*port).ID)
+    }
+}
+
+fn extensionTabRequest(
+    op String,
+    extension *InstalledExtension,
+    manager *void,
+    &request json.Object,
+    reply *void,
+    context *void
+) bool {
+    if text.Equal(op, "tabs") {
+        extensionTabsReply(manager, reply, context)
+        return true
+    }
+    if text.Equal(op, "tab.load") {
+        extensionTabLoadRequest(&request, reply, context)
+        return true
+    }
+    if text.Equal(op, "tab.reload") {
+        extensionTabReloadRequest(&request, reply, context)
+        return true
+    }
+    if text.Equal(op, "tab.close") {
+        extensionTabCloseRequest(&request, reply, context)
+        return true
+    }
+    if text.Equal(op, "tab.activate") {
+        extensionTabActivateRequest(&request, reply, context)
+        return true
+    }
+    if text.Equal(op, "tab.open") {
+        extensionTabOpenRequest(&request, reply, context)
+        return true
+    }
+    if text.Equal(op, "tab.capture") {
+        extensionTabCapture(reply, context)
+        return true
+    }
+    if text.Equal(op, "tab.eval") {
+        extensionTabEval(extension, &request, reply, context)
+        return true
+    }
+    false
+}
+
+fn extensionActionRequest(
+    op String,
+    extension *InstalledExtension,
+    &request json.Object,
+    reply *void,
+    context *void
+) bool {
+    if text.Equal(op, "action.get") {
+        extensionActionReply(extension, reply, context)
+        return true
+    }
+    if text.Equal(op, "action.set") {
+        extensionActionSet(extension, &request, reply, context)
+        return true
+    }
+    if text.Equal(op, "action.open") {
+        extensionActionOpen(extension, reply, context)
+        return true
+    }
+    false
+}
+
+fn extensionServiceRequest(
+    op String,
+    extension *InstalledExtension,
+    &request json.Object,
+    reply *void,
+    context *void
+) bool {
+    if text.Equal(op, "notify") {
+        extensionNotify(extension, &request, reply, context)
+        return true
+    }
+    if text.Equal(op, "notify.clear") {
+        extensionNotifyClear(extension, &request, reply, context)
+        return true
+    }
+    if text.Equal(op, "fonts") {
+        extensionFontsReply(reply, context)
+        return true
+    }
+    if text.Equal(op, "event") {
+        extensionBroadcast(extension, extensionRequestText(&request, "type"),
+            extensionRequestText(&request, "payload"))
+        extensionReplyEmpty(reply, context)
+        return true
+    }
+    if text.Equal(op, "offscreen.open") {
+        extensionOffscreenOpen(extension, &request, reply, context)
+        return true
+    }
+    if text.Equal(op, "offscreen.close") {
+        extensionOffscreenClose(extension)
+        extensionReplyEmpty(reply, context)
+        return true
+    }
+    if text.Equal(op, "offscreen.has") {
+        extensionOffscreenReply(extension, reply, context)
+        return true
+    }
+    if text.Equal(op, "reload") {
+        extensionReloadLater(extension)
+        extensionReplyEmpty(reply, context)
+        return true
+    }
+    false
+}
+
+/// Answer the requests that need the engine rather than extension storage.
+fn ExtensionHostRequest(
+    port *ExtensionPort,
+    manager *void,
+    source String,
+    reply *void,
+    context *void
+) bool {
+    const extension = extensionByPort(port)
+    if isNull(extension) return false
+    const parsed = parseExtensionJSON(source) else { return false }
+    var request = match parsed {
+        Object(fields): fields
+        _: { return false }
+    }
+    const op = extensionRequestText(&request, "op")
+    if extensionTabRequest(op, extension, manager, &request, reply, context) {
+        return true
+    }
+    if extensionActionRequest(op, extension, &request, reply, context) {
+        return true
+    }
+    if extensionServiceRequest(op, extension, &request, reply, context) {
+        return true
+    }
+    extensionRulesRequest(op, extension, &request, reply, context)
+}
+
+/// List the installed extensions as a NULL-terminated vector of IDs.
+/// SAFETY: the caller frees the vector with g_strfreev.
+extern c fn SitListExtensions() *void as sit_web_view_list_extensions {
+    // SAFETY: each ID is copied into the new vector.
+    unsafe {
+        const installed = pointerCast<*PointerArray>(
+            (*extensionRegistry()).Installed)
+        const count = ptrArrayLength(installed)
+        const vector = nativeAllocate((count + 1) * sizeOf<PointerSlot>())
+        var index usize = 0
+        while index < count {
+            const extension = pointerCast<*InstalledExtension>(
+                ptrArrayAt(installed, index))
+            const slot = pointerCast<*PointerSlot>(vector) + index
+            (*slot).Value = pointerCast<*void>(devtoolsCopy((*extension).ID))
+            index += 1
+        }
+        return vector
+    }
+}
+
+/// Describe the toolbar action of an extension as JSON, or return null.
+/// SAFETY: id is a NUL-terminated string; the caller frees the result.
+extern c fn SitExtensionAction(id *const u8) *u8
+as sit_web_view_get_extension_action {
+    // SAFETY: the record is live on the UI thread.
+    unsafe {
+        const extension = extensionFind(pointerCast<*PointerArray>(
+                (*extensionRegistry()).Installed), id)
+        if isNull(extension) return null<*u8>()
+        const out = newRuleBuffer()
+        extensionActionJSON(out, extension)
+        return pointerCast<*u8>(devtoolsFreeString(out, 0))
+    }
+}
+
+/// Click the toolbar action of an extension that has no popup.
+/// SAFETY: id is a NUL-terminated string.
+extern c fn SitClickExtension(id *const u8)
+void as sit_web_view_click_extension_action {
+    // SAFETY: the record is live on the UI thread.
+    unsafe {
+        const extension = extensionFind(pointerCast<*PointerArray>(
+                (*extensionRegistry()).Installed), id)
+        if isNull(extension) return
+        const payload = newRuleBuffer()
+        const active = extensionActiveTab()
+        if isNull(active) {
+            ruleRaw(payload, cString("null"))
+        } else { extensionTabJSON(payload, active) }
+        extensionEventIn((*extension).Worker, null<*const u8>(), "action",
+            payload)
+        releaseRule(payload)
+    }
+}
+
+fn extensionLowerByte(byte u64) u64 {
+    if byte >= 65 && byte <= 90 return byte + 32
+    byte
+}
+
+fn extensionSameName(left String, right String) bool {
+    const length = text.ByteLen(left)
+    if length != text.ByteLen(right) return false
+    var index u64 = 0
+    while index < length {
+        const a = text.ByteAt(left, index) else { return false }
+        const b = text.ByteAt(right, index) else { return false }
+        if extensionLowerByte(a) != extensionLowerByte(b) return false
+        index += 1
+    }
+    true
+}
+
+/// Replace a `__MSG_name__` placeholder with the message of the catalog.
+fn extensionLocalized(value String, messages *void) String {
+    if !text.StartsWith(value, "__MSG_") || !text.EndsWith(value, "__") {
+        return text.Copy(value)
+    }
+    const length = text.ByteLen(value)
+    if length <= 8 return text.Copy(value)
+    const name = text.Slice(value, 6, length - 2) else { return text.Copy(value) }
+    var catalog = ""
+    // SAFETY: the catalog buffer is live during installation.
+    unsafe {
+        if isNull(messages) return text.Copy(value)
+        const buffer = pointerCast<*RuleBuffer>(messages)
+        catalog = copyNativeText((*buffer).Data, (*buffer).Length)
+    }
+    const parsed = parseExtensionJSON(catalog) else { return text.Copy(value) }
+    var entries = match parsed {
+        Object(found): found
+        _: { return text.Copy(value) }
+    }
+    while entries.Len() > 0 {
+        var entry = match entries.PopFront() {
+            Some(found): found
+            None: { break }
+        }
+        if !extensionSameName(entry.Key, name) continue
+        const found = replace entry.Value with .Null
+        match found {
+            Object(found): {
+                var message = found
+                match stringField(&message, "message") {
+                    Some(localized): { return text.Copy(localized) }
+                    None: { return text.Copy(value) }
+                }
+            }
+            _: { return text.Copy(value) }
+        }
+    }
+    text.Copy(value)
+}
+
+fn extensionIconPath(&icons json.Object) String {
+    var best = ""
+    var size i64 = -1
+    while icons.Len() > 0 {
+        var entry = match icons.PopFront() {
+            Some(found): found
+            None: { break }
+        }
+        const value = replace entry.Value with .Null
+        const path = match value {
+            Text(found): found
+            _: { continue }
+        }
+        const number = parse.I64(entry.Key) else { continue }
+        if number > size {
+            size = number
+            best = text.Copy(path)
+        }
+    }
+    best
+}
+
+fn extensionActionIcon(&details json.Object, &fields json.Object) String {
+    match details.Take("default_icon") {
+        Some(value): match value {
+            Text(path): { return text.Copy(path) }
+            Object(found): {
+                var icons = found
+                const path = extensionIconPath(&icons)
+                if !text.IsEmpty(path) return path
+            }
+            _: {}
+        }
+        None: {}
+    }
+    match objectField(&fields, "icons") {
+        Some(found): {
+            var icons = found
+            extensionIconPath(&icons)
+        }
+        None: ""
+    }
+}
+
+/// Read the name and toolbar action of a manifest into the record.
+fn extensionReadAction(
+    extension *InstalledExtension,
+    manifest String,
+    messages *void
+) void {
+    var name = ""
+    var title = ""
+    var popup = ""
+    var icon = ""
+    match parseExtensionJSON(manifest) {
+        Ok(parsed): match parsed {
+            Object(found): {
+                var fields = found
+                name = extensionLocalized(extensionRequestText(&fields, "name"),
+                    messages)
+                var details = match objectField(&fields, "action") {
+                    Some(value): value
+                    None: match objectField(&fields, "browser_action") {
+                        Some(value): value
+                        None: json.NewObject()
+                    }
+                }
+                title = extensionLocalized(extensionRequestText(&details,
+                        "default_title"), messages)
+                popup = extensionRequestText(&details, "default_popup")
+                icon = extensionActionIcon(&details, &fields)
+            }
+            _: {}
+        }
+        Err(problem): {}
+    }
+    if text.IsEmpty(title) { title = text.Copy(name) }
+    // SAFETY: the record owns the copied strings from now on.
+    unsafe {
+        const id = copyNativeText((*extension).ID,
+            devtoolsLength((*extension).ID))
+        const root = copyNativeText((*extension).Root,
+            devtoolsLength((*extension).Root))
+        (*extension).Name = replaceNative((*extension).Name, name)
+        (*extension).Title = replaceNative((*extension).Title, title)
+        (*extension).Badge = replaceNative((*extension).Badge, "")
+        var page = ""
+        if !text.IsEmpty(popup) {
+            page = "fotone-extension://" + id + "/" + extensionTrimSlash(popup)
+        }
+        (*extension).Popup = replaceNative((*extension).Popup, page)
+        var path = ""
+        if !text.IsEmpty(icon) {
+            path = root + "/" + extensionTrimSlash(icon)
+        }
+        (*extension).Icon = replaceNative((*extension).Icon, path)
+    }
+}
+
+fn extensionTrimSlash(value String) String {
+    var rest = text.Copy(value)
+    while text.StartsWith(rest, "/") {
+        const shorter = text.Slice(rest, 1, text.ByteLen(rest)) else {
+            return rest
+        }
+        rest = text.Copy(shorter)
+    }
+    rest
+}

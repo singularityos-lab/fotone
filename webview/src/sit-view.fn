@@ -335,6 +335,7 @@ extern c fn SitMap(widget *void) void as fotone_sit_map {
         sitParentCall(widget, 152)
         const state = sitParts(widget)
         MapWidget(state.Output, state.Frames, state.Life)
+        ExtensionTabShown(widget)
     }
 }
 

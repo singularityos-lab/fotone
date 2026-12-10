@@ -147,12 +147,17 @@ void as fotone_extension_dispatched {
     }
 }
 
-fn extensionSender(id *const u8, source String) *void {
+fn extensionSender(id *const u8, manager *void, source String) *void {
     const sender = newRuleBuffer()
     // SAFETY: id and the static JSON prefix are readable C strings.
     unsafe {
         ruleRaw(sender, cString("{\"id\":"))
         ruleText(sender, copyNativeText(id, devtoolsLength(id)))
+        const tab = extensionTabByManager(manager)
+        if !isNull(tab) {
+            ruleRaw(sender, cString(",\"frameId\":0,\"tab\":"))
+            extensionTabJSON(sender, tab)
+        }
     }
     const url = extensionMember(source, "url")
     if text.StartsWith(url, "\"") && !text.Equal(url, "\"\"") {
@@ -176,6 +181,7 @@ fn extensionMessage(source String) *void {
 
 fn extensionSend(
     port *ExtensionPort,
+    manager *void,
     source String,
     reply *void,
     context *void
@@ -188,7 +194,7 @@ fn extensionSend(
             return
         }
         const message = extensionMessage(source)
-        const sender = extensionSender((*port).ID, source)
+        const sender = extensionSender((*port).ID, manager, source)
         const dict = extensionDict(null<*void>())
         extensionDictAdd(dict, cString("m"),
             contextVariantString(storageData(message)))
@@ -218,7 +224,6 @@ extern c fn ReceiveExtensionMessage(
     reply *void,
     data *void
 ) i32 as fotone_extension_received {
-    discard manager
     // SAFETY: WebKit supplies borrowed JavaScript values for this callback.
     unsafe {
         if isNull(value) || isNull(reply) return 0
@@ -228,18 +233,112 @@ extern c fn ReceiveExtensionMessage(
         const raw = devtoolsJSCText(value)
         if isNull(raw) return 0
         const source = copyNativeText(raw, devtoolsLength(raw))
+        extensionHandle(port, manager, source, reply, context)
+        nativeFree(pointerCast<*void>(raw))
+        return 1
+    }
+}
+
+fn extensionHandle(
+    port *ExtensionPort,
+    manager *void,
+    source String,
+    reply *void,
+    context *void
+) void {
+    // SAFETY: the port and its storage are live for this registration.
+    unsafe {
         const storage = pointerCast<*ExtensionStorage>((*port).Store)
         var messaging i32 = 0
         const response = ExtensionRequest(storage, source, &messaging)
         if !isNull(response) {
             extensionAnswer(reply, context, storageData(response))
             ReleaseRuleBuffer(response)
-        } else {
-            if messaging != 0 { extensionSend(port, source, reply, context) }
-            else { extensionFail(reply, context, cString("Bad request.")) }
+            return
         }
+        if messaging != 0 {
+            extensionSend(port, manager, source, reply, context)
+            return
+        }
+        if ExtensionHostRequest(port, manager, source, reply, context) return
+        extensionFail(reply, context, cString("Bad request."))
+    }
+}
+
+extern c fn pageEvaluate(context *void, code *const u8, length isize)
+*void as jsc_context_evaluate
+
+fn extensionPageOrigin(context *void, id *const u8) bool {
+    // SAFETY: the context belongs to the page that sent the message.
+    unsafe {
+        const value = pageEvaluate(context, cString("location.href"), -1)
+        if isNull(value) return false
+        const raw = devtoolsJSCText(value)
+        nativeUnref(value)
+        if isNull(raw) return false
+        const href = copyNativeText(raw, devtoolsLength(raw))
+        nativeFree(pointerCast<*void>(raw))
+        const owner = copyNativeText(id, devtoolsLength(id))
+        return text.StartsWith(href, "fotone-extension://" + owner + "/")
+    }
+}
+
+/// Receive a message from an extension page shown in an ordinary view.
+/// SAFETY: data borrows the live content port of the extension.
+extern c fn ReceiveExtensionPage(
+    manager *void,
+    value *void,
+    reply *void,
+    data *void
+) i32 as fotone_extension_page_received {
+    // SAFETY: WebKit supplies borrowed JavaScript values for this callback.
+    unsafe {
+        if isNull(value) || isNull(reply) return 0
+        const context = devtoolsJSCContext(value)
+        if isNull(context) return 0
+        const port = pointerCast<*ExtensionPort>(data)
+        if !extensionPageOrigin(context, (*port).ID) {
+            extensionFail(reply, context, cString("Bad request."))
+            return 1
+        }
+        const raw = devtoolsJSCText(value)
+        if isNull(raw) return 0
+        const source = copyNativeText(raw, devtoolsLength(raw))
+        extensionHandle(port, manager, source, reply, context)
         nativeFree(pointerCast<*void>(raw))
         return 1
+    }
+}
+
+fn extensionConnectPage(
+    manager *void,
+    extension *InstalledExtension,
+    port *void
+) void {
+    // SAFETY: the callback borrows port until the extension detaches.
+    unsafe {
+        const name = (*extension).PageHandler
+        if extensionRegisterReply(manager, name, null<*const u8>()) == 0 return
+        const receiver extern c fn(*void, *void, *void, *void) i32 =
+            ReceiveExtensionPage
+        discard connectOutput(manager, (*extension).PageSignal,
+            pointerFromAddress<extern c fn() void>(pointerAddress(receiver)),
+            port)
+        if !isNull((*extension).PageScript) {
+            eventAddScript(manager, (*extension).PageScript)
+        }
+    }
+}
+
+fn extensionDisconnectPage(manager *void, extension *InstalledExtension)
+void {
+    // SAFETY: the handler and script were added by extensionConnectPage.
+    unsafe {
+        extensionUnregisterReply(manager, (*extension).PageHandler,
+            null<*const u8>())
+        if !isNull((*extension).PageScript) {
+            contentRemoveScript(manager, (*extension).PageScript)
+        }
     }
 }
 
