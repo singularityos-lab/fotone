@@ -2,7 +2,7 @@ const std = @import("std");
 const c = @import("c.zig").c;
 
 extern fn fotone_print_pages(c_int, c_int, f64, f64) c_int;
-extern fn fotone_input_modifiers(c.GdkModifierType) c.WPEModifiers;
+extern fn fotone_input_modifiers(c.SitModifierType) c.WPEModifiers;
 extern fn fotone_input_zoom(f64) f64;
 extern fn fotone_input_swipe(f64) c_int;
 
@@ -25,8 +25,8 @@ test "gestures clamp zoom and need a long swipe" {
 }
 
 test "modifiers map onto the WPE bits" {
-    try std.testing.expectEqual(@as(c.WPEModifiers, c.WPE_MODIFIER_KEYBOARD_CONTROL | c.WPE_MODIFIER_POINTER_BUTTON1), fotone_input_modifiers(c.GDK_CONTROL_MASK | c.GDK_BUTTON1_MASK));
-    try std.testing.expectEqual(@as(c.WPEModifiers, c.WPE_MODIFIER_KEYBOARD_META), fotone_input_modifiers(c.GDK_SUPER_MASK));
+    try std.testing.expectEqual(@as(c.WPEModifiers, c.WPE_MODIFIER_KEYBOARD_CONTROL | c.WPE_MODIFIER_POINTER_BUTTON1), fotone_input_modifiers(c.SIT_CONTROL_MASK | c.SIT_BUTTON1_MASK));
+    try std.testing.expectEqual(@as(c.WPEModifiers, c.WPE_MODIFIER_KEYBOARD_META), fotone_input_modifiers(c.SIT_SUPER_MASK));
 }
 
 test "documents are split across pages at the printed width" {

@@ -15,9 +15,9 @@ struct InputState {
 
 /// Values shared by all conversions of one GTK event.
 struct InputEvent {
-    /// Borrowed GdkEvent.
+    /// Borrowed SitEvent.
     Native *void
-    /// GdkEventType.
+    /// SitEventType.
     Kind u32
     /// WPEInputSource.
     Source u32
@@ -27,30 +27,30 @@ struct InputEvent {
     Modifiers u32
 }
 
-extern c fn inputKind(event *void) u32 as gdk_event_get_event_type
-extern c fn inputDevice(event *void) *void as gdk_event_get_device
-extern c fn inputDeviceKind(device *void) u32 as gdk_device_get_source
-extern c fn inputTime(event *void) u32 as gdk_event_get_time
-extern c fn inputMask(event *void) u32 as gdk_event_get_modifier_state
-extern c fn inputButton(event *void) u32 as gdk_button_event_get_button
+extern c fn inputKind(event *void) u32 as sit_event_get_event_type
+extern c fn inputDevice(event *void) *void as sit_event_get_device
+extern c fn inputDeviceKind(device *void) u32 as sit_device_get_source
+extern c fn inputTime(event *void) u32 as sit_event_get_time
+extern c fn inputMask(event *void) u32 as sit_event_get_modifier_state
+extern c fn inputButton(event *void) u32 as sit_button_event_get_button
 extern c fn inputScrollDirection(event *void) u32
-as gdk_scroll_event_get_direction
+as sit_scroll_event_get_direction
 extern c fn inputScrollDeltas(event *void, &x f64, &y f64) void
-as gdk_scroll_event_get_deltas
-extern c fn inputScrollUnit(event *void) u32 as gdk_scroll_event_get_unit
-extern c fn inputScrollStop(event *void) i32 as gdk_scroll_event_is_stop
-extern c fn inputKeyCode(event *void) u32 as gdk_key_event_get_keycode
-extern c fn inputKeyValue(event *void) u32 as gdk_key_event_get_keyval
-extern c fn inputFingers(event *void) u32 as gdk_touchpad_event_get_n_fingers
-extern c fn inputPhase(event *void) u32 as gdk_touchpad_event_get_gesture_phase
-extern c fn inputScale(event *void) f64 as gdk_touchpad_event_get_pinch_scale
+as sit_scroll_event_get_deltas
+extern c fn inputScrollUnit(event *void) u32 as sit_scroll_event_get_unit
+extern c fn inputScrollStop(event *void) i32 as sit_scroll_event_is_stop
+extern c fn inputKeyCode(event *void) u32 as sit_key_event_get_keycode
+extern c fn inputKeyValue(event *void) u32 as sit_key_event_get_keyval
+extern c fn inputFingers(event *void) u32 as sit_touchpad_event_get_n_fingers
+extern c fn inputPhase(event *void) u32 as sit_touchpad_event_get_gesture_phase
+extern c fn inputScale(event *void) f64 as sit_touchpad_event_get_pinch_scale
 extern c fn inputTouchpadDeltas(event *void, &x f64, &y f64) void
-as gdk_touchpad_event_get_deltas
+as sit_touchpad_event_get_deltas
 extern c fn inputGrabFocus(widget *void) i32 as sit_widget_grab_focus
 extern c fn inputWPEFocusIn(target *void) void as wpe_view_focus_in
 extern c fn inputWPEFocusOut(target *void) void as wpe_view_focus_out
 extern c fn inputEventSequence(event *void) *const void
-as gdk_event_get_event_sequence
+as sit_event_get_event_sequence
 extern c fn inputSequenceID(sequence *const void) u32 as g_direct_hash
 extern c fn inputMethod(target *void) *void as fotone_im_lookup
 extern c fn inputMethodFilter(context *void, event *void)

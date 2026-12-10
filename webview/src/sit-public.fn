@@ -266,7 +266,7 @@ extern c fn sitImageTexture(
     format i32,
     bytes *void,
     stride usize
-) *void as gdk_memory_texture_new
+) *void as sit_memory_texture_new
 
 /// Copy the pixels of a WebKit image, such as a snapshot or a favicon,
 /// into a new texture.
