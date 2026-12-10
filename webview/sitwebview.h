@@ -60,13 +60,21 @@ void           sit_web_view_set_tab      (SitWebView *self,
 gboolean       sit_web_view_get_tab      (SitWebView *self);
 int            sit_web_view_get_tab_id   (SitWebView *self);
 
+typedef SitWebView *(*SitWebExtensionOpenTab) (const char *uri,
+                                               gboolean    active,
+                                               gpointer    user_data);
+typedef void (*SitWebExtensionTabCall) (SitWebView *view,
+                                        gpointer    user_data);
+typedef void (*SitWebExtensionIdCall) (const char *id,
+                                       gpointer    user_data);
+
 typedef struct {
-  SitWebView *(*open_tab)       (const char *uri, gboolean active, gpointer user_data);
-  void        (*close_tab)      (SitWebView *view, gpointer user_data);
-  void        (*activate_tab)   (SitWebView *view, gpointer user_data);
-  void        (*action_changed) (const char *id, gpointer user_data);
-  void        (*open_popup)     (const char *id, gpointer user_data);
-  gpointer      user_data;
+  SitWebExtensionOpenTab open_tab;
+  SitWebExtensionTabCall close_tab;
+  SitWebExtensionTabCall activate_tab;
+  SitWebExtensionIdCall  action_changed;
+  SitWebExtensionIdCall  open_popup;
+  gpointer               user_data;
 } SitWebExtensionHost;
 
 void           sit_web_view_set_extension_host (const SitWebExtensionHost *host);
