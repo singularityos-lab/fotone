@@ -37,4 +37,4 @@ FOTONE_NATIVE_CC="$CC"
 FOTONE_NATIVE_CFLAGS_AFTER="-Wno-overlength-strings $("$PKG_CONFIG" --libs "$gtk") -ldl"
 FOUNDATION_C_COMPILER="$(dirname "$0")/../tools/foundation-library.sh"
 export FOUNDATION_C_COMPILER FOTONE_NATIVE_CC FOTONE_NATIVE_CFLAGS_AFTER
-"$compiler" build "$package" -o "$output" --backend c
+"$compiler" build "$package" -o "$output" --backend "${FOUNDATION_BACKEND:-c}"

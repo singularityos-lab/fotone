@@ -13,4 +13,4 @@ fi
 
 : "${CC:=cc}"
 FOTONE_NATIVE_CC="$CC" FOUNDATION_C_COMPILER="$0" \
-    exec "$1" build-library "$2" -o "$3" --kind static --pic --backend c
+    exec "$1" build-library "$2" -o "$3" --kind static --pic --backend "${FOUNDATION_BACKEND:-c}"

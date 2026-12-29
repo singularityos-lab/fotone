@@ -14,8 +14,8 @@ FOUNDATION_C_COMPILER="$(dirname "$0")/../tools/foundation-library.sh"
 export FOUNDATION_C_COMPILER FOTONE_NATIVE_CC FOTONE_NATIVE_CFLAGS_AFTER
 
 if [ "$mode" = test ]; then
-    "$compiler" test "$project" --backend c
+    "$compiler" test "$project" --backend "${FOUNDATION_BACKEND:-c}"
     touch "$output"
 else
-    "$compiler" build "$project" -o "$output" --backend c
+    "$compiler" build "$project" -o "$output" --backend "${FOUNDATION_BACKEND:-c}"
 fi

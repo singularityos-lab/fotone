@@ -12,4 +12,4 @@ fi
 
 : "${CC:=cc}"
 FOTONE_SANDBOX_CC="$CC" FOUNDATION_C_COMPILER="$0" \
-    exec "$1" build "$2" -o "$3" --backend c
+    exec "$1" build "$2" -o "$3" --backend "${FOUNDATION_BACKEND:-c}"

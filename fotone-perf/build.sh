@@ -52,8 +52,8 @@ cp -R "$project/foundation.package" "$project/foundation.lock" "$project/src" "$
 if [ "$mode" = lint ]; then
     "$foundation" lint "$stage" --profile strict
 elif [ "$mode" = test ]; then
-    "$foundation" test "$stage" --backend c
+    "$foundation" test "$stage" --backend "${FOUNDATION_BACKEND:-c}"
     touch "$output"
 else
-    "$foundation" build "$stage" -o "$output" --backend c
+    "$foundation" build "$stage" -o "$output" --backend "${FOUNDATION_BACKEND:-c}"
 fi
